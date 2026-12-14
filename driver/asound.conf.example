@@ -1,0 +1,34 @@
+# /etc/asound.conf fragment — a stable name for the Ravenna broadcast card.
+#
+# Point players, renderers and bridge daemons (RoonBridge, gmrender, MPD,
+# PipeWire) at "ravenna". Channel i of this device feeds mono Source i.
+
+# Bit-exact path. The application must open the device at the daemon's
+# configured sample rate, in a format the card accepts (S16_LE, S24_LE,
+# S24_3LE or S32_LE), with at least as many channels as there are Sources.
+pcm.ravenna {
+    type hw
+    card RAVENNA
+    device 0
+    hint {
+        show on
+        description "Ravenna / AES67 broadcast (one mono stream per channel)"
+    }
+}
+
+ctl.ravenna {
+    type hw
+    card RAVENNA
+}
+
+# Convenience path for applications that cannot match the card's format.
+# ALSA's plug layer may convert sample format, channel count AND sample rate.
+# Do not use this where bit-exact playback matters.
+pcm.ravenna_convert {
+    type plug
+    slave.pcm "ravenna"
+    hint {
+        show on
+        description "Ravenna / AES67 broadcast (with ALSA conversion, not bit-exact)"
+    }
+}
