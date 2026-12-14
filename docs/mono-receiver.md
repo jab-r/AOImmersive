@@ -1,3 +1,7 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+ALL RIGHTS RESERVED
+-->
 # Mono receiver reference design
 
 A mono receiver is a small network endpoint that sits at one speaker.
@@ -5,7 +9,7 @@ It joins the one multicast stream carrying that speaker's channel, and plays it 
 An array is one receiver per speaker: 14 for 7.1.6, 16 for 9.1.6.
 
 The source is the Ravenna broadcast driver in [`driver.md`](driver.md), or AOEther's talker ([`talker-alternative.md`](talker-alternative.md)).
-The receiving software is AOEther's `receiver`, unchanged apart from two flags added for this purpose.
+The receiving software is this project's own `ravenna-rx`, described in [`receiver.md`](receiver.md).
 
 ## Two tiers
 
@@ -14,9 +18,9 @@ The receiving software is AOEther's `receiver`, unchanged apart from two flags a
 | Hardware | Raspberry Pi 5 or Compute Module + HiFiBerry DAC or amp HAT | Toradex Verdin iMX8M Plus + Si5345 clock cleaner + PCM1794A in mono mode |
 | Audio clock | The HAT's own oscillator, free-running | Derived from the network PTP clock |
 | Starts in phase | Yes, within one sample on hardware-PTP boards | Yes |
-| Stays in phase | **No.** Drifts roughly 1 to 5 samples per second between speakers | Yes, once the clock servo exists |
+| Stays in phase | Yes, in software: a sync loop resamples by a few ppm (unmeasured on hardware) | Yes, with samples untouched, once the clock servo exists; until then as Tier 1 |
 | Buildable now | Yes | Hardware yes; the clock servo is not written (AOEther issue #29) |
-| Good for | Bring-up, validating the driver and network, non-critical channels | The finished array |
+| Good for | A working array from off-the-shelf boards | The bit-exact reference array |
 | Details | [`../hardware/tier1-pi/`](../hardware/tier1-pi/README.md) | [`../hardware/tier2-imx8mp/`](../hardware/tier2-imx8mp/README.md) |
 
 Both tiers run the same software and the same commands.
@@ -34,42 +38,42 @@ Three clocks are involved.
 3. **The DAC's sample clock.**
    This decides when samples actually leave the converter.
 
-`--presentation-time` ties the first two together: the receiver holds the first audio it gets and starts the DAC at the packet's timestamp plus a fixed link offset.
+The receiver ties the first two together: it holds the first audio it gets and starts the DAC at the packet's timestamp plus a fixed link offset.
 Every receiver using the same link offset starts the same sample at the same PTP instant.
 
-It does nothing about the third clock.
-After the start, samples leave at the DAC's own rate.
-In Tier 1 that rate comes from a free-running oscillator and differs from speaker to speaker.
-In Tier 2 it is derived from the network clock and is the same everywhere.
+The third clock is handled differently in each tier.
+In Tier 1 it is a free-running oscillator, different on every speaker, so the receiver keeps measuring the phase error on every packet and trims the playout rate with a band-limited resampler (`--sync resample`, the default).
+In Tier 2 the DAC clock is derived from the network clock, the same everywhere, and the samples are left untouched (`--sync none`).
 
 ## Running a receiver
 
 ```sh
-sudo ./build/receiver --iface eth0 --dac <alsa-device> \
-    --transport rtp --group 239.69.1.<N> --port 5004 \
-    --channels 1 --rate 48000 \
-    --presentation-time --link-offset-ms 5
+sudo ravenna-rx --iface eth0 --dac <alsa-device> \
+    --group 239.69.1.<N> --channels 1 --rate 48000 \
+    --link-offset-ms 5
 ```
 
 - `--group`: this speaker's group, from the table in [`driver.md`](driver.md).
 - `--link-offset-ms`: the same on every speaker, and larger than the worst network plus scheduling delay.
-  If the receiver logs `presentation lead … out of range`, it started unaligned; raise the value.
+  If the receiver logs `starting now, NOT in phase`, it started unaligned; raise the value or check the PTP clock.
 - `--dac`: the ALSA device.
   Stereo-only I2S DACs need the small ALSA definition in the Tier 1 directory to accept one channel.
 
-To see what is on the network first: `sudo ./build/receiver --iface eth0 --list-sap`.
+To see what is on the network first, ask the driver host: `curl -s http://<driver-host>:8080/api/sources`.
 
-These flags are in AOEther on the `feature/rtp-presentation-time` branch (AOEther issue #34) and have not yet been built or measured on Linux hardware.
+Build instructions, every option and the measured figures are in [`receiver.md`](receiver.md).
+The receiver has not yet been built or measured on Linux hardware.
 
 ## What is and is not established
 
 Established by reading sources and datasheets:
 
 - The part numbers, pin functions, driver names and overlay names in the two hardware documents.
-- The RTP timestamp arithmetic (unit-tested).
+- The RTP timestamp arithmetic, the interpolator's accuracy and the servo's behaviour in simulation (`cd receiver && make check`).
 
 Not established, and needing hardware:
 
-- That the receiver change builds and starts within one sample of the target instant.
-- Real drift rates and re-prime behaviour on Tier 1.
+- That `ravenna-rx` builds on Linux and starts within one sample of the target instant.
+- How quickly the Tier 1 sync loop locks and how small its residual error is on a real DAC.
+  It is tested as an algorithm and in simulation only.
 - Every analog and clock-quality property of Tier 2, and the whole of its clock servo.

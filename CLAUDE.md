@@ -8,6 +8,7 @@ A companion to AOEther (sibling checkout at `../AOEther`).
 It holds:
 
 - `driver/` — configuration and a provisioning script that turn the upstream ALSA RAVENNA/AES67 kernel module plus `aes67-linux-daemon` into a mono-stream-per-channel broadcast sound card.
+- `receiver/` — `ravenna-rx`, the project's own Ravenna / AES67 receiver: PTP-timestamped start, then a continuous sync loop (per-packet phase measurement, servo, band-limited resampler). See `docs/receiver.md`.
 - `docs/mono-receiver.md` and `hardware/` — a two-tier reference design for one-per-speaker mono receivers.
 
 ## Rules
@@ -16,8 +17,11 @@ It holds:
   The kernel module and daemon are used unmodified through the `third_party/aes67-linux-daemon` submodule.
   Do not patch them in place.
   A fork is justified only if the 16-channel on-target gate in `docs/driver.md` fails, or to replace the module's software PTP slave with the NIC's hardware clock; either needs an issue first.
-- **Receiver and talker code lives in AOEther**, not here.
-  If the mono receiver needs a new flag, the change goes to `../AOEther` and this repo documents it.
+- **This project stands alone.**
+  The receiver is built from `receiver/` with libc and ALSA only; it must not depend on a checkout of AOEther.
+  `asrc.c`, `sync_servo.c` and `rtp.c` are this repo's own copies.
+- **The receiver must keep the stream in sync**, not just start it in sync.
+  The resampler is allowed here because the user judged smooth interpolation better than drifting or slipping samples; keep it near-unity, keep `--sync none` working for PTP-steered DACs, and back any quality claim with `make check` figures.
 - **Do not restate AOEther's design.**
   Link to `../AOEther/docs/design.md`, `recipe-milan-pathc.md`, `ptp-setup.md` and `recipe-aes67.md` instead.
 - **Say what has and has not been verified.**
@@ -37,6 +41,7 @@ Same as AOEther.
 ## Checks that run on macOS
 
 ```sh
+(cd receiver && make check)
 sh -n driver/provision.sh
 driver/provision.sh --dry-run 9.1.6
 jq . driver/daemon.conf.example

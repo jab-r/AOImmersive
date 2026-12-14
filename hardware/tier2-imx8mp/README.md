@@ -1,3 +1,7 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+ALL RIGHTS RESERVED
+-->
 # Tier 2 — reference mono receiver (i.MX 8M Plus, PTP-slaved audio clock)
 
 One of these per speaker.
@@ -112,7 +116,8 @@ Everything in the diagram exists except the servo box: the code that measures th
 Mainline Linux exposes the PTP clock and a tunable audio PLL separately and does not connect them.
 This is the gap tracked in AOEther issue #29, and it applies to this design unchanged.
 
-Until it is closed, this tier behaves like Tier 1 with a better DAC: it starts in phase and then drifts.
+Until it is closed, run this tier the way Tier 1 runs: leave the receiver's default `--sync resample` on, which holds phase in software.
+Switch to `--sync none` once the servo steers the DAC clock.
 
 The pieces needed:
 
@@ -141,7 +146,7 @@ No values have been chosen.
 ## Verification
 
 1. `ptp4l` on the ENET_QOS interface converges against the grandmaster (AOEther's `docs/ptp-setup.md`).
-2. The DAC plays cleanly from AOEther's receiver with `--transport rtp --presentation-time`, as in Tier 1.
+2. The DAC plays cleanly from `ravenna-rx`, as in Tier 1.
 3. With a scope on the Si5345 output and a frequency counter referenced to the grandmaster: the cleaned clock is locked to the SoC's MCLK and stays locked through sample-rate changes.
 4. Once the servo exists: two endpoints on one grandmaster, scoped on a click for several hours.
    Skew stays within one sample instead of growing at the Tier 1 rate.

@@ -1,13 +1,17 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+ALL RIGHTS RESERVED
+-->
 # Tier 1 — start-today mono receiver (Raspberry Pi + I2S HAT)
 
 One of these per speaker.
-It is buildable today from off-the-shelf boards and AOEther's shipped RTP receiver.
+It is buildable today from off-the-shelf boards and this project's `ravenna-rx`.
 
 **What this tier does and does not do.**
-It starts every speaker in phase, to within one sample.
-It does not keep them in phase: each board's audio oscillator free-runs, so the speakers drift apart until a receiver underruns and re-aligns.
-See "Drift" below for the numbers.
-For alignment that holds, see [`../tier2-imx8mp/`](../tier2-imx8mp/).
+It starts every speaker in phase, to within one sample, and then keeps it there in software.
+Each board's audio oscillator free-runs, so the receiver measures the phase error on every packet and trims the playout rate by a few parts per million with a band-limited resampler.
+See "Staying in phase" below.
+For a design that holds phase without touching the samples, see [`../tier2-imx8mp/`](../tier2-imx8mp/).
 
 **Status:** parts and driver facts below were checked against vendor pages and kernel sources in December 2026.
 Nothing has been assembled or measured.
@@ -25,7 +29,7 @@ Nothing has been assembled or measured.
         │  NIC PTP clock ◀─ ptp4l       │
         │        │ phc2sys              │
         │        ▼                      │
-        │   CLOCK_TAI ──▶ AOEther receiver --presentation-time
+        │   CLOCK_TAI ──▶ ravenna-rx
         │                       │ ALSA "mono_dac"
         │                       ▼
         │               I2S (HAT is clock master)
@@ -75,14 +79,13 @@ Confirm on your board with `ethtool -T eth0`: look for `hardware-transmit`, `har
 2. Copy [`asound.conf`](asound.conf) to `/etc/asound.conf`.
    Check the card id with `aplay -l` and edit the `slave` line if it is not `sndrpihifiberry`.
 3. Run `ptp4l` as a slave and `phc2sys` so `CLOCK_TAI` follows the grandmaster.
-   Use the PTPv2 default-profile configuration in AOEther's `docs/ptp-setup.md`.
-4. Build AOEther's receiver (`cd receiver && make`) and run it against this speaker's group:
+   The commands are in [`../../docs/receiver.md`](../../docs/receiver.md).
+4. Build the receiver (`cd receiver && make && sudo make install`) and run it against this speaker's group:
 
 ```sh
-sudo ./build/receiver --iface eth0 --dac mono_dac \
-    --transport rtp --group 239.69.1.12 --port 5004 \
-    --channels 1 --rate 48000 \
-    --presentation-time --link-offset-ms 5
+sudo ravenna-rx --iface eth0 --dac mono_dac \
+    --group 239.69.1.12 --channels 1 --rate 48000 \
+    --link-offset-ms 5
 ```
 
 Change `--group` per speaker using the table in [`../../docs/driver.md`](../../docs/driver.md) (`.12` above is the centre channel).
@@ -93,12 +96,13 @@ Use the same `--link-offset-ms` on every speaker.
 The receiver writes packed 24-bit samples (`S24_3LE`) in one channel.
 The HAT's device accepts only `S16_LE`, `S24_LE` and `S32_LE`, and two channels.
 `mono_dac` widens each sample to 32 bits, which is a lossless copy with eight zero low bits, and copies the channel to both outputs with a coefficient of 1, which is a plain copy.
-It cannot resample: the receiver opens ALSA with soft-resampling disabled, so an unsupported rate fails at startup.
+ALSA itself never resamples: the receiver opens it with soft-resampling disabled, so an unsupported rate fails at startup.
 
-## Drift
+## Staying in phase
 
 Typical commodity oscillators are specified at ±20 to ±50 ppm.
 Two free-running boards can therefore differ by up to 40 to 100 ppm.
+Left alone, that would move the speakers apart at these rates:
 
 | Relative offset | Skew at 48 kHz | Time to reach 1 ms |
 |---|---|---|
@@ -106,18 +110,28 @@ Two free-running boards can therefore differ by up to 40 to 100 ppm.
 | 40 ppm | about 2 samples per second | 25 s |
 | 100 ppm | about 5 samples per second | 10 s |
 
-The same offset also slowly drains or fills the receiver's buffer, because the stream arrives at the grandmaster's rate and the DAC consumes it at its own.
-A receiver whose DAC runs fast eventually underruns, with an audible gap, and re-aligns when it re-primes.
-How a receiver whose DAC runs slow behaves over a long session has not been measured.
-A larger `--link-offset-ms` makes underruns rarer but does not slow the drift between speakers.
+The receiver does not leave it alone.
+It runs a sync loop by default (`--sync resample`):
 
-This tier is therefore for bring-up, checking the driver and network end to end, and non-critical channels.
-It is not a finished multichannel playback system.
+- Every packet gives a reading of how far playout is from the packet's PTP timestamp.
+- A slow servo turns those readings into a rate trim, which settles at the board's own oscillator offset.
+- A band-limited interpolator applies the trim, the same kind of filter a DAC uses for oversampling, so nothing is dropped or repeated.
+
+The interpolator's measured error is below the 24-bit noise floor, and in simulation the loop holds the error near one microsecond.
+Those figures, and how to reproduce them, are in [`../../docs/receiver.md`](../../docs/receiver.md).
+They come from the algorithm, not from this hardware: lock time and residual error on a real board are still to be measured.
+
+Every ten seconds the receiver logs `sync err=… us trim=… ppm locked`.
+The `trim` value is that board's oscillator offset, which is a useful thing to know about each speaker.
+
+What the loop cannot see is a fixed delay inside the DAC.
+Identical HATs cancel; if you mix models, give each speaker its own `--link-offset-ms`.
 
 ## Verification
 
 1. `ethtool -T eth0` shows hardware timestamping, and `ptp4l` reports a small, stable offset.
-2. The receiver starts without a `presentation lead … out of range` message.
+2. The receiver starts without a `NOT in phase` message.
 3. Two boards on the same group, scoped on a click: start skew within one sample (on hardware-PTP boards).
-4. Leave them running and record how fast the skew grows and how often each re-primes.
-   That measurement is the baseline the Tier 2 design has to beat.
+4. Leave them running for an hour: the skew should stay within a sample, both receivers should log `locked`, and `restarts` at shutdown should be 0.
+5. Repeat step 4 on one board with `--sync none` and record how fast the skew grows.
+   That is the uncorrected baseline.

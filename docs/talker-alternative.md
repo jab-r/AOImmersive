@@ -1,3 +1,7 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+ALL RIGHTS RESERVED
+-->
 # Alternative: AOEther's talker instead of the kernel module
 
 The same mono-per-channel broadcast can be produced with no kernel module, using the AOEther talker and the in-tree `snd-aloop` loopback.
@@ -31,6 +35,6 @@ All substreams share one RTP timestamp domain, so the mono receivers in [`mono-r
 | Formats | PCM up to the daemon's configured rate | PCM, DXD, DSD-over-DoP |
 | Extra buffering | None | One loopback ring |
 
-One practical consequence of the announcement difference: AOEther's `receiver --sdp` currently applies only single-`m=` SDPs, so with the talker as the source, give each mono receiver its group explicitly (`--group 239.69.1.N --port 5004 --channels 1`).
+Either way, each `ravenna-rx` is given its group explicitly (`--group 239.69.1.N --channels 1`), so the announcement difference does not affect it.
 
 The PTP prerequisites for `--ptp` are in AOEther's `docs/ptp-setup.md`, and the talker's AES67 options are in AOEther's `docs/recipe-aes67.md`.

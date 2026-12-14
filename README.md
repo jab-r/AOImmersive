@@ -1,16 +1,25 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+ALL RIGHTS RESERVED
+-->
 # AOEther-ravenna
 
-A Ravenna / AES67 broadcast driver for Linux, and a reference design for the mono receivers that listen to it.
+A Ravenna / AES67 broadcast driver for Linux, a receiver that stays in phase on the PTP clock, and a reference design for one-per-speaker mono endpoints.
 
-This is a companion to [AOEther](https://github.com/jab-r/AOEther).
-AOEther is the network audio transport; this repo holds two things that are useful alongside it but do not belong inside it:
+This is a standalone project.
+It grew out of [AOEther](https://github.com/jab-r/AOEther) and shares its goals, but builds and runs without it.
+It holds three things:
 
 1. **A Ravenna broadcast driver.**
    A Linux sound card named `ravenna`.
    Each channel an application plays into it is multicast as its own mono AES67 / Ravenna stream.
    See [`docs/driver.md`](docs/driver.md).
-2. **A mono receiver reference design.**
-   A one-per-speaker endpoint that joins one of those streams, in a start-today tier and a PTP-clock-slaved reference tier.
+2. **A receiver, `ravenna-rx`.**
+   It joins one stream, starts playout at the PTP instant the stream's timestamps call for, and then keeps correcting, on every packet, so that a DAC running on its own crystal stays in phase.
+   The correction is band-limited interpolation, the kind a DAC's oversampling filter does; its measured error is below the 24-bit noise floor.
+   See [`docs/receiver.md`](docs/receiver.md).
+3. **A mono receiver reference design.**
+   Hardware for a one-per-speaker endpoint running that receiver, in a start-today tier and a PTP-clock-slaved reference tier.
    See [`docs/mono-receiver.md`](docs/mono-receiver.md).
 
 The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7.1.6 (14 channels) and 9.1.6 (16 channels), in a home listening room.
@@ -18,13 +27,15 @@ The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7
 ## Status
 
 Nothing in this repo has been run on Linux hardware yet.
+The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`); the receiver as a whole has not been compiled on Linux.
 The driver integration was written from the upstream sources and documentation at a pinned commit; [`docs/driver.md`](docs/driver.md) lists the on-target checks to run first.
 
 ## Layout
 
 ```
 driver/        daemon config, provisioning script, ALSA name, systemd unit
-docs/          driver setup, mono receiver reference, talker alternative
+receiver/      ravenna-rx: source, tests, Makefile
+docs/          driver setup, receiver, mono receiver reference, talker alternative
 hardware/      per-tier bills of materials, wiring and device-tree notes
 third_party/   aes67-linux-daemon (submodule; brings the kernel module with it)
 ```

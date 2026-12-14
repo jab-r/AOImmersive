@@ -1,3 +1,7 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+ALL RIGHTS RESERVED
+-->
 # The Ravenna broadcast driver
 
 This sets up a Linux sound card named `ravenna`.
@@ -164,11 +168,11 @@ Run these in order on the Linux host.
 1. **PTP lock.**
    `curl -s http://127.0.0.1:8080/api/ptp/status` reports `"status": "locked"` and the grandmaster id you expect.
 2. **Channel-count gate.**
-   Provision 9.1.6, run the 16-channel `speaker-test` above, and on another machine run AOEther's `receiver --iface <if> --list-sap`.
-   Expect 16 sessions, `239.69.1.10` to `.25`, each `L24/48000/1`.
+   Provision 9.1.6, run the 16-channel `speaker-test` above, and check `curl -s http://127.0.0.1:8080/api/sources`.
+   Expect 16 sources, `239.69.1.10` to `.25`, each `L24/48000/1`.
    If this fails at 16 channels but works at 8, that is the one case where a fork of the module would be needed; open an issue with the daemon log.
 3. **One stream end to end.**
-   Point an AOEther receiver at one group (see [`mono-receiver.md`](mono-receiver.md)) and confirm the tone moves from speaker to speaker as `speaker-test` steps through channels.
+   Point `ravenna-rx` at one group (see [`mono-receiver.md`](mono-receiver.md)) and confirm the tone moves from speaker to speaker as `speaker-test` steps through channels.
 
 ## Limits
 
