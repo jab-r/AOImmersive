@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 # /etc/asound.conf fragment — a stable name for the Ravenna broadcast card.
 #
 # Point players, renderers and bridge daemons (RoonBridge, gmrender, MPD,

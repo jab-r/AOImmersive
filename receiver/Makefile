@@ -1,11 +1,13 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 CC      ?= cc
 CFLAGS  ?= -O2 -Wall -Wextra -Wpedantic -std=c11 -D_GNU_SOURCE
 PREFIX  ?= /usr/local
 
 BUILD    := build
 INCLUDES := -Isrc
-CORE     := src/asrc.c src/sync_servo.c src/rtp.c
-HDRS     := src/asrc.h src/sync_servo.h src/rtp.h
+CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c
+HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h
 
 .PHONY: all check install clean
 all: $(BUILD)/ravenna-rx
@@ -15,16 +17,24 @@ $(BUILD)/ravenna-rx: src/ravenna_rx.c $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c $(CORE) -o $@ -lasound -lm
 
 # The tests are portable C and need no audio hardware; they also build and
-# run on macOS. sync-bench reproduces the figures in docs/receiver.md.
+# run on macOS. sync-bench and dsd-bench reproduce the figures in docs/receiver.md.
 $(BUILD)/sync-bench: test/sync_bench.c $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/sync_bench.c src/asrc.c src/sync_servo.c -o $@ -lm
 
 $(BUILD)/rtp-ts-test: test/rtp_ts_test.c src/rtp.c src/rtp.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/rtp_ts_test.c src/rtp.c -o $@
 
-check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test
+$(BUILD)/dsd-bench: test/dsd_bench.c $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
+
+$(BUILD)/si5345-test: test/si5345_test.c src/clock_si5345.c src/clock_si5345.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/si5345_test.c src/clock_si5345.c -o $@ -lm
+
+check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test
 	$(BUILD)/rtp-ts-test
+	$(BUILD)/si5345-test
 	$(BUILD)/sync-bench
+	$(BUILD)/dsd-bench
 
 install: $(BUILD)/ravenna-rx
 	install -d $(DESTDIR)$(PREFIX)/bin

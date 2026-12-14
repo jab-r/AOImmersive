@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 [Unit]
 Description=Provision mono Ravenna/AES67 sources (AOEther-ravenna)
 Requires=aes67-daemon.service

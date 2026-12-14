@@ -35,7 +35,10 @@ Same as AOEther.
 
 - Shell: `#!/bin/sh`, POSIX, `set -eu`, quote all expansions.
 - Markdown: one sentence per line.
-- C, if any appears: K&R braces, 4-space indent, `#pragma once`.
+- C: K&R braces, 4-space indent, `#pragma once`.
+- Every source file the project owns starts with the copyright header used in `receiver/src/` (author line, then the GPLv3.0 line): a block comment in C, placed after `#pragma once` in headers; `#` lines in shell, Makefiles and config files, after the shebang.
+  Markdown documents carry their own form, added by the author: an HTML comment with the author line and `ALL RIGHTS RESERVED`; keep it at the top when editing, and put it on new documents.
+  Not in JSON or anything under `third_party/`.
 - Commits: imperative mood, 72-character subject, no attribution or co-author lines.
 
 ## Checks that run on macOS

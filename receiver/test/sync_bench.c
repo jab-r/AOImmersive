@@ -1,5 +1,9 @@
-/* sync-bench — reproduces the figures quoted in docs/design.md
- * §"Receiver sync resampler". Portable C; needs no audio hardware.
+/*
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+*/
+/* sync-bench — reproduces the figures quoted in docs/receiver.md.
+ * Portable C; needs no audio hardware.
  *
  *   1. Resampler accuracy: a sine through the double-precision core,
  *      compared against the analytically exact resampled sine.

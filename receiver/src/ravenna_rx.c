@@ -22,6 +22,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * See docs/receiver.md. */
 
 #include "asrc.h"
+#include "clock_si5345.h"
+#include "dsd_sync.h"
 #include "rtp.h"
 #include "sync_servo.h"
 
@@ -92,10 +94,21 @@ static void usage(const char *prog)
         "  --sync MODE          resample (default): hold phase by trimming the\n"
         "                       rate with a band-limited interpolator, for DACs\n"
         "                       on their own crystal.\n"
-        "                       none: leave samples untouched, for DACs whose\n"
-        "                       clock is PTP-steered\n"
+        "                       clock: leave samples untouched and steer the\n"
+        "                       DAC's master clock instead; needs --si5345.\n"
+        "                       none: leave samples untouched and correct\n"
+        "                       nothing\n"
+        "  --si5345 BUS,ADDR,N  (--sync clock) the Si5345/44/42 that makes the\n"
+        "                       DAC's master clock: I2C bus device, 7-bit\n"
+        "                       address, and which N divider feeds the audio\n"
+        "                       outputs, e.g. /dev/i2c-1,0x68,0\n"
         "  --latency-us N       ALSA buffer length (default %d). Must be at\n"
         "                       least the link offset\n"
+        "  --dop                the stream is DSD carried as DoP (24-bit PCM with\n"
+        "                       marker bytes); --rate is the carrier rate, 176400\n"
+        "                       for DSD64. With --sync resample the DSD is decoded,\n"
+        "                       interpolated and re-modulated; with --sync none it\n"
+        "                       reaches the DAC bit for bit\n"
         "  --rt-prio N          run SCHED_FIFO at priority N, 1..99 (default off)\n"
         "  --help\n",
         prog, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
@@ -119,28 +132,93 @@ static snd_pcm_sframes_t write_all(snd_pcm_t *pcm, const uint8_t *p,
     return total;
 }
 
-/* Send `frames` of S24_3LE (NULL = silence) to the DAC, through the
- * resampler when one is given. Returns frames written to ALSA or a negative
- * ALSA error. */
-static snd_pcm_sframes_t play(snd_pcm_t *pcm, struct asrc *a,
-                              const uint8_t *in, size_t frames, int channels)
+/* Everything between a received packet and ALSA. Exactly one of these is
+ * in use: asrc (PCM, resampled), dsd (DoP, re-modulated), or neither
+ * (samples passed through untouched). */
+struct out_path {
+    snd_pcm_t       *pcm;
+    int              channels;
+    int              dop;      /* the stream is DoP */
+    struct asrc     *asrc;
+    struct dsd_sync *dsd;
+    struct dop_enc   enc;      /* DoP framing for what we generate */
+};
+
+/* Where the next frame handed to ALSA sits on the input timeline, in input
+ * frames relative to the next input frame: the group delay of whatever
+ * processing is in the path, or zero. */
+static double path_offset(const struct out_path *o)
+{
+    if (o->asrc) return asrc_next_out_offset(o->asrc);
+    if (o->dsd) {
+        /* Two DSD frames per DoP frame; a held half frame goes out first. */
+        return dsd_sync_next_out_offset(o->dsd) / 2.0
+             - (o->enc.have_half ? 0.5 : 0.0);
+    }
+    return 0.0;
+}
+
+static void path_reset(struct out_path *o)
+{
+    if (o->asrc) asrc_reset(o->asrc);
+    if (o->dsd) dsd_sync_reset(o->dsd);
+    dop_enc_init(&o->enc, o->channels);
+}
+
+static void path_set_ratio(struct out_path *o, double ratio)
+{
+    if (o->asrc) asrc_set_ratio(o->asrc, ratio);
+    if (o->dsd) dsd_sync_set_ratio(o->dsd, ratio);
+}
+
+/* Send `frames` of S24_3LE (NULL = lost audio) to the DAC through the
+ * path. Returns frames written to ALSA or a negative ALSA error. */
+static snd_pcm_sframes_t play(struct out_path *o, const uint8_t *in,
+                              size_t frames)
 {
     static const uint8_t zeros[SYNC_CHUNK_FRAMES * MAX_CHANNELS * 3];
     uint8_t out[(SYNC_CHUNK_FRAMES + 4) * MAX_CHANNELS * 3];
-    const size_t row = (size_t)channels * 3;
+    uint8_t dsd_in[SYNC_CHUNK_FRAMES * MAX_CHANNELS];
+    uint8_t dsd_out[(SYNC_CHUNK_FRAMES + 4) * MAX_CHANNELS];
+    const size_t ch = (size_t)o->channels, row = ch * 3;
     snd_pcm_sframes_t total = 0;
 
     for (size_t done = 0; done < frames; ) {
         size_t n = frames - done;
-        if (n > SYNC_CHUNK_FRAMES) n = SYNC_CHUNK_FRAMES;
-        const uint8_t *src = in ? in + done * row : zeros;
+        if (n > SYNC_CHUNK_FRAMES / 2) n = SYNC_CHUNK_FRAMES / 2;
+        const uint8_t *src = in ? in + done * row : NULL;
         snd_pcm_sframes_t w;
-        if (a) {
-            const size_t m = asrc_process_s24_3le(a, in ? src : NULL, n, out,
+
+        if (o->dsd) {
+            /* DoP in, DoP out, DSD re-modulated in between. A packet that
+             * is not DoP (a sender idling in PCM) is treated as lost. */
+            size_t m;
+            if (src && dop_check(src, n, o->channels)) {
+                dop_unpack(src, n, o->channels, dsd_in);
+                m = dsd_sync_process(o->dsd, dsd_in, 2 * n, dsd_out,
+                                     SYNC_CHUNK_FRAMES + 4);
+            } else {
+                m = dsd_sync_process_gap(o->dsd, 2 * n, dsd_out,
+                                         SYNC_CHUNK_FRAMES + 4);
+            }
+            w = write_all(o->pcm, out, dop_pack(&o->enc, dsd_out, m, out),
+                          row);
+        } else if (o->asrc) {
+            const size_t m = asrc_process_s24_3le(o->asrc, src, n, out,
                                                   SYNC_CHUNK_FRAMES + 4);
-            w = write_all(pcm, out, m, row);
+            w = write_all(o->pcm, out, m, row);
+        } else if (o->dop && !src) {
+            /* Untouched DoP: fill lost audio with DSD silence under
+             * markers that carry on from the last real frame, so the DAC
+             * stays in DSD mode. */
+            dop_idle(&o->enc, n, out);
+            w = write_all(o->pcm, out, n, row);
         } else {
-            w = write_all(pcm, src, n, row);
+            w = write_all(o->pcm, src ? src : zeros, n, row);
+            if (o->dop && src) {
+                const uint8_t last = src[(n - 1) * row + 2];
+                o->enc.marker = (last == 0x05) ? 0xFA : 0x05;
+            }
         }
         if (w < 0) return w;
         total += w;
@@ -158,6 +236,9 @@ int main(int argc, char **argv)
     int latency_us = DEFAULT_LATENCY_US;
     int rt_prio = 0;
     int sync_resample = 1;
+    int sync_clock = 0;
+    const char *si5345_spec = NULL;
+    int dop = 0;
     double link_offset_ms = DEFAULT_LINK_OFFSET_MS;
 
     static const struct option opts[] = {
@@ -171,6 +252,8 @@ int main(int argc, char **argv)
         { "sync",           required_argument, 0, 1002 },
         { "latency-us",     required_argument, 0, 1003 },
         { "rt-prio",        required_argument, 0, 1004 },
+        { "dop",            no_argument,       0, 1005 },
+        { "si5345",         required_argument, 0, 1006 },
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
     };
@@ -187,15 +270,23 @@ int main(int argc, char **argv)
         case 1002:
             if (strcmp(optarg, "resample") == 0) {
                 sync_resample = 1;
+                sync_clock = 0;
+            } else if (strcmp(optarg, "clock") == 0) {
+                sync_resample = 0;
+                sync_clock = 1;
             } else if (strcmp(optarg, "none") == 0) {
                 sync_resample = 0;
+                sync_clock = 0;
             } else {
-                fprintf(stderr, "ravenna-rx: --sync must be resample or none\n");
+                fprintf(stderr, "ravenna-rx: --sync must be resample, clock "
+                                "or none\n");
                 return 2;
             }
             break;
+        case 1006: si5345_spec = optarg; break;
         case 1003: latency_us = atoi(optarg); break;
         case 1004: rt_prio = atoi(optarg); break;
+        case 1005: dop = 1; break;
         case 'h': usage(argv[0]); return 0;
         default:  usage(argv[0]); return 2;
         }
@@ -208,8 +299,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: --channels must be 1..%d\n", MAX_CHANNELS);
         return 2;
     }
-    if (rate_hz < 8000 || rate_hz > 384000) {
-        fprintf(stderr, "ravenna-rx: --rate must be 8000..384000\n");
+    if (rate_hz < 8000 || rate_hz > 768000) {
+        fprintf(stderr, "ravenna-rx: --rate must be 8000..768000\n");
+        return 2;
+    }
+    if (dop && rate_hz != 176400 && rate_hz != 352800 && rate_hz != 705600) {
+        fprintf(stderr,
+                "ravenna-rx: --dop needs --rate 176400 (DSD64), 352800 "
+                "(DSD128) or 705600 (DSD256)\n");
         return 2;
     }
     if (port < 1 || port > 65535) {
@@ -228,6 +325,38 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: --rt-prio must be 1..99\n");
         return 2;
     }
+    if (sync_clock != (si5345_spec != NULL)) {
+        fprintf(stderr, "ravenna-rx: --sync clock and --si5345 go together\n");
+        return 2;
+    }
+
+    /* The steerable clock is opened first: if it is not there, nothing
+     * else should start. */
+    struct si5345 clk;
+    memset(&clk, 0, sizeof(clk));
+    struct si5345_io clk_io = { 0 };
+    if (sync_clock) {
+        char bus[128], why[200];
+        int addr = 0, ndiv = 0;
+        if (sscanf(si5345_spec, "%127[^,],%i,%d", bus, &addr, &ndiv) != 3 ||
+            addr < 0x08 || addr > 0x77) {
+            fprintf(stderr, "ravenna-rx: --si5345 wants BUS,ADDR,N, e.g. "
+                            "/dev/i2c-1,0x68,0\n");
+            return 2;
+        }
+        if (si5345_i2c_open(&clk_io, bus, addr, why, (int)sizeof(why)) < 0) {
+            fprintf(stderr, "ravenna-rx: Si5345: %s\n", why);
+            return 1;
+        }
+        if (si5345_open(&clk, &clk_io, ndiv) < 0) {
+            fprintf(stderr, "ravenna-rx: Si5345: %s\n", clk.err);
+            return 1;
+        }
+        fprintf(stderr,
+                "ravenna-rx: steering Si5345 N%d on %s (0x%02x); one step is "
+                "%.4f ppb\n", ndiv, bus, addr, 1e9 / (double)clk.base_num);
+    }
+
     if (link_offset_ms * 1000.0 > (double)latency_us) {
         fprintf(stderr,
                 "ravenna-rx: --link-offset-ms %.1f needs more queued audio "
@@ -318,14 +447,23 @@ int main(int argc, char **argv)
             perror("ravenna-rx: mlockall (continuing)");
     }
 
-    struct asrc *asrc = NULL;
-    if (sync_resample) {
-        asrc = asrc_create(channels);
-        if (!asrc) {
-            fprintf(stderr, "ravenna-rx: resampler alloc failed\n");
-            return 1;
-        }
+    struct out_path path;
+    memset(&path, 0, sizeof(path));
+    path.pcm = pcm;
+    path.channels = channels;
+    path.dop = dop;
+    dop_enc_init(&path.enc, channels);
+    if (sync_resample && dop) {
+        path.dsd = dsd_sync_create(channels);
+    } else if (sync_resample) {
+        path.asrc = asrc_create(channels);
     }
+    if (sync_resample && !path.dsd && !path.asrc) {
+        fprintf(stderr, "ravenna-rx: resampler alloc failed\n");
+        return 1;
+    }
+    const int correcting = path.asrc || path.dsd || sync_clock;
+    int clk_failed = 0;
     struct sync_servo servo;
     sync_servo_init(&servo, SYNC_MAX_PPM);
 
@@ -334,10 +472,12 @@ int main(int argc, char **argv)
 
     fprintf(stderr,
             "ravenna-rx: iface=%s group=%s port=%d dac=%s ch=%d rate=%d "
-            "link_offset_ms=%.2f latency_us=%d sync=%s\n",
+            "link_offset_ms=%.2f latency_us=%d format=%s sync=%s\n",
             iface, group_s ? group_s : "(unicast)", port, dac, channels,
             rate_hz, link_offset_ms, latency_us,
-            sync_resample ? "resample" : "none");
+            dop ? "DoP" : "PCM",
+            sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
+                           : dop ? "resample (DSD re-modulated)" : "resample");
 
     const size_t row = (size_t)channels * 3;
     const int64_t link_ns = (int64_t)(link_offset_ms * 1.0e6);
@@ -413,7 +553,7 @@ int main(int argc, char **argv)
                     restart = 1;
                 } else if (primed) {
                     /* An ALSA error here resurfaces on the write below. */
-                    (void)play(pcm, asrc, NULL, (size_t)step, channels);
+                    (void)play(&path, NULL, (size_t)step);
                 }
             }
         }
@@ -431,7 +571,7 @@ int main(int argc, char **argv)
                 snd_pcm_delay(pcm, &dly) == 0 && dly >= 0) {
                 const uint64_t now_ns = tai_now_ns();
                 const uint64_t ts_ns = rtp_ts_to_tai_ns(ts, rate_hz, now_ns);
-                const double off = asrc ? asrc_next_out_offset(asrc) : 0.0;
+                const double off = path_offset(&path);
                 const double err_s =
                     (double)((int64_t)now_ns - (int64_t)ts_ns - link_ns) * 1e-9
                     + ((double)dly - off) / (double)rate_hz;
@@ -446,7 +586,16 @@ int main(int argc, char **argv)
                     const double dt_s = (double)(now_ns - sync_last_ns) * 1e-9;
                     sync_last_ns = now_ns;
                     const double ratio = sync_servo_update(&servo, dt_s);
-                    if (asrc) asrc_set_ratio(asrc, ratio);
+                    path_set_ratio(&path, ratio);
+                    if (sync_clock) {
+                        /* Late means the DAC is slow: the same correction
+                         * the resampler would apply, applied to the clock. */
+                        const int cr = si5345_set_offset(&clk, servo.offset);
+                        if (cr < 0 && !clk_failed)
+                            fprintf(stderr, "ravenna-rx: Si5345 write failed; "
+                                            "the clock is no longer steered\n");
+                        clk_failed = cr < 0;
+                    }
                     if (fabs(servo.mean_err_s) > SYNC_REPRIME_S) {
                         fprintf(stderr,
                                 "ravenna-rx: phase error %+.2f ms is too far "
@@ -455,7 +604,7 @@ int main(int argc, char **argv)
                         restart = 1;
                     } else if (now_ns - sync_log_ns >= SYNC_LOG_NS) {
                         sync_log_ns = now_ns;
-                        if (asrc) {
+                        if (correcting) {
                             fprintf(stderr,
                                     "ravenna-rx: sync err=%+.1f us "
                                     "trim=%+.2f ppm %s\n",
@@ -491,7 +640,7 @@ int main(int argc, char **argv)
             snd_pcm_drop(pcm);
             snd_pcm_prepare(pcm);
             primed = 0;
-            if (asrc) asrc_reset(asrc);
+            path_reset(&path);
             sync_servo_restart(&servo);
             restarts++;
         }
@@ -499,9 +648,9 @@ int main(int argc, char **argv)
         /* Where the first frame of this write sits on the input timeline,
          * relative to this packet's first sample: the resampler's group
          * delay, or zero without it. */
-        const double first_off = asrc ? asrc_next_out_offset(asrc) : 0.0;
+        const double first_off = path_offset(&path);
 
-        snd_pcm_sframes_t w = play(pcm, asrc, payload, frames, channels);
+        snd_pcm_sframes_t w = play(&path, payload, frames);
         if (w < 0) {
             if (w == -EPIPE) {
                 underruns++;
@@ -515,7 +664,7 @@ int main(int argc, char **argv)
                 }
             }
             primed = 0;
-            if (asrc) asrc_reset(asrc);
+            path_reset(&path);
             sync_servo_restart(&servo);
             continue;
         }
@@ -565,6 +714,12 @@ int main(int argc, char **argv)
     snd_pcm_drop(pcm);
     snd_pcm_close(pcm);
     close(sock);
-    asrc_destroy(asrc);
+    asrc_destroy(path.asrc);
+    dsd_sync_destroy(path.dsd);
+    if (sync_clock) {
+        /* Leave the part as it was found, so that runs do not accumulate. */
+        si5345_restore(&clk);
+        si5345_i2c_close(&clk_io);
+    }
     return 0;
 }

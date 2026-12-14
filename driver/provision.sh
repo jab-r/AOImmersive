@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 # provision.sh — create one mono AES67/Ravenna RTP Source per channel on a
 # running aes67-linux-daemon, through its HTTP REST API.
 #

@@ -10,7 +10,7 @@ One instance joins one Ravenna / AES67 stream and plays it through one DAC, in p
 The code is in [`../receiver/`](../receiver/).
 It is self-contained: it needs only libc and ALSA, and nothing from AOEther.
 
-**Status:** the resampler and the servo are tested and measured as algorithms (below).
+**Status:** the PCM resampler, the DSD re-modulator and the servo are tested and measured as algorithms (below).
 The receiver as a whole has not yet been compiled or run on Linux; it has only been syntax-checked on a development machine.
 
 ## Why a receiver has to keep correcting
@@ -79,6 +79,92 @@ cd receiver && make check
 They come from the algorithms, not from a DAC.
 How noisy the phase readings are on a real `snd_usb_audio` or I2S device, and so the real lock time and residual error, has not been measured.
 
+## DSD
+
+A 1-bit DSD stream cannot be interpolated directly.
+On a DAC with its own crystal, keeping DSD in phase therefore takes three steps (`--dop` with the default `--sync resample`):
+
+1. **Decode.** The bits are low-passed to a multi-bit signal at one eighth of the DSD rate (352.8 kHz for DSD64). The filter is flat to about 40 kHz and removes the recording's ultrasonic noise above about 100 kHz.
+2. **Interpolate.** The same interpolator as PCM trims the rate.
+3. **Re-modulate.** The result is upsampled by eight and turned back into 1-bit DSD by a 7th-order sigma-delta modulator.
+
+What reaches the DAC is DSD at the DAC's own rate.
+**It is not the original bitstream.**
+Every bit is regenerated, and the modulator's noise is added to the recording's.
+This is the same kind of processing HQPlayer and similar tools do, with a simpler modulator.
+
+With `--dop --sync clock` the stream reaches the DAC bit for bit and the DAC's clock is steered instead (see "Steering the DAC clock").
+With `--dop --sync none` it is also bit for bit, but nothing is corrected, so a free-running DAC will drift.
+
+### Measured figures, DSD64
+
+Reference DSD is made from a sine, passed through all three steps, and analysed in the 0–20 kHz band.
+Levels are relative to DSD full scale; SACD's reference level is −6 dB on this scale and its permitted peak is −3 dB.
+
+| Case | Noise + distortion, 0–20 kHz |
+|---|---|
+| The modulator alone (what one pass of 7th-order modulation costs) | −121 dB |
+| Full path, 1 kHz at −6 dB, trims of 0, +20, −200, +500 ppm | −117 dB |
+| Full path, 10 kHz and 19 kHz at −6 dB | −118 dB |
+| Full path, 1 kHz at −60 dB | −116 dB |
+| Full path, 1 kHz and 19 kHz at −3 dB (SACD peak level) | −115 dB, −119 dB |
+| Full path, 1 kHz at −2.5 dB | −114 dB |
+
+- Tone level is preserved to within 0.01 dB, and timing to within a fraction of one DSD bit.
+- The modulator overloads between −2.5 dB and −1.9 dB.
+  That is above SACD's permitted peak, but a recording that exceeds the specification would distort.
+- For scale: a good DSD64 recording's own audio-band noise is around −120 dB, so this path roughly doubles it.
+  That is far below audibility, and it is also not nothing.
+
+`make check` reproduces these as `dsd-bench`.
+They are measured on DSD made by this project's own modulator, not on commercial recordings, and not through a DAC.
+
+### Processor load
+
+The DSD path is much heavier than PCM, because the modulator runs at 2.8 MHz.
+One channel of DSD64 runs at 10 to 12 times real time on one core of an Apple M1 Max.
+
+| Board | One channel of DSD64 | Comment |
+|---|---|---|
+| Raspberry Pi 5 | Roughly a quarter of one core (estimate) | Mono or stereo should fit; DSD128 is heavier in proportion; DSD256 will not fit on one core. |
+| Raspberry Pi 4 | Roughly 60 % of one core (estimate) | Marginal. |
+| i.MX 8M Plus | Slower than a Pi 4 | Not suitable; this board is the clock-steered tier and should run `--sync clock`, which does no re-modulation. |
+
+The Pi figures are scaled from the Mac measurement by typical single-core speed ratios, not measured.
+`build/dsd-bench` prints the real figure for whatever machine it runs on; run it on the target before relying on this.
+The code is plain C with no vector optimisation, so there is room to improve.
+PCM sync, by contrast, is negligible on any of these boards.
+
+### Lost packets in DSD
+
+With `--sync resample`, a lost packet is bridged in the decoded domain: the level just before the gap is held and decays toward silence, so the gap begins without a step.
+With `--sync clock` or `--sync none`, lost audio is filled with DSD silence under correctly alternating DoP markers, so the DAC stays in DSD mode.
+
+## Steering the DAC clock (`--sync clock`)
+
+Where the DAC's master clock comes from a Skyworks Si5345 (or Si5344 / Si5342), the correction can go to the clock instead of the samples.
+The measurement and the servo are the same; the servo's output, in parts per million, is written to the chip over I2C about ten times a second.
+The audio then reaches the DAC bit for bit, PCM or DSD, and the processor load is negligible.
+
+How it works, from the chip's reference manual (Rev. D, chapter 8, "DCO with Direct Register Writes"):
+
+- Each output divider divides by a 44-bit numerator over a 32-bit denominator.
+- Writing a new numerator and then the divider's update bit changes the output frequency, in the manual's words, "without any glitches", whether the chip is free-running or locked.
+- `ravenna-rx` reads the divider at start, scales it so one numerator step is a few hundredths of a part per billion, and from then on writes `base / (1 + correction)`.
+- On exit it puts the divider back as it found it.
+
+Requirements:
+
+- The divider must be configured as fractional.
+  If it is in integer mode the receiver says so and stops; changing that is part of the chip's configuration.
+- No kernel driver may own the chip.
+  The receiver uses the plain I2C device interface and refuses to share.
+- All of the DAC's clocks (system, bit and frame) must come from outputs on the steered divider.
+  The wiring is in [`../hardware/tier2-imx8mp/`](../hardware/tier2-imx8mp/README.md).
+
+**Status:** the arithmetic and the register traffic are tested against a simulated register map (`make check`, `si5345-test`).
+It has never been run against a real chip, and the chip's jitter with a fractional, moving divider has not been measured.
+
 ## Build
 
 On the receiver box (Debian, Raspberry Pi OS):
@@ -122,8 +208,10 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--port` | UDP port, default 5004. |
 | `--channels`, `--rate` | Must match the stream. Defaults: 1 channel, 48000 Hz. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. |
-| `--sync` | `resample` (default) runs the loop described above. `none` passes samples through untouched, for a DAC whose clock is itself steered from PTP. |
+| `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345`. `none` corrects nothing. |
+| `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
 | `--latency-us` | ALSA buffer length, default 10000. Must be at least the link offset. |
+| `--dop` | The stream is DSD carried as DoP. `--rate` is then the carrier rate: 176400 for DSD64, 352800 for DSD128, 705600 for DSD256. The DAC must accept DoP. |
 | `--rt-prio` | Run with real-time priority (1–99). Off by default. |
 
 Every ten seconds it reports the loop:
@@ -151,8 +239,10 @@ Expect `acquiring` for the first half minute after a start.
 
 ## Limits
 
-- PCM, 24-bit (`L24`) only.
-  No 16-bit streams and no DSD.
+- 24-bit (`L24`) streams only: PCM, or DSD carried as DoP.
+  No 16-bit streams, and no native (non-DoP) DSD output to ALSA.
+- Whether a given sender puts DSD on the wire as DoP has to be checked per sender.
+  AOEther's talker does; the kernel-module driver has not been checked.
 - IPv4 only.
 - One stream per process, and its address is given by hand.
   It does not yet listen for SAP announcements or pick a stream by name.
@@ -165,6 +255,10 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/src/ravenna_rx.c` | Socket, ALSA, start at the presentation instant, the per-packet measurement. |
 | `receiver/src/sync_servo.c` | The servo. |
 | `receiver/src/asrc.c` | The interpolator. |
+| `receiver/src/dsd_sync.c` | DSD decode, re-modulation and DoP framing. |
+| `receiver/src/clock_si5345.c` | Si5345 clock steering over I2C. |
 | `receiver/src/rtp.c` | RTP header parsing and timestamp-to-PTP-time arithmetic. |
-| `receiver/test/sync_bench.c` | The measurements above. |
+| `receiver/test/sync_bench.c` | The PCM and servo measurements above. |
+| `receiver/test/dsd_bench.c` | The DSD measurements above, and the throughput figure. |
+| `receiver/test/si5345_test.c` | Clock-steering arithmetic and register traffic, against a simulated chip. |
 | `receiver/test/rtp_ts_test.c` | Timestamp arithmetic across rates and wrap boundaries. |

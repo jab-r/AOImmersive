@@ -18,8 +18,8 @@ The receiving software is this project's own `ravenna-rx`, described in [`receiv
 | Hardware | Raspberry Pi 5 or Compute Module + HiFiBerry DAC or amp HAT | Toradex Verdin iMX8M Plus + Si5345 clock cleaner + PCM1794A in mono mode |
 | Audio clock | The HAT's own oscillator, free-running | Derived from the network PTP clock |
 | Starts in phase | Yes, within one sample on hardware-PTP boards | Yes |
-| Stays in phase | Yes, in software: a sync loop resamples by a few ppm (unmeasured on hardware) | Yes, with samples untouched, once the clock servo exists; until then as Tier 1 |
-| Buildable now | Yes | Hardware yes; the clock servo is not written (AOEther issue #29) |
+| Stays in phase | Yes, in software: a sync loop resamples by a few ppm (unmeasured on hardware) | Yes, with samples untouched: the same loop steers the DAC's clock chip (written, never run on the part) |
+| Buildable now | Yes | Parts yes; the clock chip's configuration and the steering code are unproven on hardware |
 | Good for | A working array from off-the-shelf boards | The bit-exact reference array |
 | Details | [`../hardware/tier1-pi/`](../hardware/tier1-pi/README.md) | [`../hardware/tier2-imx8mp/`](../hardware/tier2-imx8mp/README.md) |
 
@@ -43,7 +43,7 @@ Every receiver using the same link offset starts the same sample at the same PTP
 
 The third clock is handled differently in each tier.
 In Tier 1 it is a free-running oscillator, different on every speaker, so the receiver keeps measuring the phase error on every packet and trims the playout rate with a band-limited resampler (`--sync resample`, the default).
-In Tier 2 the DAC clock is derived from the network clock, the same everywhere, and the samples are left untouched (`--sync none`).
+In Tier 2 the same measurement steers the chip that generates the DAC's clock, so the clock itself follows the network and the samples are left untouched (`--sync clock`).
 
 ## Running a receiver
 
@@ -76,4 +76,4 @@ Not established, and needing hardware:
 - That `ravenna-rx` builds on Linux and starts within one sample of the target instant.
 - How quickly the Tier 1 sync loop locks and how small its residual error is on a real DAC.
   It is tested as an algorithm and in simulation only.
-- Every analog and clock-quality property of Tier 2, and the whole of its clock servo.
+- Every analog and clock-quality property of Tier 2, and its clock steering on a real Si5345.

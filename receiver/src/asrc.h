@@ -10,7 +10,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *
  * Purpose: hold a PTP-timestamped stream in phase on a DAC whose sample
  * clock cannot be steered (USB, or an I2S DAC on its own crystal). The
- * receiver's sync servo (common/sync_servo.h) measures how far playout has
+ * receiver's sync servo (sync_servo.h) measures how far playout has
  * moved from the presentation timeline and trims the ratio here by a few
  * parts per million.
  *

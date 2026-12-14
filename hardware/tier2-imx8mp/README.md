@@ -12,7 +12,7 @@ It explains the clock chain and which links are mainline; this document only add
 
 **Status: a paper design.**
 Part and driver facts were checked against vendor datasheets and the mainline kernel in December 2026.
-Nothing has been assembled, and one link in the chain is not written yet (see "The open link").
+Nothing has been assembled, and the clock-steering code has never been run against the real part (see "The clock loop").
 Do not buy parts expecting a finished recipe.
 
 ## Block diagram
@@ -23,26 +23,24 @@ Do not buy parts expecting a finished recipe.
                                    │                                      │
                                    │  ENET_QOS MAC ── PTP clock           │
                                    │       │  ptp4l, phc2sys → CLOCK_TAI  │
-                                   │       │                              │
-                                   │       ▼   ┌── servo: NOT WRITTEN ──┐ │
-                                   │  measure audio clock vs PTP, steer │ │
-                                   │       │   └────────────────────────┘ │
                                    │       ▼                              │
-                                   │  Audio PLL (fractional-N)            │
-                                   │       │                              │
-                                   │  SAI1 (I2S master)                   │
-                                   └───┬───────────┬──────────────────────┘
-                              MCLK 24.576 MHz     BCLK, LRCK, DATA
-                                       ▼           │
-                        ┌──────────────────────┐   │
-                        │ Si5345 jitter cleaner │   │
-                        │ own crystal reference │   │
-                        └──────────┬───────────┘   │
-                          clean 24.576 MHz (SCK)    │
-                                   ▼               ▼
-                        ┌──────────────────────────────────┐
-                        │ PCM1794A, pin-strapped MONO mode  │
-                        └──────────────┬───────────────────┘
+                                   │  ravenna-rx --sync clock             │
+                                   │   measures playout against PTP time, │
+                                   │   servo → rate correction in ppm ────┼── I2C ──┐
+                                   │       │ samples, untouched           │         │
+                                   │       ▼                              │         │
+                                   │  SAI1 (I2S, clock consumer)          │         │
+                                   └───┬──────────────▲───────────────────┘         │
+                                  DATA │    BCLK, LRCK │                             ▼
+                                       │               │        ┌──────────────────────────────┐
+                                       │               ├────────┤ Si5345, free-running on its  │
+                                       │               │        │ own crystal; one fractional  │
+                                       │               │        │ divider, steered over I2C    │
+                                       │               │        └──────────────┬───────────────┘
+                                       ▼               ▼          SCK 24.576 MHz │
+                        ┌────────────────────────────────────────────────────────▼──┐
+                        │ PCM1794A, pin-strapped MONO mode                          │
+                        └──────────────┬────────────────────────────────────────────┘
                               balanced current output
                                        ▼
                         I/V + output stage ──▶ active speaker / power amp
@@ -53,7 +51,7 @@ Do not buy parts expecting a finished recipe.
 | Block | Part | Why this part | Linux support |
 |---|---|---|---|
 | Compute | **Toradex Verdin iMX8M Plus** module on a Verdin carrier board | The on-module Ethernet PHY (KSZ9131) is wired to **ENET_QOS**, the MAC with the PTP hardware clock. I2S_1 (SAI1) is on the module connector with a dedicated MCLK pin: SODIMM 38 MCLK, 30 BCLK, 32 SYNC, 34 data out. | Mainline device tree (`imx8mp-verdin.dtsi`); ENET_QOS via `stmmac` / `dwmac-imx`; SAI via `fsl_sai`. |
-| Clock cleaner | **Skyworks Si5345**, on the **Si5345-D-EVB** evaluation board for a first build | Accepts an LVCMOS input from 8 kHz to 250 MHz, so a 24.576 MHz MCLK is in range. Loop bandwidth selectable from 0.1 Hz to 4 kHz. Outputs both the 24.576 and 22.5792 MHz families. Needs its own crystal (48–54 MHz recommended), which the evaluation board carries. | Mainline `clk-si5341` (compatible `silabs,si5345`). Configure with a ClockBuilder Pro image; do not expect the driver to set the loop bandwidth. |
+| Audio clock | **Skyworks Si5345**, on the **Si5345-D-EVB** evaluation board for a first build | Generates the system, bit and frame clocks from its own crystal (48–54 MHz recommended, carried by the evaluation board). Its output dividers can be re-tuned over I2C while running, in steps far below a part per billion, which is how the receiver steers it. Covers both the 24.576 and 22.5792 MHz families. | None used. The mainline `clk-si5341` driver (compatible `silabs,si5345`) exists but must not claim the device; see "Clock wiring". |
 | DAC | **TI PCM1794A** on a DAC board that includes its current-to-voltage output stage | Has a pin-selected **mono mode**: one chip plays one channel through both of its differential outputs, specified at 132 dB signal-to-noise against 129 dB in stereo. Configured entirely by pins; no I2C or SPI. Listed as active by TI. | No codec driver, and none is needed: it has no registers. Use a generic machine driver with a dummy codec, as AOEther's Path C recipe describes for the ES9038Q2M. |
 | Output | An active speaker or analog-input power amplifier | Builder's choice; it does not affect the clock design. | — |
 | Network | A managed AVB/TSN switch for the Milan-grade bar | See AOEther's `docs/design.md` §M11. | — |
@@ -76,61 +74,85 @@ The part does not accept 512 or 768 times the sample rate at 192 kHz, so do not 
 
 ## Clock wiring
 
-Recommended for a first build:
+The Si5345 generates every clock the DAC sees, and the receiver steers it.
+This replaces the earlier wiring in this document, where the SoC made the clocks and the Si5345 only cleaned one of them: steering a cleaner that sits on the system clock alone would pull that clock away from the bit and frame clocks.
 
-- SAI1 is the I2S master and drives MCLK out.
-  This is the configuration mainline supports directly (`fsl,sai-mclk-direction-output`).
-- MCLK goes to the Si5345 input; the Si5345's cleaned output goes to the PCM1794A system-clock pin.
-- BCLK, LRCK and data go straight from the SoC to the DAC.
+- The Si5345 free-runs on its own crystal.
+  It needs no input clock.
+- One of its fractional dividers (called N0 here) produces 49.152 MHz for the 48 kHz family.
+  Three outputs take that through their integer dividers:
 
-The DAC then converts on the cleaned clock, while the bit and frame clocks come from the same PLL before cleaning.
-They are frequency-locked to the system clock by construction, but their phase relative to it wanders within the cleaner's loop.
-Whether the PCM1794A is content with that over long sessions is a thing to verify on the bench, not an established fact.
+  | Output | Divide by | Frequency | Goes to |
+  |---|---|---|---|
+  | System clock (SCK) | 2 | 24.576 MHz | DAC |
+  | Bit clock (BCLK) | 16 | 3.072 MHz | DAC and SAI1 |
+  | Frame clock (LRCK) | 1024 | 48 kHz | DAC and SAI1 |
 
-Two alternatives, and why they are not the starting point:
+- SAI1 runs as bit-clock and frame-clock consumer and supplies only the data.
+  The `fsl_sai` driver supports consumer mode.
+- `ravenna-rx --sync clock --si5345 /dev/i2c-N,0x68,0` rewrites N0's numerator about ten times a second.
+  All three outputs move together, because they share the divider.
 
-- **SAI as bit-clock and frame-clock consumer**, with those clocks generated on the cleaner side.
-  The `fsl_sai` driver supports consumer mode, and this gives the DAC a fully clean set of clocks.
-  It needs a divider design that produces correctly phased bit and frame clocks, which this document does not provide.
-- **Feeding the cleaned clock back into the SAI's MCLK pin** with the SAI still master.
-  The SoC hardware can select the pad as a clock source, but mainline's i.MX 8M Plus device tree does not wire that input, and no mainline board does it.
-  Avoid it unless you are prepared to do the clock-tree work.
+What the datasheet and reference manual establish (Si5345/44/42 Rev. D):
 
-An illustrative device-tree fragment for the recommended wiring.
+- A divider's numerator can be rewritten while running, and the output frequency "will change without any glitches"; this works in free-run mode.
+- With the divider values left-shifted, one numerator step is about 0.016 ppb for a divide-by-30 plan.
+  The receiver does the shifting itself at start.
+- Outputs range from 100 Hz to 250 MHz in LVCMOS, so a 48 kHz frame clock is in range.
+- Output dividers are even integers from 2 upward, which is why the shared divider runs at twice the system clock.
+- Output dividers are reset to a known state at power-up or hard reset, giving "consistent and repeatable phase alignment across all output drivers".
+- The manual's own advice for this use is to configure the divider as fractional from the start, and it points to Skyworks application note AN858, "DCO Applications with the Si5345/44/42".
+  That note has not been read for this document.
+
+What is not established, and needs a scope:
+
+- **The edge relationship between BCLK and LRCK.**
+  I2S wants the frame clock to change on the falling bit-clock edge.
+  Aligned rising edges may need one output inverted; this document does not give a verified setting.
+- **Jitter with the divider in fractional mode.**
+  Steering needs the divider fractional and moving.
+  Whether that costs any jitter against a fixed integer divider has not been checked in the datasheet or measured.
+- **The configuration image.**
+  A ClockBuilder Pro project with N0 fractional and the three outputs above has not been generated or tried.
+- **Other sample rates.**
+  Each rate family needs its own divider plan; the receiver steers whatever plan is loaded but does not switch plans.
+
+The device must not be claimed by the kernel's `clk-si5341` driver, which keeps its own record of the register page.
+Program the part from its non-volatile memory or a ClockBuilder export, leave it out of the device tree, and describe its outputs to the kernel as fixed clocks.
+`ravenna-rx` refuses to start if a kernel driver owns the address.
+
+An illustrative device-tree fragment.
 Check every line against your module's device tree; it is not copy-paste.
 
 ```dts
-/* ILLUSTRATIVE. Verdin I2S_1 is SAI1. */
+/* ILLUSTRATIVE. Verdin I2S_1 is SAI1. The Si5345 is not in the tree. */
 &sai1 {
-    assigned-clocks = <&clk IMX8MP_CLK_SAI1>;
-    assigned-clock-parents = <&clk IMX8MP_AUDIO_PLL1_OUT>;   /* 48 kHz family */
-    assigned-clock-rates = <24576000>;
-    fsl,sai-mclk-direction-output;
+    /* Bit and frame clocks come from the Si5345; the SAI follows them.
+     * In the sound card's dai-link, make the codec side the clock provider
+     * (bitclock-master / frame-master pointing at the codec node). */
     status = "okay";
 };
 ```
 
-## The open link
+## The clock loop
 
-Everything in the diagram exists except the servo box: the code that measures the audio clock against PTP time and steers it.
-Mainline Linux exposes the PTP clock and a tunable audio PLL separately and does not connect them.
-This is the gap tracked in AOEther issue #29, and it applies to this design unchanged.
+The loop that keeps this endpoint on PTP time is in `ravenna-rx` and is the same one Tier 1 uses; only its last stage differs.
 
-Until it is closed, run this tier the way Tier 1 runs: leave the receiver's default `--sync resample` on, which holds phase in software.
-Switch to `--sync none` once the servo steers the DAC clock.
+1. **Measurement.**
+   On every packet the receiver compares when the next sample will reach the DAC with when its timestamp says it should.
+2. **Control.**
+   A slow servo turns the readings into a rate correction in parts per million.
+3. **Correction.**
+   In Tier 1 the correction is applied to the samples by interpolation.
+   Here it is written to the Si5345, so the DAC's own clock moves and the samples are not touched.
 
-The pieces needed:
+Steps 1 and 2 are tested as algorithms.
+Step 3's register arithmetic and I2C traffic are tested against a simulated register map (`cd receiver && make check`), following the reference manual.
+**It has never been run against a real Si5345.**
 
-1. **Measurement** of the audio clock against PTP time.
-   NXP's out-of-tree GenAVB stack does this with an on-chip timer capture.
-   An alternative that needs no kernel code is to compare the rate at which ALSA consumes samples against `CLOCK_TAI`; its noise floor is unmeasured.
-2. **A control loop** turning that error into a frequency correction.
-3. **An actuator.**
-   Steering the audio PLL means calling `clk_set_rate()`, which only kernel code can do, so it needs a small out-of-tree driver or control.
-   Steering the Si5345 itself from userspace over I2C would avoid that; whether it supports fine enough frequency steps at runtime has not been checked.
+Until the hardware is proven, this tier can run exactly like Tier 1: `--sync resample` holds phase in software with no clock steering at all.
 
-The cleaner's loop bandwidth interacts with this loop: it must be narrow enough to remove the PLL's jitter and wide enough to follow the servo's corrections.
-No values have been chosen.
+DSD on this tier needs two further things that are not done: a DSD-capable DAC (the PCM1794A is PCM-only), and raw DSD output from the receiver, which today emits DSD only as DoP.
 
 ## Parts considered and not chosen
 
@@ -148,5 +170,6 @@ No values have been chosen.
 1. `ptp4l` on the ENET_QOS interface converges against the grandmaster (AOEther's `docs/ptp-setup.md`).
 2. The DAC plays cleanly from `ravenna-rx`, as in Tier 1.
 3. With a scope on the Si5345 output and a frequency counter referenced to the grandmaster: the cleaned clock is locked to the SoC's MCLK and stays locked through sample-rate changes.
-4. Once the servo exists: two endpoints on one grandmaster, scoped on a click for several hours.
+4. With `--sync clock`: the receiver logs `locked`, and a frequency counter referenced to the grandmaster shows the system clock following the logged trim.
+5. Two endpoints on one grandmaster, scoped on a click for several hours.
    Skew stays within one sample instead of growing at the Tier 1 rate.

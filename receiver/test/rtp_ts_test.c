@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+*/
 #include <stdio.h>
 #include <stdint.h>
 #include <inttypes.h>

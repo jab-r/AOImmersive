@@ -17,6 +17,7 @@ It holds three things:
 2. **A receiver, `ravenna-rx`.**
    It joins one stream, starts playout at the PTP instant the stream's timestamps call for, and then keeps correcting, on every packet, so that a DAC running on its own crystal stays in phase.
    The correction is band-limited interpolation, the kind a DAC's oversampling filter does; its measured error is below the 24-bit noise floor.
+   DSD (as DoP) is handled too: passed through bit for bit where the DAC clock is PTP-steered, or decoded, interpolated and re-modulated where it is not.
    See [`docs/receiver.md`](docs/receiver.md).
 3. **A mono receiver reference design.**
    Hardware for a one-per-speaker endpoint running that receiver, in a start-today tier and a PTP-clock-slaved reference tier.
