@@ -24,11 +24,15 @@ $(BUILD)/sync-bench: test/sync_bench.c $(CORE) $(HDRS) | $(BUILD)
 $(BUILD)/rtp-ts-test: test/rtp_ts_test.c src/rtp.c src/rtp.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/rtp_ts_test.c src/rtp.c -o $@
 
-$(BUILD)/dsd-bench: test/dsd_bench.c $(CORE) $(HDRS) | $(BUILD)
+$(BUILD)/dsd-bench: test/dsd_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
 $(BUILD)/si5345-test: test/si5345_test.c src/clock_si5345.c src/clock_si5345.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/si5345_test.c src/clock_si5345.c -o $@ -lm
+
+# An experiment kept for the record; see docs/receiver.md, "What was tried".
+$(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
 check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test
 	$(BUILD)/rtp-ts-test

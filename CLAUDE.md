@@ -25,7 +25,8 @@ It holds:
 - **Do not restate AOEther's design.**
   Link to `../AOEther/docs/design.md`, `recipe-milan-pathc.md`, `ptp-setup.md` and `recipe-aes67.md` instead.
 - **Say what has and has not been verified.**
-  The dev machine is macOS; nothing here can be built or run locally.
+  The dev machine is macOS.
+  Linux builds can be checked in Docker containers (the receiver, and the kernel module against distribution headers), but the module cannot be loaded and nothing can be played there.
   Hardware part numbers and kernel-driver claims must be checked against vendor and kernel sources before they are committed, and anything untested on target is labelled as such.
 - The audience is audiophile home listening: 7.1.6 and 9.1.6 arrays, bit-exact paths first.
 
@@ -46,6 +47,7 @@ Same as AOEther.
 ```sh
 (cd receiver && make check)
 sh -n driver/provision.sh
+sh -n driver/install-dkms.sh
 driver/provision.sh --dry-run 9.1.6
 jq . driver/daemon.conf.example
 ```

@@ -28,13 +28,14 @@ The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7
 ## Status
 
 Nothing in this repo has been run on Linux hardware yet.
-The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`); the receiver as a whole has not been compiled on Linux.
+Both halves have been compiled on Linux, in Debian and Ubuntu containers: the receiver, and the sender's kernel module through DKMS.
+The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`), but the receiver has not yet played a stream.
 The driver integration was written from the upstream sources and documentation at a pinned commit; [`docs/driver.md`](docs/driver.md) lists the on-target checks to run first.
 
 ## Layout
 
 ```
-driver/        daemon config, provisioning script, ALSA name, systemd unit
+driver/        daemon config, provisioning script, DKMS packaging, ALSA name, systemd unit
 receiver/      ravenna-rx: source, tests, Makefile
 docs/          driver setup, receiver, mono receiver reference, talker alternative
 hardware/      per-tier bills of materials, wiring and device-tree notes

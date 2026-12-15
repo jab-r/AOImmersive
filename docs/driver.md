@@ -9,7 +9,8 @@ Whatever an application plays into channel *i* of that card is multicast as its 
 Each mono receiver joins the one group for the speaker it drives.
 
 **Status: integration written, not yet run on Linux hardware.**
-Everything below was derived from reading the upstream sources and documentation at the pinned commit.
+The kernel module's DKMS packaging has been built and installed in containers for Debian, Ubuntu and Raspberry Pi OS kernels (see "The kernel module and DKMS"), but the module has not been loaded.
+Everything else below was derived from reading the upstream sources and documentation at the pinned commit.
 The first thing to do on a Linux box is the gate in "Verification".
 
 ## What it is made of
@@ -21,10 +22,12 @@ It is two existing GPL programs, used unmodified, plus configuration:
 |---|---|---|
 | `MergingRavennaALSA.ko` | Merging Technologies' ALSA RAVENNA/AES67 kernel module, in the `bondagit/ravenna-alsa-lkm` fork | Registers the ALSA card, runs a PTP slave, packetises and sends RTP |
 | `aes67-daemon` | `bondagit/aes67-linux-daemon` | Configures the module, announces streams over SAP and mDNS, serves the REST API and web UI |
-| `driver/` in this repo | here | Daemon config, the mono-per-channel provisioning script, the `ravenna` ALSA name |
+| `driver/` in this repo | here | Daemon config, the mono-per-channel provisioning script, DKMS packaging for the module, the `ravenna` ALSA name |
 
 The daemon is vendored as the submodule `third_party/aes67-linux-daemon`, pinned to commit `cba0b91` (2026-12-11).
-It carries the kernel module as its own nested submodule, so the two always match.
+It carries the kernel module as its own nested submodule, pinned to version 2.0.
+Upstream's `build.sh` does not stay on that pin: it checks out the tip of the module's `aes67-daemon` branch, which was version 2.4 when last checked (2026-12-14).
+The message definitions the daemon and module share are the same in both.
 
 ### Why no fork is needed for more than 8 channels
 
@@ -37,7 +40,10 @@ So 14 mono Sources (7.1.6) or 16 (9.1.6) are inside the supported envelope.
 ## Requirements
 
 - Linux with kernel headers for the running kernel.
-  Upstream states kernel 4.10 or later and carries compile fixes through 6.18.
+  Install the package that follows kernel updates, not just the one for today's kernel: `linux-headers-amd64` or `linux-headers-arm64` on Debian, `linux-headers-generic` on Ubuntu, `linux-headers-rpi-v8` (Pi 3 and 4) or `linux-headers-rpi-2712` (Pi 5) on 64-bit Raspberry Pi OS.
+  Without headers for the new kernel, DKMS cannot rebuild the module.
+  Upstream states kernel 4.10 or later.
+- `dkms`, plus `openssl` and `mokutil` if Secure Boot is on.
 - Kernel options `NETFILTER`, `HIGH_RES_TIMERS`, `NETLINK`.
 - A PTPv2 grandmaster on the same network, default profile, domain 0 unless you change `ptp_domain`.
   The card neither plays nor sends until its PTP slave reports `locked`.
@@ -50,14 +56,12 @@ git clone --recurse-submodules <this repo>
 cd AOEther-ravenna/third_party/aes67-linux-daemon
 
 ./debian-packages.sh        # build dependencies (Debian / Ubuntu)
-./build.sh                  # builds the kernel module, the daemon and the web UI
+./build.sh                  # selects the module version, builds the daemon and the web UI
 
-cd 3rdparty/ravenna-alsa-lkm/driver
-sudo make modules_install
-echo 'MergingRavennaALSA' | sudo tee /etc/modules-load.d/MergingRavennaALSA.conf
-sudo depmod -a
+sudo apt install dkms openssl mokutil
+sudo ../../driver/install-dkms.sh   # builds and installs the kernel module
 
-cd ../../../systemd
+cd systemd
 sudo ./install.sh           # installs the daemon, its user and aes67-daemon.service
 ```
 
@@ -79,12 +83,52 @@ sudo reboot                 # loads the module; or modprobe MergingRavennaALSA
 sudo systemctl enable --now aes67-daemon ravenna-provision
 ```
 
-Two things to know about the kernel module:
+## The kernel module and DKMS
 
-- **It is out-of-tree and has no DKMS packaging upstream.**
-  After a kernel update, rebuild and reinstall it (`make && sudo make modules_install` in the `driver` directory).
+The module is out-of-tree, so it has to be rebuilt for every new kernel.
+Upstream has no DKMS packaging; `driver/install-dkms.sh` and `driver/dkms.conf` add it without changing the module.
+
+The script copies the module source to `/usr/src/ravenna-alsa-<version>`, registers it with DKMS, builds and installs it, and sets it to load at boot.
+From then on, DKMS rebuilds it whenever a kernel and its headers are installed.
+
+```sh
+dkms status ravenna-alsa                # which kernels it is built for
+sudo driver/install-dkms.sh             # after updating the submodule; replaces the old version
+sudo driver/install-dkms.sh --remove    # undo everything the script did
+```
+
+- **Run it after `build.sh`**, which selects the module version.
+  `build.sh` also compiles the module in its own tree; that copy is not used, and an error there does not matter if `install-dkms.sh` succeeds.
+- **Remove hand-installed copies.**
+  If you ever ran `make modules_install`, the script lists the leftover files and stops, because the old copy could be loaded instead.
 - **Secure Boot** refuses unsigned modules.
-  Sign the module with a key you have enrolled, or disable Secure Boot; the upstream README links to signing instructions.
+  DKMS signs the module with a key it generates; enrol that key once with `sudo mokutil --import /var/lib/dkms/mok.pub`, then confirm it on the screen shown at the next reboot.
+  DKMS needs `openssl` to make the key; without it the module is installed unsigned, with only a line in the build output to say so.
+  On Ubuntu, DKMS uses the system's own key instead, through the `shim-signed` package; install that first if `update-secureboot-policy` is missing, then enrol the key with `sudo update-secureboot-policy --enroll-key`.
+- **If a rebuild fails** after a kernel update, the `ravenna` card is missing after the reboot.
+  Boot the previous kernel, or run `install-dkms.sh` again after `build.sh` has fetched a newer module.
+
+Tested in containers, building against each distribution's own kernel headers:
+
+| Distribution | Kernel | Module 2.0 (the pin) | Module 2.4 (from `build.sh`) |
+|---|---|---|---|
+| Ubuntu 22.04 (arm64) | 5.15, 6.8 | builds | builds |
+| Ubuntu 24.04 (arm64 and x86-64) | 6.8, 7.0 | builds | builds |
+| Ubuntu development release (arm64) | 7.3 | fails (`strncpy` is gone) | builds |
+| Raspberry Pi OS 13, 64-bit (Pi 3/4 and Pi 5 kernels) | 6.18 | builds | builds |
+| Raspberry Pi OS 12, 64-bit (Pi 3/4 and Pi 5 kernels) | 6.12 | builds | builds, with the flag below |
+| Debian 12 and 13 (arm64) | 6.1, 6.12 | builds | builds |
+| Debian backports and unstable (arm64) | 7.3 | fails (`strncpy` is gone) | builds |
+
+An automatic rebuild for a newly added kernel, replacing one version with another, keeping the old version when a new one fails to build, and removal were tested too.
+The Raspberry Pi OS rows used Debian containers with Raspberry Pi's own kernel header packages, not a Pi.
+Not tested: loading the module, 32-bit Raspberry Pi OS, and booting with Secure Boot on.
+
+`dkms.conf` adds one compiler flag, `-include linux/build_bug.h`.
+Module 2.4 leaves out an include that Raspberry Pi OS 12's kernel needs; the flag supplies it without patching the module.
+
+Upstream's `build.sh` switches to clang for kernels 7.2 and later.
+The DKMS build does not, because clang rejects the compiler flags of a kernel built with gcc, as Debian's 7.3 is; DKMS follows whichever compiler built the kernel.
 
 ## What `daemon.conf.example` changes from upstream
 

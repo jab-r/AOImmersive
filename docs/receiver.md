@@ -11,7 +11,7 @@ The code is in [`../receiver/`](../receiver/).
 It is self-contained: it needs only libc and ALSA, and nothing from AOEther.
 
 **Status:** the PCM resampler, the DSD re-modulator and the servo are tested and measured as algorithms (below).
-The receiver as a whole has not yet been compiled or run on Linux; it has only been syntax-checked on a development machine.
+The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04), but it has not yet been run with a real stream or DAC.
 
 ## Why a receiver has to keep correcting
 
@@ -165,6 +165,40 @@ Requirements:
 **Status:** the arithmetic and the register traffic are tested against a simulated register map (`make check`, `si5345-test`).
 It has never been run against a real chip, and the chip's jitter with a fractional, moving divider has not been measured.
 
+## What was tried: correcting DSD without regenerating it
+
+The DSD path above regenerates every bit, even when the trim is zero.
+An alternative was tested and rejected: pass each original bit through, add a small multi-bit correction to it, and re-quantise the sum to one bit with a noise shaper.
+With no correction that structure leaves the stream bit for bit unchanged, which is the attraction.
+
+Result (`cd receiver && make build/dsd-passthru-bench && build/dsd-passthru-bench`), re-quantiser alone, no rate change, a −46 dB correction added to a −6 dB tone:
+
+| Noise shaper | Outcome |
+|---|---|
+| Orders 2, 4, 6 at gentle settings | Stable, but the correction is never applied: no bit ever changes. |
+| Order 3 | Correction applied; noise + distortion −72 dB at best. |
+| Orders 5 and 7, gentlest setting | Correction applied; noise + distortion −48 to −53 dB. |
+| Orders 3 to 7 at the settings a normal modulator uses | Unstable. |
+
+Full re-modulation measures −117 dB, so this is 45 dB or more worse in every usable case, and the rate-change stage was not built.
+
+Why it fails:
+
+- A bit can only be flipped one way.
+  When the shaper needs to raise the output and the original bit is already a one, nothing can be done and the error carries over.
+  In the runs above this happened about as often as a successful flip.
+- Seen from the noise shaper, the original bitstream is a full-scale wideband input.
+  High-order 1-bit modulators are only stable for inputs well below full scale, which is why the working path low-passes the stream first.
+- Small corrections fall into a dead zone: until the accumulated error exceeds a whole bit, no bit changes at all.
+
+What this leaves:
+
+- No filter can turn a 1-bit stream into a 1-bit stream on its own; anything but a pure delay gives multi-bit values, so a re-quantiser is unavoidable.
+- The published work on processing in the sigma-delta domain keeps that re-quantiser and arranges it differently: bitstream adders (O'Leary and Maloberti, "Bit Stream Adder for Oversampling Coded Data", 1990), bitstream FIR filters (Kershaw, "Realization and Implementation of a Sigma-Delta Bitstream FIR Filter", 1995), and multi-bit processing at the DSD rate in workstations.
+  Only the existence and outline of these was checked, from citations; the papers were not read.
+- No published method for a parts-per-million rate trim in the 1-bit domain was found.
+- The way to keep every original bit is to steer the DAC's clock instead (`--sync clock`).
+
 ## Build
 
 On the receiver box (Debian, Raspberry Pi OS):
@@ -261,4 +295,5 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/test/sync_bench.c` | The PCM and servo measurements above. |
 | `receiver/test/dsd_bench.c` | The DSD measurements above, and the throughput figure. |
 | `receiver/test/si5345_test.c` | Clock-steering arithmetic and register traffic, against a simulated chip. |
+| `receiver/test/dsd_passthru_bench.c` | The rejected pass-through experiment described under "What was tried". Not part of `make check`. |
 | `receiver/test/rtp_ts_test.c` | Timestamp arithmetic across rates and wrap boundaries. |
