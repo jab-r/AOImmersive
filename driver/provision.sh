@@ -21,7 +21,7 @@ SAMPLES="${RAVENNA_SAMPLES_PER_PACKET:-48}"
 PAYLOAD_TYPE="${RAVENNA_PAYLOAD_TYPE:-98}"
 DSCP="${RAVENNA_DSCP:-34}"
 TTL="${RAVENNA_TTL:-15}"
-NAME_PREFIX="${RAVENNA_NAME_PREFIX:-AOEther}"
+NAME_PREFIX="${RAVENNA_NAME_PREFIX:-AOImmersive}"
 WAIT_S="${RAVENNA_WAIT_S:-30}"
 
 # Channel labels are names only. They do not reorder audio: channel i of the
@@ -49,7 +49,7 @@ environment (defaults in parentheses):
   RAVENNA_PAYLOAD_TYPE        RTP payload type (98)
   RAVENNA_DSCP                media DSCP: 46, 34, 26 or 0 (34)
   RAVENNA_TTL                 multicast TTL (15)
-  RAVENNA_NAME_PREFIX         prefix of each Source name (AOEther)
+  RAVENNA_NAME_PREFIX         prefix of each Source name (AOImmersive)
   RAVENNA_LABELS              space-separated labels, one per channel
   RAVENNA_WAIT_S              seconds to wait for the daemon (30)
 EOF

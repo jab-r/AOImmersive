@@ -1,0 +1,56 @@
+#pragma once
+/*
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+*/
+/* RTP output: one mono L24 stream per channel, one multicast group each.
+ *
+ * All channels of a packet time carry the same RTP timestamp, which is what
+ * keeps the speakers in phase with each other. */
+
+#include <netinet/in.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RTP_OUT_MAX_CH      64
+#define RTP_OUT_MAX_FRAMES  384   /* 1 ms at 384 kHz */
+
+struct rtp_out {
+    int                fd;
+    int                channels;
+    int                frames;        /* per packet */
+    uint8_t            payload_type;
+    struct sockaddr_in dst[RTP_OUT_MAX_CH];
+    uint32_t           ssrc[RTP_OUT_MAX_CH];
+    uint16_t           seq;           /* the same on every channel */
+    uint64_t           send_errors;
+    int                last_errno;    /* of the last failed send */
+};
+
+struct rtp_out_cfg {
+    struct in_addr if_addr;       /* local address of the interface */
+    struct in_addr first_group;   /* channel i goes to first_group + i */
+    int            port;
+    int            channels;
+    int            frames;
+    int            payload_type;
+    int            ttl;
+    int            dscp;
+    int            loopback;      /* also deliver to this machine */
+};
+
+/* Returns 0, or -1 with errno set. */
+int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg);
+void rtp_out_close(struct rtp_out *o);
+
+/* Send one packet per channel. payload[i] is frames * 3 bytes of big-endian
+ * L24 for channel i. */
+void rtp_out_send(struct rtp_out *o, uint32_t timestamp,
+                  const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3]);
+
+#ifdef __cplusplus
+}
+#endif

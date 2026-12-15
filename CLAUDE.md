@@ -4,11 +4,12 @@ Guidance for Claude Code when working in this repository.
 
 ## What this repo is
 
-A companion to AOEther (sibling checkout at `../AOEther`).
+AOImmersive (formerly AOEther-ravenna) is a companion to AOEther (sibling checkout at `../AOEther`).
 It holds:
 
 - `driver/` — configuration and a provisioning script that turn the upstream ALSA RAVENNA/AES67 kernel module plus `aes67-linux-daemon` into a mono-stream-per-channel broadcast sound card.
 - `receiver/` — `ravenna-rx`, the project's own Ravenna / AES67 receiver: PTP-timestamped start, then a continuous sync loop (per-packet phase measurement, servo, band-limited resampler). See `docs/receiver.md`.
+- `mac/` — `ravenna-tx`, a sender for macOS built on RAVENNAKIT (PTP, announcements) with its own packet output. See `docs/mac-sender.md`.
 - `docs/mono-receiver.md` and `hardware/` — a two-tier reference design for one-per-speaker mono receivers.
 
 ## Rules
@@ -46,6 +47,8 @@ Same as AOEther.
 
 ```sh
 (cd receiver && make check)
+mac/build.sh && mac/build/ptp-track-test && mac/build/audio-file-test && mac/build/speakers-test && mac/build/mix-test mac/rooms/example.conf
+mac/test/loopback_test.sh    # needs Little Snitch, if present, to allow the test programs
 sh -n driver/provision.sh
 sh -n driver/install-dkms.sh
 driver/provision.sh --dry-run 9.1.6

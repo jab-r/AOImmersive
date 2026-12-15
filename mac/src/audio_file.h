@@ -1,0 +1,42 @@
+#pragma once
+/*
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+*/
+/* Read WAV, W64 and FLAC files as 24-bit samples without changing a value.
+ *
+ * Accepted: 16-bit and 24-bit PCM in WAV or Sony Wave64, and FLAC of up to
+ * 24 bits. Floating point and 32-bit files are refused, because they cannot
+ * be sent as L24 without changing sample values. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct audio_info {
+    int      rate_hz;
+    int      channels;
+    int      bits;
+    uint32_t mask;      /* WAVEFORMATEXTENSIBLE speaker mask, 0 if unknown */
+    uint64_t frames;    /* 0 if the file does not say (FLAC) */
+};
+
+struct audio_file;
+
+/* Returns NULL with a reason in `err` if the file cannot be used. */
+struct audio_file *audio_open(const char *path, struct audio_info *info,
+                              char *err, size_t err_len);
+
+/* Read up to `frames` frames of channel-interleaved big-endian L24, in the
+ * file's channel order. Returns the number read, 0 at the end, -1 on a read
+ * or decoding error. */
+long audio_read(struct audio_file *f, uint8_t *out, long frames);
+
+void audio_close(struct audio_file *f);
+
+#ifdef __cplusplus
+}
+#endif

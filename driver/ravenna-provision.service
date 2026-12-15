@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 [Unit]
-Description=Provision mono Ravenna/AES67 sources (AOEther-ravenna)
+Description=Provision mono Ravenna/AES67 sources (AOImmersive)
 Requires=aes67-daemon.service
 After=aes67-daemon.service
 
@@ -11,7 +11,7 @@ RemainAfterExit=yes
 # Set RAVENNA_LAYOUT (7.1.6, 9.1.6 or a channel count) and any other
 # RAVENNA_* overrides here. See provision.sh --help.
 EnvironmentFile=/etc/default/ravenna-provision
-ExecStart=/usr/local/lib/aoether-ravenna/provision.sh
+ExecStart=/usr/local/lib/aoimmersive/provision.sh
 
 [Install]
 WantedBy=multi-user.target

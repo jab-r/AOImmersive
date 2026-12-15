@@ -1,0 +1,46 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# The Mac sender. Use build.sh, which fetches and builds RAVENNAKIT's
+# dependencies first.
+cmake_minimum_required(VERSION 3.22)
+project(aoimmersive_mac LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(RAV_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(RAV_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(../third_party/ravennakit ravennakit EXCLUDE_FROM_ALL)
+
+find_package(FLAC CONFIG REQUIRED)
+
+set(WARN -Wall -Wextra -Wpedantic)
+set(RX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../receiver/src)
+
+add_library(txcore STATIC src/ptp_track.c src/audio_file.c src/rtp_out.c src/player.cpp src/speakers.cpp src/mix.cpp ${RX_SRC}/rtp.c)
+target_include_directories(txcore PUBLIC src PRIVATE ${RX_SRC})
+target_compile_options(txcore PRIVATE ${WARN})
+target_link_libraries(txcore PUBLIC FLAC::FLAC)
+
+add_executable(ravenna-tx src/ravenna_tx.cpp)
+target_compile_options(ravenna-tx PRIVATE ${WARN})
+target_link_libraries(ravenna-tx PRIVATE txcore ravennakit)
+
+foreach(t ptp_track_test audio_file_test ptp_test_master rtp_check)
+    string(REPLACE "_" "-" name ${t})
+    add_executable(${name} test/${t}.c)
+    target_compile_options(${name} PRIVATE ${WARN})
+endforeach()
+target_link_libraries(ptp-track-test PRIVATE txcore)
+target_link_libraries(audio-file-test PRIVATE txcore)
+add_executable(speakers-test test/speakers_test.cpp)
+target_compile_options(speakers-test PRIVATE ${WARN})
+target_link_libraries(speakers-test PRIVATE txcore)
+add_executable(mix-test test/mix_test.cpp)
+target_compile_options(mix-test PRIVATE ${WARN})
+target_link_libraries(mix-test PRIVATE txcore)
+add_executable(audio-dump test/audio_dump.cpp)
+target_compile_options(audio-dump PRIVATE ${WARN})
+target_link_libraries(audio-dump PRIVATE txcore)
+add_library(loopback-shim SHARED test/loopback_shim.c)

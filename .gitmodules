@@ -1,3 +1,9 @@
 [submodule "third_party/aes67-linux-daemon"]
 	path = third_party/aes67-linux-daemon
 	url = https://github.com/bondagit/aes67-linux-daemon.git
+[submodule "third_party/ravennakit"]
+	path = third_party/ravennakit
+	url = https://github.com/soundondigital/ravennakit.git
+[submodule "third_party/libASPL"]
+	path = third_party/libASPL
+	url = https://github.com/gavv/libASPL.git

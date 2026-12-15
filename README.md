@@ -2,11 +2,11 @@
 Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 ALL RIGHTS RESERVED
 -->
-# AOEther-ravenna
+# AOImmersive
 
 A Ravenna / AES67 broadcast driver for Linux, a receiver that stays in phase on the PTP clock, and a reference design for one-per-speaker mono endpoints.
 
-This is a standalone project.
+This is a standalone project, formerly called AOEther-ravenna.
 It grew out of [AOEther](https://github.com/jab-r/AOEther) and shares its goals, but builds and runs without it.
 It holds three things:
 
@@ -37,9 +37,11 @@ The driver integration was written from the upstream sources and documentation a
 ```
 driver/        daemon config, provisioning script, DKMS packaging, ALSA name, systemd unit
 receiver/      ravenna-rx: source, tests, Makefile
+mac/           ravenna-tx, a sender for macOS (first step; see docs/mac-sender.md)
 docs/          driver setup, receiver, mono receiver reference, talker alternative
 hardware/      per-tier bills of materials, wiring and device-tree notes
-third_party/   aes67-linux-daemon (submodule; brings the kernel module with it)
+third_party/   submodules: aes67-linux-daemon (brings the kernel module with it),
+               ravennakit and libASPL (Mac sender only)
 ```
 
 ## How it relates to existing work
@@ -53,4 +55,4 @@ If you would rather not load a kernel module, AOEther's own talker produces the 
 ## Licence
 
 GPL-3.0, the same as AOEther.
-The vendored submodule keeps its own licence (GPL-3.0 for the daemon, GPL for the kernel module).
+The submodules keep their own licences: GPL-3.0 for the daemon, GPL for the kernel module, AGPL-3.0 for RAVENNAKIT and MIT for libASPL.

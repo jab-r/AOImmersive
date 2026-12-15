@@ -53,7 +53,7 @@ So 14 mono Sources (7.1.6) or 16 (9.1.6) are inside the supported envelope.
 
 ```sh
 git clone --recurse-submodules <this repo>
-cd AOEther-ravenna/third_party/aes67-linux-daemon
+cd AOImmersive/third_party/aes67-linux-daemon
 
 ./debian-packages.sh        # build dependencies (Debian / Ubuntu)
 ./build.sh                  # selects the module version, builds the daemon and the web UI
@@ -68,12 +68,12 @@ sudo ./install.sh           # installs the daemon, its user and aes67-daemon.ser
 Then install this repo's configuration:
 
 ```sh
-cd AOEther-ravenna
+cd AOImmersive
 sudo install -m 644 driver/daemon.conf.example /etc/daemon.conf
 sudo chown aes67-daemon /etc/daemon.conf
 sudoedit /etc/daemon.conf   # set "interface_name" to your audio NIC
 
-sudo install -D -m 755 driver/provision.sh /usr/local/lib/aoether-ravenna/provision.sh
+sudo install -D -m 755 driver/provision.sh /usr/local/lib/aoimmersive/provision.sh
 sudo install -m 644 driver/ravenna-provision.service /etc/systemd/system/
 echo 'RAVENNA_LAYOUT=9.1.6' | sudo tee /etc/default/ravenna-provision
 

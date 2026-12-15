@@ -1,0 +1,228 @@
+/*
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+*/
+#include "mix.hpp"
+
+#include "speakers.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace {
+
+bool has(const std::vector<std::string> &v, const std::string &s)
+{
+    return std::find(v.begin(), v.end(), s) != v.end();
+}
+
+bool number(const std::string &s, double &v)
+{
+    char *end = nullptr;
+    v = strtod(s.c_str(), &end);
+    return end != s.c_str() && *end == 0 && std::isfinite(v);
+}
+
+std::string trim(const std::string &s)
+{
+    const size_t a = s.find_first_not_of(" \t\r");
+    return a == std::string::npos ? "" : s.substr(a, s.find_last_not_of(" \t\r") - a + 1);
+}
+
+/* "L -3 Lss -3" or "drop" */
+bool parse_option(const std::string &text, room_config::option &out, std::string &err)
+{
+    static const std::vector<std::string> known = layout_speakers("9.1.6");
+    std::istringstream in(text);
+    std::string name, db;
+    if (trim(text) == "drop") return true;
+    while (in >> name) {
+        double v;
+        if (!has(known, name)) {
+            err = "unknown speaker '" + name + "'";
+            return false;
+        }
+        if (!(in >> db) || !number(db, v) || v < -60.0 || v > 12.0) {
+            err = "'" + name + "' needs a level in dB, -60 to 12";
+            return false;
+        }
+        out.emplace_back(name, v);
+    }
+    if (out.empty()) err = "empty rule; write 'drop' to leave a speaker out";
+    return !out.empty();
+}
+
+}  // namespace
+
+bool room_load(const std::string &path, room_config &out, std::string &err)
+{
+    std::ifstream f(path);
+    if (!f) {
+        err = path + ": cannot open";
+        return false;
+    }
+    std::string line;
+    for (int n = 1; std::getline(f, line); n++) {
+        line = trim(line.substr(0, line.find('#')));
+        if (line.empty()) continue;
+        const std::string at = path + ":" + std::to_string(n) + ": ";
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) {
+            err = at + "expected 'name: value'";
+            return false;
+        }
+        const std::string key = trim(line.substr(0, colon)), value = trim(line.substr(colon + 1));
+        if (key == "layout") {
+            if (layout_speakers(value).empty()) {
+                err = at + "unknown layout '" + value + "'";
+                return false;
+            }
+            out.layout = value;
+        } else if (key == "headroom") {
+            out.auto_headroom = value == "auto";
+            if (!out.auto_headroom && (!number(value, out.headroom_db)
+                                       || out.headroom_db < 0.0 || out.headroom_db > 40.0)) {
+                err = at + "headroom must be 'auto' or 0 to 40 dB";
+                return false;
+            }
+        } else if (has(layout_speakers("9.1.6"), key)) {
+            for (const auto &r : out.folds) {
+                if (r.first == key) {
+                    err = at + "second rule for " + key;
+                    return false;
+                }
+            }
+            std::vector<room_config::option> options;
+            for (size_t p = 0; p <= value.size();) {
+                const size_t q = std::min(value.find('|', p), value.size());
+                room_config::option o;
+                std::string why;
+                if (!parse_option(value.substr(p, q - p), o, why)) {
+                    err = at + why;
+                    return false;
+                }
+                options.push_back(o);
+                p = q + 1;
+            }
+            out.folds.emplace_back(key, options);
+        } else {
+            err = at + "unknown setting or speaker '" + key + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool mix_make(const room_config &cfg, const std::vector<std::string> &file,
+              const std::vector<std::string> &room, mix_plan &out, std::string &err)
+{
+    const auto row_of = [&room](const std::string &s) {
+        return (size_t)(std::find(room.begin(), room.end(), s) - room.begin());
+    };
+    out = mix_plan{};
+    out.rows.resize(room.size());
+    bool folded = false;
+    for (size_t c = 0; c < file.size(); c++) {
+        if (has(room, file[c])) {
+            out.rows[row_of(file[c])].push_back({(int)c, 1.0});
+            continue;
+        }
+        const room_config::option *use = nullptr;
+        for (const auto &r : cfg.folds) {
+            if (r.first != file[c]) continue;
+            for (const auto &o : r.second) {
+                if (std::all_of(o.begin(), o.end(), [&](const auto &t) { return has(room, t.first); })) {
+                    use = &o;
+                    break;
+                }
+            }
+        }
+        if (!use) {
+            err = "the room has no " + file[c] + " and the room file has no usable rule for it";
+            return false;
+        }
+        std::string note = file[c] + (use->empty() ? " dropped" : " ->");
+        for (const auto &t : *use) {
+            char b[48];
+            snprintf(b, sizeof(b), " %s %+g dB", t.first.c_str(), t.second);
+            note += b;
+            out.rows[row_of(t.first)].push_back({(int)c, std::pow(10.0, t.second / 20.0)});
+            folded = true;
+        }
+        out.notes.push_back(note);
+    }
+    if (!folded) return true;          /* nothing is added up: leave the level alone */
+
+    double level = std::pow(10.0, -cfg.headroom_db / 20.0);
+    if (cfg.auto_headroom) {
+        /* The most any speaker could get with every channel at full scale. */
+        double worst = 1.0;
+        for (const auto &row : out.rows) {
+            double sum = 0.0;
+            for (const auto &t : row) sum += t.gain;
+            worst = std::max(worst, sum);
+        }
+        level = 1.0 / worst;
+    }
+    if (level != 1.0)
+        for (auto &row : out.rows)
+            for (auto &t : row) t.gain *= level;
+    out.level_db = 20.0 * std::log10(level);
+    return true;
+}
+
+mixer::mixer(std::vector<std::vector<mix_term>> rows, int file_channels)
+    : rows_(std::move(rows)), file_row_((size_t)file_channels * 3)
+{
+}
+
+/* Triangular, +-1 LSB of 24 bits: the sum of two uniform values. */
+double mixer::dither()
+{
+    double sum = 0.0;
+    for (int i = 0; i < 2; i++) {
+        rng_ ^= rng_ << 13;
+        rng_ ^= rng_ >> 17;
+        rng_ ^= rng_ << 5;
+        sum += (double)rng_ / 4294967296.0 - 0.5;
+    }
+    return sum;
+}
+
+void mixer::run(const uint8_t *in, int frames, uint8_t *const *out)
+{
+    for (int i = 0; i < frames; i++, in += file_row_) {
+        for (size_t r = 0; r < rows_.size(); r++) {
+            const auto &row = rows_[r];
+            uint8_t *o = out[r] + i * 3;
+            if (row.empty()) {
+                memset(o, 0, 3);
+                continue;
+            }
+            if (row.size() == 1 && row[0].gain == 1.0) {
+                memcpy(o, in + (size_t)row[0].channel * 3, 3);
+                continue;
+            }
+            double sum = dither();
+            for (const auto &t : row) {
+                const uint8_t *s = in + (size_t)t.channel * 3;
+                const int32_t v = (int32_t)((uint32_t)s[0] << 24 | (uint32_t)s[1] << 16
+                                            | (uint32_t)s[2] << 8) >> 8;
+                sum += v * t.gain;
+            }
+            long v = std::lrint(sum);
+            if (v > 8388607 || v < -8388608) {
+                v = v > 0 ? 8388607 : -8388608;
+                clipped_++;
+            }
+            o[0] = (uint8_t)(v >> 16);
+            o[1] = (uint8_t)(v >> 8);
+            o[2] = (uint8_t)v;
+        }
+    }
+}
