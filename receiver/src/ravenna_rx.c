@@ -5,7 +5,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 /* ravenna-rx — Ravenna / AES67 receiver that keeps playout on the PTP
  * timeline.
  *
- * One instance per DAC. It joins one RTP multicast group (L24 PCM), starts
+ * One instance per DAC. It joins one RTP stream, or several mono streams
+ * that become the channels of one DAC (L24 PCM; join.c), starts
  * playout at the PTP instant given by the stream's RTP timestamps plus a
  * link offset, and then holds that phase for as long as the stream plays:
  *
@@ -24,7 +25,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "asrc.h"
 #include "clock_si5345.h"
 #include "dsd_sync.h"
+#include "join.h"
 #include "rtp.h"
+#include "rx_socket.h"
 #include "sync_servo.h"
 
 #include <alsa/asoundlib.h>
@@ -32,8 +35,6 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <errno.h>
 #include <getopt.h>
 #include <math.h>
-#include <net/if.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
@@ -42,7 +43,6 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -60,7 +60,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define SYNC_REPRIME_S        0.020           /* beyond this: restart playout */
 #define SYNC_CHUNK_FRAMES     64
 #define START_LEAD_MAX_NS     1500000000ll
+#define START_SPIN_NS         1000000ll       /* sleep only this last part */
 #define REALIGN_RETRY_NS      5000000000ull
+#define STREAM_LOG_NS         1000000000ull
+#define POLL_MAX_NS           200000000ll
+#define BLOCK_FRAMES          1024
 
 static volatile sig_atomic_t g_stop;
 
@@ -77,6 +81,13 @@ static uint64_t tai_now_ns(void)
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 
+static uint64_t mono_now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
 static void usage(const char *prog)
 {
     fprintf(stderr,
@@ -84,9 +95,13 @@ static void usage(const char *prog)
         "  --iface IF           network interface carrying the stream\n"
         "  --dac PCM            ALSA playback device, e.g. hw:CARD=DAC,DEV=0\n"
         "  --group ADDR         IPv4 multicast group of the stream; a unicast\n"
-        "                       stream needs no --group\n"
+        "                       stream needs no --group. Several addresses,\n"
+        "                       A,B[,C...], join mono streams: the first is the\n"
+        "                       DAC's channel 1 and so on. The same address may\n"
+        "                       be given twice\n"
         "  --port N             UDP port (default %d)\n"
-        "  --channels N         channels in the stream, 1..%d (default %d)\n"
+        "  --channels N         channels in the stream, 1..%d (default %d). Not\n"
+        "                       needed with several groups\n"
         "  --rate HZ            sample rate (default %d)\n"
         "  --link-offset-ms N   playout delay after the RTP timestamp,\n"
         "                       0.25..1000 (default %.1f). Same on every\n"
@@ -227,11 +242,25 @@ static snd_pcm_sframes_t play(struct out_path *o, const uint8_t *in,
     return total;
 }
 
+/* Start the DAC at the PTP instant its first queued frame is due. */
+static void start_playout(snd_pcm_t *pcm, int64_t at_ns)
+{
+    const int64_t lead_ns = at_ns - (int64_t)tai_now_ns();
+    if (lead_ns > 0 && lead_ns <= START_LEAD_MAX_NS) {
+        const struct timespec at = { (time_t)(at_ns / 1000000000ll),
+                                     (long)(at_ns % 1000000000ll) };
+        clock_nanosleep(CLOCK_TAI, TIMER_ABSTIME, &at, NULL);
+    }
+    const int r = snd_pcm_start(pcm);
+    if (r < 0)
+        fprintf(stderr, "ravenna-rx: snd_pcm_start: %s\n", snd_strerror(r));
+}
+
 int main(int argc, char **argv)
 {
     const char *iface = NULL, *dac = NULL, *group_s = NULL;
     int port = DEFAULT_PORT;
-    int channels = DEFAULT_CHANNELS;
+    int channels = 0;
     int rate_hz = DEFAULT_RATE_HZ;
     int latency_us = DEFAULT_LATENCY_US;
     int rt_prio = 0;
@@ -295,6 +324,21 @@ int main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
+    struct rx_socket sk;
+    memset(&sk, 0, sizeof(sk));
+    if (group_s && rx_groups_parse(&sk, group_s) < 0) {
+        fprintf(stderr, "ravenna-rx: --group must be an IPv4 multicast address, "
+                        "or up to %d separated by commas\n", RX_MAX_GROUPS);
+        return 2;
+    }
+    const int streams = sk.groups > 1 ? sk.groups : 1;
+    if (streams > 1 && channels != 0 && channels != streams) {
+        fprintf(stderr, "ravenna-rx: with several groups each is one mono "
+                        "channel; leave --channels out\n");
+        return 2;
+    }
+    if (streams > 1) channels = streams;
+    else if (channels == 0) channels = DEFAULT_CHANNELS;
     if (channels < 1 || channels > MAX_CHANNELS) {
         fprintf(stderr, "ravenna-rx: --channels must be 1..%d\n", MAX_CHANNELS);
         return 2;
@@ -365,44 +409,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    /* Socket: bind the port, join the group on the named interface. */
-    const unsigned ifindex = if_nametoindex(iface);
-    if (ifindex == 0) {
-        fprintf(stderr, "ravenna-rx: no such interface: %s\n", iface);
-        return 1;
-    }
-    int sock = socket(AF_INET, SOCK_DGRAM, 0);
-    if (sock < 0) {
-        perror("socket");
-        return 1;
-    }
-    int one = 1;
-    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons((uint16_t)port);
-    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("bind");
-        return 1;
-    }
-    if (group_s) {
-        struct ip_mreqn mreq;
-        memset(&mreq, 0, sizeof(mreq));
-        if (inet_pton(AF_INET, group_s, &mreq.imr_multiaddr) != 1 ||
-            !IN_MULTICAST(ntohl(mreq.imr_multiaddr.s_addr))) {
-            fprintf(stderr, "ravenna-rx: --group must be an IPv4 multicast "
-                            "address\n");
-            return 2;
-        }
-        mreq.imr_ifindex = (int)ifindex;
-        if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq,
-                       sizeof(mreq)) < 0) {
-            perror("setsockopt(IP_ADD_MEMBERSHIP)");
-            return 1;
-        }
-    }
+    if (rx_socket_open(&sk, iface, port) < 0) return 1;
 
     /* ALSA: S24_3LE at the stream's rate; ALSA's own resampler stays off. */
     snd_pcm_t *pcm = NULL;
@@ -462,6 +469,16 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: resampler alloc failed\n");
         return 1;
     }
+    /* A stream that stops is waited for once, for half the link offset
+     * (50 ms at most). The rest of the queued audio covers the network and
+     * the write to ALSA. */
+    struct join *join = join_create(streams, channels / streams, rate_hz,
+                                    (uint64_t)(link_offset_ms * 0.5e6));
+    uint8_t *block = malloc((size_t)BLOCK_FRAMES * (size_t)channels * 3);
+    if (!join || !block) {
+        fprintf(stderr, "ravenna-rx: out of memory\n");
+        return 1;
+    }
     const int correcting = path.asrc || path.dsd || sync_clock;
     int clk_failed = 0;
     struct sync_servo servo;
@@ -480,87 +497,98 @@ int main(int argc, char **argv)
                            : dop ? "resample (DSD re-modulated)" : "resample");
 
     const size_t row = (size_t)channels * 3;
+    const size_t part = row / (size_t)streams;      /* one stream's share */
+    const uint64_t all = join_active(join);
     const int64_t link_ns = (int64_t)(link_offset_ms * 1.0e6);
     uint8_t buf[RX_BUF_BYTES];
 
     int primed = 0;            /* playout started for this run of the stream */
     int aligned = 0;           /* ...and started at its presentation instant */
-    int have_ts = 0;
-    uint32_t next_ts = 0;      /* RTP timestamp expected on the next packet */
-    uint32_t cur_ssrc = 0;
+    int64_t start_ns = 0;      /* when the DAC is to be started; 0 = it was */
+    int restart = 0;
     uint64_t sync_last_ns = 0, sync_log_ns = 0, realign_ns = 0;
+    uint64_t seen = all, seen_log_ns = 0;
     uint64_t rx = 0, dropped = 0, lost_frames = 0, underruns = 0, restarts = 0;
 
     while (!g_stop) {
-        struct pollfd pfd = { .fd = sock, .events = POLLIN };
-        int pr = poll(&pfd, 1, 200);
-        if (pr < 0) {
+        struct pollfd pfd = { .fd = sk.fd, .events = POLLIN };
+        int64_t wait_ns = join_wait_ns(join, mono_now_ns());
+        if (wait_ns < 0 || wait_ns > POLL_MAX_NS) wait_ns = POLL_MAX_NS;
+        if (start_ns) {
+            /* Go on receiving until just before the start. */
+            const int64_t left = start_ns - (int64_t)tai_now_ns() - START_SPIN_NS;
+            if (left <= 0) {
+                start_playout(pcm, start_ns);
+                start_ns = 0;
+            } else if (left < wait_ns) {
+                wait_ns = left;
+            }
+        }
+        const struct timespec wait = { 0, (long)wait_ns };
+        if (ppoll(&pfd, 1, &wait, NULL) < 0) {
             if (errno == EINTR) continue;
-            perror("poll");
+            perror("ppoll");
             break;
         }
-        if (pr == 0) continue;
 
-        ssize_t n = recv(sock, buf, sizeof(buf), 0);
-        if (n < 0) {
-            if (errno == EINTR || errno == EAGAIN) continue;
-            perror("recv");
-            break;
-        }
-        if ((size_t)n <= RTP_HDR_LEN) {
-            dropped++;
-            continue;
-        }
-        uint8_t pt;
-        uint16_t seq;
-        uint32_t ts, ssrc;
-        if (rtp_hdr_parse((const struct rtp_hdr *)buf, &pt, &seq, &ts,
-                          &ssrc) < 0) {
-            dropped++;
-            continue;
-        }
-        (void)pt;
-        (void)seq;
-        const size_t payload_bytes = (size_t)n - RTP_HDR_LEN;
-        if (payload_bytes % row != 0) {
-            dropped++;
-            continue;
-        }
-        const size_t frames = payload_bytes / row;
-        uint8_t *payload = buf + RTP_HDR_LEN;
-        rtp_swap24_inplace(payload, frames * (size_t)channels);
-
-        int restart = 0;
-        if (have_ts && ssrc != cur_ssrc) {
-            fprintf(stderr, "ravenna-rx: new sender (SSRC changed)\n");
-            restart = 1;
-        }
-        cur_ssrc = ssrc;
-
-        /* The timestamp, not the sequence number, says where this packet
-         * sits on the timeline. A positive step is lost audio and is played
-         * as silence so that later samples keep their place; a negative
-         * step is a duplicate or a reordered packet. */
-        if (have_ts && !restart) {
-            const int32_t step = (int32_t)(ts - next_ts);
-            if (step < 0) {
+        /* Take everything that has arrived before deciding what is missing,
+         * and judge that by the time before looking. */
+        const uint64_t looked_ns = mono_now_ns();
+        ssize_t n;
+        struct in_addr to;
+        while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to)) >= 0) {
+            uint8_t pt;
+            uint16_t seq;
+            uint32_t ssrc, pkt_ts;
+            uint8_t *payload = buf + RTP_HDR_LEN;
+            const size_t bytes = (size_t)n > RTP_HDR_LEN ? (size_t)n - RTP_HDR_LEN : 0;
+            if (bytes == 0 || bytes % part != 0 ||
+                rtp_hdr_parse((const struct rtp_hdr *)buf, &pt, &seq, &pkt_ts,
+                              &ssrc) < 0) {
                 dropped++;
                 continue;
             }
-            if (step > 0) {
-                lost_frames += (uint64_t)step;
-                if (step > rate_hz / 4) {
+            rtp_swap24_inplace(payload, bytes / 3);
+            rx++;
+            /* A group given twice feeds two channels. */
+            for (int i = 0; i < streams; i++) {
+                if (sk.groups > 0 && sk.group[i].s_addr != to.s_addr) continue;
+                const enum join_result r = join_push(join, i, pkt_ts, payload,
+                                                     bytes / part, mono_now_ns());
+                if (r == JOIN_DROPPED) dropped++;
+                if (r == JOIN_RESTARTED) {
+                    fprintf(stderr, "ravenna-rx: the stream's timestamps "
+                                    "jumped; restarting\n");
                     restart = 1;
-                } else if (primed) {
-                    /* An ALSA error here resurfaces on the write below. */
-                    (void)play(&path, NULL, (size_t)step);
                 }
             }
         }
-        have_ts = 1;
-        next_ts = ts + (uint32_t)frames;
 
-        /* One phase reading per packet: when the next sample handed to ALSA
+        uint32_t ts;
+        uint64_t present;
+        const size_t frames = join_pop(join, looked_ns, block, BLOCK_FRAMES,
+                                       &ts, &present);
+        if (frames == 0) continue;
+        if (present != all) {
+            lost_frames += frames;
+            if (dop && present) join_fill_dop(block, frames, streams, present);
+        }
+        if (streams > 1 && join_active(join) != seen &&
+            mono_now_ns() - seen_log_ns >= STREAM_LOG_NS) {
+            seen = join_active(join);
+            seen_log_ns = mono_now_ns();
+            for (int i = 0; i < streams; i++) {
+                char a[INET_ADDRSTRLEN];
+                if (!(seen >> i & 1))
+                    fprintf(stderr, "ravenna-rx: channel %d (%s) is not "
+                                    "arriving; playing silence there\n",
+                            i + 1, inet_ntop(AF_INET, &sk.group[i], a, sizeof(a)));
+            }
+            if (seen == all)
+                fprintf(stderr, "ravenna-rx: all channels are arriving\n");
+        }
+
+        /* One phase reading per block: when the next sample handed to ALSA
          * will reach the DAC (now + queued frames) against when its
          * timestamp says it should (sampling instant + link offset). A late
          * packet finds the queue shorter by the same amount, so arrival
@@ -640,17 +668,25 @@ int main(int argc, char **argv)
             snd_pcm_drop(pcm);
             snd_pcm_prepare(pcm);
             primed = 0;
+            start_ns = 0;
             path_reset(&path);
             sync_servo_restart(&servo);
             restarts++;
+            restart = 0;
         }
 
         /* Where the first frame of this write sits on the input timeline,
-         * relative to this packet's first sample: the resampler's group
+         * relative to this block's first sample: the resampler's group
          * delay, or zero without it. */
         const double first_off = path_offset(&path);
 
-        snd_pcm_sframes_t w = play(&path, payload, frames);
+        if (start_ns && snd_pcm_avail(pcm) < (snd_pcm_sframes_t)frames + 8) {
+            /* No room left to queue more before the start. */
+            start_playout(pcm, start_ns);
+            start_ns = 0;
+        }
+
+        snd_pcm_sframes_t w = play(&path, present ? block : NULL, frames);
         if (w < 0) {
             if (w == -EPIPE) {
                 underruns++;
@@ -664,25 +700,22 @@ int main(int argc, char **argv)
                 }
             }
             primed = 0;
+            start_ns = 0;
             path_reset(&path);
             sync_servo_restart(&servo);
             continue;
         }
-        rx++;
 
         if (!primed && w > 0) {
-            /* Hold the first audio in the prepared buffer and start the DAC
-             * at the instant its first frame is due. */
+            /* Hold the first audio in the prepared buffer until the instant
+             * its first frame is due. */
             const uint64_t now_ns = tai_now_ns();
             const int64_t target_ns =
                 (int64_t)rtp_ts_to_tai_ns(ts, rate_hz, now_ns) + link_ns +
                 (int64_t)(first_off * 1.0e9 / (double)rate_hz);
             const int64_t lead_ns = target_ns - (int64_t)now_ns;
             if (lead_ns > 0 && lead_ns <= START_LEAD_MAX_NS) {
-                struct timespec tgt = {
-                    (time_t)(target_ns / 1000000000ll),
-                    (long)(target_ns % 1000000000ll) };
-                clock_nanosleep(CLOCK_TAI, TIMER_ABSTIME, &tgt, NULL);
+                start_ns = target_ns;
                 aligned = 1;
             } else {
                 aligned = 0;
@@ -694,11 +727,8 @@ int main(int argc, char **argv)
                         "Otherwise CLOCK_TAI is not on the sender's PTP "
                         "clock (check ptp4l and phc2sys). Will retry.\n",
                         lead_ns / 1.0e6);
+                start_playout(pcm, 0);
             }
-            int sr = snd_pcm_start(pcm);
-            if (sr < 0)
-                fprintf(stderr, "ravenna-rx: snd_pcm_start: %s\n",
-                        snd_strerror(sr));
             primed = 1;
             sync_last_ns = 0;
         }
@@ -713,7 +743,9 @@ int main(int argc, char **argv)
 
     snd_pcm_drop(pcm);
     snd_pcm_close(pcm);
-    close(sock);
+    close(sk.fd);
+    join_destroy(join);
+    free(block);
     asrc_destroy(path.asrc);
     dsd_sync_destroy(path.dsd);
     if (sync_clock) {

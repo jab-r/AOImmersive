@@ -6,15 +6,15 @@ PREFIX  ?= /usr/local
 
 BUILD    := build
 INCLUDES := -Isrc
-CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c
-HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h
+CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c src/join.c
+HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/join.h
 
-.PHONY: all check install clean
+.PHONY: all check check-stream install clean
 all: $(BUILD)/ravenna-rx
 
 # The receiver itself needs Linux and libasound2-dev.
-$(BUILD)/ravenna-rx: src/ravenna_rx.c $(CORE) $(HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c $(CORE) -o $@ -lasound -lm
+$(BUILD)/ravenna-rx: src/ravenna_rx.c src/rx_socket.c src/rx_socket.h $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c src/rx_socket.c $(CORE) -o $@ -lasound -lm
 
 # The tests are portable C and need no audio hardware; they also build and
 # run on macOS. sync-bench and dsd-bench reproduce the figures in docs/receiver.md.
@@ -30,12 +30,24 @@ $(BUILD)/dsd-bench: test/dsd_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUIL
 $(BUILD)/si5345-test: test/si5345_test.c src/clock_si5345.c src/clock_si5345.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/si5345_test.c src/clock_si5345.c -o $@ -lm
 
+$(BUILD)/join-test: test/join_test.c src/join.c src/join.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/join_test.c src/join.c -o $@
+
+$(BUILD)/stream-tool: test/stream_tool.c src/rtp.c src/rtp.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/stream_tool.c src/rtp.c -o $@
+
+# The whole receiver against real streams, recording instead of playing.
+# Linux only; needs no audio hardware and no PTP.
+check-stream: $(BUILD)/ravenna-rx $(BUILD)/stream-tool
+	test/stream_test.sh
+
 # An experiment kept for the record; see docs/receiver.md, "What was tried".
 $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
-check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test
+check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test
 	$(BUILD)/rtp-ts-test
+	$(BUILD)/join-test
 	$(BUILD)/si5345-test
 	$(BUILD)/sync-bench
 	$(BUILD)/dsd-bench

@@ -5,13 +5,14 @@ ALL RIGHTS RESERVED
 # ravenna-rx — the receiver
 
 `ravenna-rx` is this project's receiver.
-One instance joins one Ravenna / AES67 stream and plays it through one DAC, in phase with every other receiver on the same PTP clock, for as long as the stream runs.
+One instance joins one Ravenna / AES67 stream, or several mono streams that become the channels of one DAC, and plays it in phase with every other receiver on the same PTP clock, for as long as the stream runs.
 
 The code is in [`../receiver/`](../receiver/).
 It is self-contained: it needs only libc and ALSA, and nothing from AOEther.
 
 **Status:** the PCM resampler, the DSD re-modulator and the servo are tested and measured as algorithms (below).
-The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04), but it has not yet been run with a real stream or DAC.
+The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04), but it has not yet been run with a real DAC or a PTP network.
+In a Debian 13 container it has received real RTP streams with ALSA recording instead of playing: one, two, three and eight mono streams came out with every sample in its place (`make check-stream`).
 
 ## Why a receiver has to keep correcting
 
@@ -78,6 +79,34 @@ cd receiver && make check
 **What these figures are not.**
 They come from the algorithms, not from a DAC.
 How noisy the phase readings are on a real `snd_usb_audio` or I2S device, and so the real lock time and residual error, has not been measured.
+
+## Several mono streams into one DAC
+
+Both senders here put each speaker in its own mono stream.
+A stereo (or larger) DAC plays several of them at once:
+
+```sh
+sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
+    --group 239.69.1.10,239.69.1.11
+```
+
+The first address feeds the DAC's channel 1, the second channel 2, and so on.
+Any pair works, not only left and right: one box can play both side surrounds, another a pair of heights.
+Giving the same address twice plays one stream on both channels.
+`--channels` is not needed; each group is one mono channel.
+
+How the streams are joined:
+
+- **By timestamp.**
+  Equal RTP timestamps mean the same PTP instant, so samples are placed by timestamp and every frame sent to the DAC holds the same instant of each stream.
+  After that the channels share one DAC clock and one correction, so they cannot drift apart.
+- **A lost packet** is silence in that channel only, of exactly the missing length.
+- **A stream that stops** is waited for once, for half the link offset (50 ms at most), and then plays as silence while the others carry on.
+  When it returns it is back in place within a packet or two.
+- **In DSD (`--dop`)** a missing channel gets DSD silence under the other channels' markers, so the DAC stays in DSD mode.
+
+The streams must share one sample rate, one port and one PTP clock.
+Linux limits a socket to 20 groups unless `net.ipv4.igmp_max_memberships` is raised.
 
 ## DSD
 
@@ -207,6 +236,7 @@ On the receiver box (Debian, Raspberry Pi OS):
 sudo apt install build-essential libasound2-dev linuxptp
 cd receiver
 make check      # tests; no hardware needed
+make check-stream   # the whole receiver against real streams; no sound card needed
 make            # build/ravenna-rx
 sudo make install
 ```
@@ -238,9 +268,9 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 |---|---|
 | `--iface` | Interface the stream arrives on. |
 | `--dac` | ALSA playback device. It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
-| `--group` | The stream's multicast group. The driver's group-per-channel table is in [`driver.md`](driver.md). |
+| `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
 | `--port` | UDP port, default 5004. |
-| `--channels`, `--rate` | Must match the stream. Defaults: 1 channel, 48000 Hz. |
+| `--channels`, `--rate` | Must match the stream. Defaults: 1 channel, 48000 Hz. Leave `--channels` out with several groups. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345`. `none` corrects nothing. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
@@ -278,7 +308,7 @@ Expect `acquiring` for the first half minute after a start.
 - Whether a given sender puts DSD on the wire as DoP has to be checked per sender.
   AOEther's talker does; the kernel-module driver has not been checked.
 - IPv4 only.
-- One stream per process, and its address is given by hand.
+- One DAC per process, and the stream addresses are given by hand.
   It does not yet listen for SAP announcements or pick a stream by name.
 - No AES67 stream redundancy (ST 2022-7).
 
@@ -286,12 +316,16 @@ Expect `acquiring` for the first half minute after a start.
 
 | File | Purpose |
 |---|---|
-| `receiver/src/ravenna_rx.c` | Socket, ALSA, start at the presentation instant, the per-packet measurement. |
+| `receiver/src/ravenna_rx.c` | Options, ALSA, start at the presentation instant, the per-packet measurement. |
+| `receiver/src/join.c` | Places the packets of one or more streams by timestamp. |
+| `receiver/src/rx_socket.c` | The UDP socket and its multicast groups. |
 | `receiver/src/sync_servo.c` | The servo. |
 | `receiver/src/asrc.c` | The interpolator. |
 | `receiver/src/dsd_sync.c` | DSD decode, re-modulation and DoP framing. |
 | `receiver/src/clock_si5345.c` | Si5345 clock steering over I2C. |
 | `receiver/src/rtp.c` | RTP header parsing and timestamp-to-PTP-time arithmetic. |
+| `receiver/test/join_test.c` | Joining streams under loss, delay, reordering, dropouts and sender restarts. |
+| `receiver/test/stream_test.sh`, `stream_tool.c` | `make check-stream`: sends real streams and checks what the receiver hands to ALSA. Linux only. |
 | `receiver/test/sync_bench.c` | The PCM and servo measurements above. |
 | `receiver/test/dsd_bench.c` | The DSD measurements above, and the throughput figure. |
 | `receiver/test/si5345_test.c` | Clock-steering arithmetic and register traffic, against a simulated chip. |
