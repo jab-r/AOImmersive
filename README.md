@@ -27,7 +27,7 @@ The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7
 
 ## Status
 
-Nothing in this repo has been run on Linux hardware yet.
+The sender with a network PTPv2 grandmaster has been compiled and run on Ubuntu 24.04 linux with a Mellanox/NVidia card and MacOS 27.2.1.
 Both halves have been compiled on Linux, in Debian and Ubuntu containers: the receiver, and the sender's kernel module through DKMS.
 The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`), but the receiver has not yet played a stream.
 The driver integration was written from the upstream sources and documentation at a pinned commit; [`docs/driver.md`](docs/driver.md) lists the on-target checks to run first.
