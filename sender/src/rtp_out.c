@@ -8,8 +8,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include <arpa/inet.h>
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -56,9 +56,12 @@ int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg)
         o->dst[i].sin_family = AF_INET;
         o->dst[i].sin_port = htons((uint16_t)cfg->port);
         o->dst[i].sin_addr.s_addr = htonl(ntohl(cfg->first_group.s_addr) + (uint32_t)i);
-        o->ssrc[i] = arc4random();
     }
-    o->seq = (uint16_t)arc4random();
+    if (getentropy(o->ssrc, (size_t)o->channels * sizeof(o->ssrc[0])) != 0
+        || getentropy(&o->seq, sizeof(o->seq)) != 0) {
+        rtp_out_close(o);
+        return -1;
+    }
     return 0;
 }
 

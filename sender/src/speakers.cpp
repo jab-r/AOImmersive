@@ -36,7 +36,7 @@ std::vector<std::string> layout_speakers(const std::string &layout)
     if (layout.empty() || *end != 0 || n < 1 || n > 64) return {};
     std::vector<std::string> v;
     for (long i = 1; i <= n; i++) {
-        char b[16];
+        char b[32];
         snprintf(b, sizeof(b), "ch%02ld", i);
         v.emplace_back(b);
     }

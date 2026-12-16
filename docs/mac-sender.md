@@ -9,7 +9,8 @@ The groups and stream names match what `driver/provision.sh` sets up on Linux, s
 
 **Status: step 1 of 3. It works on one Mac; it has not been tried on a network.**
 Sending is tested on macOS 27 (Apple silicon) against a test PTP grandmaster and a checker on the same machine; see "Measured".
-A real grandmaster, a switch and `ravenna-rx` have not been tried.
+It has seen a real grandmaster (`ptp4l` on a ConnectX-4 Lx), but only over Wi-Fi, where it could not lock; see "Use".
+A wired network, and `ravenna-rx` on another machine, have not been tried.
 Next come a virtual sound card, so that any Mac app can play into it, and a test through to `ravenna-rx` and a DAC.
 
 ## Build
@@ -35,6 +36,8 @@ A PTPv2 grandmaster must be running on the same network; the Mac only follows.
 Sending starts about 15 seconds after the grandmaster is found, once the PTP clock has settled.
 One second of silence goes first, so that receivers are in sync before the audio starts (`--lead-in`).
 Use a wired interface.
+Over Wi-Fi, PTP packets took up to 318 ms longer than the fastest one, 159 ms in the median, probably because the access point holds multicast back.
+The PTP follower needs under 2 ms and never locked.
 
 Files can be 16-bit or 24-bit WAV or W64, or FLAC of up to 24 bits, at 44.1 or 48 kHz and their multiples up to 384 kHz.
 Other sample formats are refused, because they cannot be sent as 24-bit without changing sample values.
@@ -54,7 +57,7 @@ A channel count as the layout (`--layout 12`) copies by position.
 ### Albums with more speakers than the room
 
 A room file gives the layout and the fold-down rules.
-Copy `mac/rooms/example.conf`, set `layout:`, and use it with `--room`:
+Copy `sender/rooms/example.conf`, set `layout:`, and use it with `--room`:
 
 ```sh
 mac/build/ravenna-tx --iface en0 --room my-room.conf "/path/to/album folder"
@@ -128,7 +131,7 @@ Loopback on one Mac (M1 Max, macOS 27), 2026-12-15, with the test grandmaster ru
 mac/build/ptp-track-test      # clock tracker against a simulated crystal
 mac/build/audio-file-test     # every sample value through the WAV, W64 and FLAC readers
 mac/build/speakers-test       # file channels reach the right speakers
-mac/build/mix-test mac/rooms/example.conf   # room file and fold-down arithmetic
+mac/build/mix-test sender/rooms/example.conf   # room file and fold-down arithmetic
 mac/build/audio-dump list DIR # what would be played, with format and speakers
 mac/test/loopback_test.sh     # 16 streams sent and checked on this Mac
 ```
@@ -139,8 +142,9 @@ A firewall such as Little Snitch has to allow `ptp-test-master`, `ravenna-tx` an
 
 ## Licences
 
-`mac/` is GPLv3 like the rest of this repository.
+`mac/` and `sender/` are GPLv3 like the rest of this repository.
 RAVENNAKIT is AGPLv3 and libASPL (for the sound card, not used yet) is MIT; both are unmodified submodules.
 libFLAC is BSD-licensed.
 GPLv3 section 13 allows the combination; the built `ravenna-tx` as a whole also carries the AGPL's network clause.
 Nothing on the Linux side uses RAVENNAKIT.
+The code shared with the Linux sender (see [`linux-sender.md`](linux-sender.md)) is in `sender/src`.

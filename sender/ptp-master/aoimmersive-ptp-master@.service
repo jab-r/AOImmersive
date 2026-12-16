@@ -1,0 +1,27 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# The PTPv2 grandmaster on one network interface, for example
+# aoimmersive-ptp-master@eth0. Installed by install.sh.
+[Unit]
+Description=PTPv2 grandmaster for AES67 / Ravenna on %I
+Documentation=man:ptp4l(8)
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device network-online.target time-sync.target
+Wants=network-online.target
+# linuxptp's own services would compete for the same clock.
+Conflicts=ptp4l@%i.service phc2sys@%i.service timemaster.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/lib/aoimmersive/set-ptp-clock %I
+ExecStart=/usr/sbin/ptp4l -f /etc/aoimmersive/aes67-master.conf -i %I
+Restart=always
+RestartSec=2
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=40
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

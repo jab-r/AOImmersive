@@ -62,7 +62,7 @@ int main(int argc, char **argv)
             std::string sp;
             for (const auto &s : mask_speakers(t.info.mask, t.info.channels)) sp += " " + s;
             printf("%d Hz %d-bit %llu frames:%s  %s\n", t.info.rate_hz, t.info.bits,
-                   t.info.frames, sp.empty() ? " unnamed" : sp.c_str(), t.path.c_str());
+                   (unsigned long long)t.info.frames, sp.empty() ? " unnamed" : sp.c_str(), t.path.c_str());
             continue;
         }
         audio_info in;
@@ -88,6 +88,6 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (mixed) fprintf(stderr, "clipped %llu\n", mix.clipped());
+    if (mixed) fprintf(stderr, "clipped %llu\n", (unsigned long long)mix.clipped());
     return 0;
 }

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# set-ptp-clock IFACE — put the interface's PTP hardware clock on TAI, the
+# time scale of PTP, from the system clock.
+#
+# A clock that is already within a second of TAI is left alone, so that
+# restarting the service does not make the time jump for the receivers. It
+# need not be exact: the whole network follows this clock.
+
+set -eu
+
+TAI_OFFSET=37    # seconds ahead of UTC since 2017; changes with a leap second
+iface="$1"
+
+# "phc_ctl[...]: offset from CLOCK_REALTIME is [approximately] -37000001234ns"
+ns=$(phc_ctl "$iface" cmp | sed -n 's/.*offset from CLOCK_REALTIME is [a-z ]*-\{0,1\}\([0-9][0-9]*\)ns.*/\1/p')
+if [ -n "$ns" ]; then
+    diff=$((ns - TAI_OFFSET * 1000000000))
+    if [ "$diff" -gt -1000000000 ] && [ "$diff" -lt 1000000000 ]; then
+        echo "the PTP clock of $iface is on TAI already"
+        exit 0
+    fi
+fi
+phc_ctl "$iface" set adj "$TAI_OFFSET"

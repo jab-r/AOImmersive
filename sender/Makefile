@@ -1,0 +1,78 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# ravenna-tx for Linux. Needs g++ and libflac-dev. The Mac version is built
+# by ../mac/build.sh from the same src/.
+CC       ?= cc
+CXX      ?= c++
+WARN     := -Wall -Wextra -Wpedantic
+CFLAGS   ?= -O2
+CXXFLAGS ?= -O2
+PREFIX   ?= /usr/local
+
+BUILD := build
+RX    := ../receiver/src
+DEFS  := -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Isrc -I$(RX) -MMD -MP
+C     := $(CC) $(CFLAGS) $(WARN) -std=c11 $(DEFS)
+CPP   := $(CXX) $(CXXFLAGS) $(WARN) -std=c++17 -pthread $(DEFS)
+LIBS  := -lFLAC -lm -pthread
+
+CORE  := $(addprefix $(BUILD)/,audio_file.o ptp_track.o rtp_out.o rtp.o mix.o player.o speakers.o)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test)
+TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
+
+vpath %.c   src linux test $(RX)
+vpath %.cpp src linux test
+
+.PHONY: all check check-stream check-receiver install clean
+all: $(BUILD)/ravenna-tx
+
+$(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/host_time_linux.o $(BUILD)/ravenna_tx.o
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS)
+
+$(BUILD)/ptp-track-test: $(BUILD)/ptp_track_test.o $(CORE)
+$(BUILD)/audio-file-test: $(BUILD)/audio_file_test.o $(CORE)
+$(BUILD)/speakers-test: $(BUILD)/speakers_test.o $(CORE)
+$(BUILD)/mix-test: $(BUILD)/mix_test.o $(CORE)
+$(BUILD)/audio-dump: $(BUILD)/audio_dump.o $(CORE)
+$(BUILD)/rtp-check: $(BUILD)/rtp_check.o
+$(TESTS) $(BUILD)/audio-dump:
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS)
+$(BUILD)/rtp-check:    # also used alone, on a receiving machine
+	$(CC) $(LDFLAGS) $^ -o $@ -lm
+
+$(BUILD)/clock-shim.so: test/clock_shim.c test/test_clock.h | $(BUILD)
+	$(C) -shared -fPIC $< -o $@ -ldl -lm
+
+$(BUILD)/%.o: %.c | $(BUILD)
+	$(C) -c $< -o $@
+$(BUILD)/%.o: %.cpp | $(BUILD)
+	$(CPP) -c $< -o $@
+
+# No network needed.
+check: $(TESTS)
+	$(BUILD)/ptp-track-test
+	$(BUILD)/audio-file-test
+	$(BUILD)/speakers-test
+	$(BUILD)/mix-test rooms/example.conf
+
+# Real streams on this machine, every sample compared; no PTP needed.
+check-stream: $(BUILD)/ravenna-tx $(TOOLS)
+	test/linux_stream_test.sh
+
+# The sender into ../receiver's ravenna-rx, recording instead of playing.
+# Also needs libasound2-dev.
+check-receiver: $(BUILD)/ravenna-tx $(TOOLS)
+	$(MAKE) -C ../receiver
+	test/receiver_test.sh
+
+install: $(BUILD)/ravenna-tx
+	install -d $(DESTDIR)$(PREFIX)/bin
+	install -m 0755 $(BUILD)/ravenna-tx $(DESTDIR)$(PREFIX)/bin/ravenna-tx
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+clean:
+	rm -rf $(BUILD)
+
+-include $(wildcard $(BUILD)/*.d)

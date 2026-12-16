@@ -5,12 +5,13 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 /* A smooth PTP clock on top of a stepping one.
  *
- * RAVENNAKIT's PTP follower corrects its clock by the full measured error
- * at every Sync message and does not learn the Mac's crystal rate, so its
- * time moves in small jumps the size of the timestamping noise. This
- * tracker takes one reading per Sync, learns both the offset and the rate,
- * and gives a steady mapping between host time (mach_absolute_time in
- * nanoseconds) and PTP time.
+ * On the Mac, RAVENNAKIT's PTP follower corrects its clock by the full
+ * measured error at every Sync message and does not learn the crystal's
+ * rate, so its time moves in small jumps the size of the timestamping noise.
+ * This tracker takes one reading per Sync, learns both the offset and the
+ * rate, and gives a steady mapping between host time (host_now_ns) and PTP
+ * time. On Linux the readings come straight from a clock and are almost
+ * free of noise, so the tracker is told to settle sooner and stay quicker.
  *
  * It is a critically damped alpha-beta filter whose gains follow from the
  * time since the last reading, so the Sync rate does not matter. Its
@@ -33,6 +34,11 @@ extern "C" {
 #define PTP_TRACK_STEP_COUNT     3
 
 struct ptp_track {
+    /* Set by ptp_track_init() to the values above; change them after it. */
+    double   lock_age_s;
+    double   lock_hold_s;
+    double   bw_min_hz;
+
     int      valid;
     int      locked;
     int      steps;       /* times the mapping jumped, the first fix included */

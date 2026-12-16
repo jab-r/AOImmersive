@@ -10,6 +10,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 void ptp_track_init(struct ptp_track *t)
 {
     memset(t, 0, sizeof(*t));
+    t->lock_age_s = PTP_TRACK_LOCK_AGE_S;
+    t->lock_hold_s = PTP_TRACK_LOCK_HOLD_S;
+    t->bw_min_hz = PTP_TRACK_BW_MIN_HZ;
 }
 
 static double offset_at(const struct ptp_track *t, uint64_t host_ns)
@@ -30,19 +33,19 @@ int ptp_track_add(struct ptp_track *t, uint64_t host_ns, uint64_t ptp_ns)
         t->last_err_ns = err;
         if (fabs(err) > PTP_TRACK_STEP_ERR_NS) {
             /* One wild reading is noise; several in a row mean the
-             * grandmaster changed or the Mac slept. */
+             * grandmaster changed or the machine slept. */
             if (++t->n_bad < PTP_TRACK_STEP_COUNT) return 0;
         } else {
             t->n_bad = 0;
             if (fabs(err) < PTP_TRACK_LOCK_ERR_NS) {
                 t->quiet_s += dt;
-                if (t->quiet_s >= PTP_TRACK_LOCK_HOLD_S
-                    && t->age_s >= PTP_TRACK_LOCK_AGE_S) t->locked = 1;
+                if (t->quiet_s >= t->lock_hold_s
+                    && t->age_s >= t->lock_age_s) t->locked = 1;
             } else {
                 t->quiet_s = 0.0;
             }
             t->age_s += dt;
-            const double bw = fmin(fmax(PTP_TRACK_BW_AGE / t->age_s, PTP_TRACK_BW_MIN_HZ),
+            const double bw = fmin(fmax(PTP_TRACK_BW_AGE / t->age_s, t->bw_min_hz),
                                    PTP_TRACK_BW_MAX_HZ);
             const double wn = 2.0 * 3.14159265358979323846 * bw;
             const double r = exp(-wn * dt);
@@ -53,7 +56,7 @@ int ptp_track_add(struct ptp_track *t, uint64_t host_ns, uint64_t ptp_ns)
         }
     }
 
-    /* First fix, or a jump. The learned rate belongs to the Mac's crystal,
+    /* First fix, or a jump. The learned rate belongs to this machine's crystal,
      * so it stays. */
     t->base_ns = diff;
     t->off_ns = 0.0;

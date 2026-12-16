@@ -37,7 +37,9 @@ The driver integration was written from the upstream sources and documentation a
 ```
 driver/        daemon config, provisioning script, DKMS packaging, ALSA name, systemd unit
 receiver/      ravenna-rx: source, tests, Makefile
-mac/           ravenna-tx, a sender for macOS (first step; see docs/mac-sender.md)
+sender/        ravenna-tx, a sender for Linux, and the code it shares with the Mac one
+               (see docs/linux-sender.md)
+mac/           ravenna-tx for macOS (first step; see docs/mac-sender.md)
 docs/          driver setup, receiver, mono receiver reference, talker alternative
 hardware/      per-tier bills of materials, wiring and device-tree notes
 third_party/   submodules: aes67-linux-daemon (brings the kernel module with it),
@@ -50,7 +52,7 @@ The driver is not new code.
 It is Merging Technologies' GPL ALSA RAVENNA/AES67 kernel module and the GPL `aes67-linux-daemon`, both used unmodified, with configuration that provisions one mono stream per channel.
 The 8-channel limit often associated with Merging's module is in Merging's closed userspace daemon, which `aes67-linux-daemon` replaces; no fork is needed for 14 or 16 channels.
 
-If you would rather not load a kernel module, AOEther's own talker produces the same streams: see [`docs/talker-alternative.md`](docs/talker-alternative.md).
+If you would rather not load a kernel module, `ravenna-tx` sends files without one (see [`docs/linux-sender.md`](docs/linux-sender.md)), and AOEther's own talker produces the same streams: see [`docs/talker-alternative.md`](docs/talker-alternative.md).
 
 ## Licence
 
