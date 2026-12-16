@@ -31,8 +31,10 @@ enum join_result {
 
 struct join;
 
-/* `channels` is per stream; hold_ns is limited to 50 ms. NULL on bad arguments or allocation failure. */
-struct join *join_create(int streams, int channels, int rate_hz, uint64_t hold_ns);
+/* `channels` is per stream; hold_ns is limited to 50 ms. Packets may rightly
+ * be late_ns late; only 100 ms beyond that is a jump. NULL on bad arguments
+ * or allocation failure. */
+struct join *join_create(int streams, int channels, int rate_hz, uint64_t hold_ns, uint64_t late_ns);
 void         join_destroy(struct join *j);
 
 /* Add one packet: interleaved 24-bit samples in any byte order. `now_ns` is

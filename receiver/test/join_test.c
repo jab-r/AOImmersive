@@ -84,7 +84,7 @@ static struct sim begin(int streams)
     struct sim s;
     memset(&s, 0, sizeof(s));
     s.streams = streams;
-    s.j = join_create(streams, 1, RATE, HOLD);
+    s.j = join_create(streams, 1, RATE, HOLD, 0);
     if (!s.j) exit(1);
     return s;
 }
@@ -146,7 +146,7 @@ int main(void)
     /* The longest wait allowed, while the other stream runs on. */
     s = begin(2);
     join_destroy(s.j);
-    s.j = join_create(2, 1, RATE, 1000 * MS);
+    s.j = join_create(2, 1, RATE, 1000 * MS, 0);
     for (uint32_t k = 0; k < 1000; k++) {
         t = s.sent_ns = (k + 1) * MS;
         send(&s, 0, k * PKT, PKT, t);

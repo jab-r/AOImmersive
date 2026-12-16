@@ -11,7 +11,8 @@ The code is in [`../receiver/`](../receiver/).
 It is self-contained: it needs only libc and ALSA, and nothing from AOEther.
 
 **Status:** the PCM resampler, the DSD re-modulator and the servo are tested and measured as algorithms (below).
-The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04), but it has not yet been run with a real DAC or a PTP network.
+The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04), but it has not yet been run with a real DAC, or on a clock that follows PTP.
+It has played real streams over a wired network and over Wi-Fi into a pretend DAC that notes when each sample would be heard; see "When the hardware falls short".
 In a Debian 13 container it has received real RTP streams with ALSA recording instead of playing: one, two, three and eight mono streams came out with every sample in its place (`make check-stream`).
 
 ## Why a receiver has to keep correcting
@@ -228,6 +229,83 @@ What this leaves:
 - No published method for a parts-per-million rate trim in the 1-bit domain was found.
 - The way to keep every original bit is to steer the DAC's clock instead (`--sync clock`).
 
+## When the hardware falls short
+
+Less than ideal hardware should cost delay and some precision, not dropouts.
+The receiver uses the best time it can get, and every ten seconds says which, and how late the packets are:
+
+```
+ravenna-rx: clock: sender (within 1.1 ms); packets arrive 1.1 to 58.8 ms after their timestamps, of 100.0 ms allowed
+```
+
+| What the box has | Time from | In phase within | Link offset |
+|---|---|---|---|
+| Wire, network port with PTP timestamps | `ptp4l` and `phc2sys` | microseconds expected; not yet measured here | 5 ms |
+| Wire, no PTP timestamps | `ptp4l -S` and `phc2sys` | tens of microseconds expected; not yet measured here | 5–20 ms |
+| Wire, no PTP at all | the stream's own packets | under 0.1 ms measured | 5–20 ms |
+| Wi-Fi | asked from the sender (`--from`) | about 1 ms at worst; see below | 100 ms |
+
+**All receivers that play together need the same `--link-offset-ms`.**
+One box on Wi-Fi therefore puts 100 ms of delay on the whole room, which does not matter for music but does for film and for playing live.
+Channels on one box are always exactly in step with each other.
+A millisecond is how much later sound arrives from a speaker 34 cm further away, so keep speakers that form a stereo image (the fronts) on a wire.
+
+### Wi-Fi
+
+Access points send multicast at a low rate, without repeating what was lost.
+Measured on one ordinary network, 79 % of the audio packets were lost that way, and the rest came seconds late.
+Packets addressed to one box are repeated until they arrive: none of 360,000 were lost, though some came 70 ms late.
+PTP is multicast too, and suffers the same.
+
+So a box on Wi-Fi asks the sender for its own copy:
+
+```sh
+ravenna-tx --iface eth0 --unicast ALBUM                         # on the sender
+ravenna-rx --from sender.local --dac hw:CARD=DAC,DEV=0 \
+    --group 239.69.1.10,239.69.1.11                             # on the Wi-Fi box
+```
+
+The groups only name the channels; nothing is received by multicast.
+The sender goes on sending multicast to everybody else.
+Eight times a second the receiver asks again, and each answer brings the sender's PTP time, as in NTP.
+Waiting for a turn on the air makes some answers slow, so each is trusted according to how quick it was.
+What cannot be seen is a delay that is always longer one way than the other; the log's "within" is the most that could come to, half of the quickest round trip.
+
+`--from` works over a wire as well, for a box without PTP or a switch that mishandles multicast.
+It needs this project's `ravenna-tx`; other makers' senders do not know it.
+Anyone on the network can ask, up to 16 receivers.
+
+### When the clock goes away
+
+Playout does not stop for want of a clock.
+
+- **PTP stops, or the system's clock is set** (`--clock auto`, the default without `--from`).
+  The receiver cannot see whether anybody steers `CLOCK_TAI`, but it sees the stream: the soonest packets always arrive the same short time after their timestamps.
+  If that moves by more than 1 ms, it takes the time from the stream's packets instead, and goes back once the two agree again.
+  This also means that an ordinary NTP clock that happens to be within a few milliseconds is accepted at first, so the log says "the system's" and not "PTP".
+- **The sender no longer answers.**
+  Time runs on at the rate learned so far.
+- **The sender restarts.**
+  The receiver keeps asking, looks the name up again, and joins in.
+  If the sample rate has changed it stops with exit code 3, to be started again.
+
+After a dropout the receiver skips ahead to the first audio that can still start on time.
+
+### Measured
+
+2026-12-16, `ravenna-tx` on an Ubuntu 24.04 machine, 48 kHz, two channels.
+The receivers played into a pretend DAC with a crystal 10 to 40 ppm off.
+
+| Receiver | Result |
+|---|---|
+| Wired server, `--from`, against a second receiver there timing by packet arrival | 56 µs apart on average, varying by 7 µs RMS, 71 µs at worst, over 80 s |
+| Two receivers on that server, both by packet arrival | 6 µs apart on average, 14 µs at worst |
+| In a container on a laptop, over Wi-Fi (802.11ax, 5 GHz), `--from`, about three minutes | nothing lost; packets 1 to 74 ms after their timestamps, of 100 ms allowed |
+
+On Wi-Fi the phase against a wired box has not been measured, because that needs both DACs on one recorder.
+A simulation with the delays measured on that network gives 0.02 ms at worst after the first minute, plus the invisible part above, about 1 ms at most.
+It has been tried on one network with a good signal; a busy channel or a weak signal will need a larger `--link-offset-ms`, and the log says so when audio goes missing.
+
 ## Build
 
 On the receiver box (Debian, Raspberry Pi OS):
@@ -237,13 +315,15 @@ sudo apt install build-essential libasound2-dev linuxptp
 cd receiver
 make check      # tests; no hardware needed
 make check-stream   # the whole receiver against real streams; no sound card needed
+sudo make -C ../sender check-phase  # receivers on different clocks against each other; needs libflac-dev
 make            # build/ravenna-rx
 sudo make install
 ```
 
 ## Clock setup
 
-`ravenna-rx` reads PTP time from `CLOCK_TAI`.
+For the best result `ravenna-rx` reads PTP time from `CLOCK_TAI`.
+Without it, see "When the hardware falls short".
 Run `ptp4l` as a slave on the stream's interface and `phc2sys` to copy the NIC's clock to the system clock:
 
 ```sh
@@ -254,7 +334,8 @@ sudo phc2sys -s eth0 -c CLOCK_REALTIME -w -m &
 `phc2sys -w` waits for `ptp4l` and also sets the kernel's TAI offset, which `CLOCK_TAI` depends on.
 On a board without hardware timestamping add `-S` to `ptp4l` and expect alignment in the tens of microseconds instead of within a sample.
 
-If the clock is not on the sender's PTP time, `ravenna-rx` says so, plays anyway without alignment, and restarts in phase once the clock becomes usable.
+If the clock is not on the sender's PTP time, `ravenna-rx` says so and takes the time from the stream's packets instead.
+With `--clock ptp` it uses only `CLOCK_TAI`: it plays anyway without alignment, and restarts in phase once the clock becomes usable.
 
 ## Run
 
@@ -269,12 +350,14 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--iface` | Interface the stream arrives on. |
 | `--dac` | ALSA playback device. It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
 | `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
+| `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
+| `--clock` | `auto` (default): `CLOCK_TAI` while it agrees with the stream, else the stream's packets. `ptp`: only `CLOCK_TAI`. `sender`: the time asked from the sender, the default with `--from`. |
 | `--port` | UDP port, default 5004. |
 | `--channels`, `--rate` | Must match the stream. Defaults: 1 channel, 48000 Hz. Leave `--channels` out with several groups. |
-| `--link-offset-ms` | How long after its timestamp a sample is played. Default 5. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. |
+| `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345`. `none` corrects nothing. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
-| `--latency-us` | ALSA buffer length, default 10000. Must be at least the link offset. |
+| `--latency-us` | ALSA buffer length. Default twice the link offset, and at least 10000. Must be at least the link offset. |
 | `--dop` | The stream is DSD carried as DoP. `--rate` is then the carrier rate: 176400 for DSD64, 352800 for DSD128, 705600 for DSD256. The DAC must accept DoP. |
 | `--rt-prio` | Run with real-time priority (1–99). Off by default. |
 
@@ -299,7 +382,7 @@ Expect `acquiring` for the first half minute after a start.
   Identical DACs cancel.
   For mixed models, give each speaker its own `--link-offset-ms`; the same option trims for speaker distance.
 - **The audio queue** settles at roughly the link offset minus the network transit time.
-  Raising the link offset needs a matching `--latency-us`.
+  If `--latency-us` is given it must be at least the link offset.
 
 ## Limits
 
@@ -319,6 +402,8 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/src/ravenna_rx.c` | Options, ALSA, start at the presentation instant, the per-packet measurement. |
 | `receiver/src/join.c` | Places the packets of one or more streams by timestamp. |
 | `receiver/src/rx_socket.c` | The UDP socket and its multicast groups. |
+| `receiver/src/rx_clock.c` | The time playout follows: PTP, the sender, or the packets. |
+| `receiver/src/unicast.c` | The messages of `--from`; also used by the sender. |
 | `receiver/src/sync_servo.c` | The servo. |
 | `receiver/src/asrc.c` | The interpolator. |
 | `receiver/src/dsd_sync.c` | DSD decode, re-modulation and DoP framing. |
@@ -326,6 +411,8 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/src/rtp.c` | RTP header parsing and timestamp-to-PTP-time arithmetic. |
 | `receiver/test/join_test.c` | Joining streams under loss, delay, reordering, dropouts and sender restarts. |
 | `receiver/test/stream_test.sh`, `stream_tool.c` | `make check-stream`: sends real streams and checks what the receiver hands to ALSA. Linux only. |
+| `receiver/test/clock_test.c` | The clock sources on simulated networks, with PTP failing and Wi-Fi delays. |
+| `receiver/test/fake_dac.c`, `phase_tool.c` | A pretend DAC with its own crystal, and the comparison of when two of them are heard. Used by `sender/test/phase_test.sh`. |
 | `receiver/test/sync_bench.c` | The PCM and servo measurements above. |
 | `receiver/test/dsd_bench.c` | The DSD measurements above, and the throughput figure. |
 | `receiver/test/si5345_test.c` | Clock-steering arithmetic and register traffic, against a simulated chip. |

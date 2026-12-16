@@ -6,8 +6,10 @@ PREFIX  ?= /usr/local
 
 BUILD    := build
 INCLUDES := -Isrc
-CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c src/join.c
-HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/join.h
+CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c src/join.c \
+            src/rx_clock.c src/unicast.c
+HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/join.h \
+            src/rx_clock.h src/unicast.h
 
 .PHONY: all check check-stream install clean
 all: $(BUILD)/ravenna-rx
@@ -33,6 +35,15 @@ $(BUILD)/si5345-test: test/si5345_test.c src/clock_si5345.c src/clock_si5345.h |
 $(BUILD)/join-test: test/join_test.c src/join.c src/join.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/join_test.c src/join.c -o $@
 
+$(BUILD)/clock-test: test/clock_test.c $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/clock_test.c src/rx_clock.c src/unicast.c src/rtp.c -o $@ -lm
+
+$(BUILD)/phase-tool: test/phase_tool.c | $(BUILD)
+	$(CC) $(CFLAGS) test/phase_tool.c -o $@ -lm
+
+$(BUILD)/fake-dac.so: test/fake_dac.c | $(BUILD)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -shared -fPIC test/fake_dac.c -o $@ -lm
+
 $(BUILD)/stream-tool: test/stream_tool.c src/rtp.c src/rtp.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/stream_tool.c src/rtp.c -o $@
 
@@ -45,9 +56,10 @@ check-stream: $(BUILD)/ravenna-rx $(BUILD)/stream-tool
 $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
-check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test
+check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/clock-test
 	$(BUILD)/rtp-ts-test
 	$(BUILD)/join-test
+	$(BUILD)/clock-test
 	$(BUILD)/si5345-test
 	$(BUILD)/sync-bench
 	$(BUILD)/dsd-bench

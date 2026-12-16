@@ -7,6 +7,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include <stddef.h>
 #include <stdint.h>
+#include <assert.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* AOEther Mode 4 (M9) — RTP/AES67 wire encoding.
  *
@@ -84,7 +89,7 @@ struct rtp_hdr {
     uint32_t ssrc;          /* big-endian on wire */
 } __attribute__((packed));
 
-_Static_assert(sizeof(struct rtp_hdr) == RTP_HDR_LEN,
+static_assert(sizeof(struct rtp_hdr) == RTP_HDR_LEN,
                "RTP header must be exactly 12 bytes");
 
 /* Build an RTP header into `h`. V=2, P=0, X=0, CC=0, M=0 — all values
@@ -132,3 +137,7 @@ void rtp_swap16_inplace(uint8_t *buf, size_t nsamples);
  * every receiver using the same offset then presents a given sample at the
  * same PTP time (M11 / Mode B for the RTP path). */
 uint64_t rtp_ts_to_tai_ns(uint32_t rtp_ts, int rate_hz, uint64_t now_tai_ns);
+
+#ifdef __cplusplus
+}
+#endif

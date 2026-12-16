@@ -16,6 +16,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "player.hpp"
 #include "rtp_out.h"
 #include "speakers.hpp"
+#include "unicast_server.hpp"
 
 #include <arpa/inet.h>
 #include <getopt.h>
@@ -79,6 +80,7 @@ struct options {
     std::string name = "AOImmersive";
     bool loop = false;
     bool loopback = false;
+    int unicast_port = 0;    /* 0: off */
     double seconds = 0.0;
     double lead_in_s = 1.0;
 };
@@ -112,11 +114,14 @@ void usage(FILE *f, const tx_platform &pf)
         "                     (default 15)\n"
         "  --dscp N           DSCP of the audio packets (default 34)\n"
         "  --name PREFIX      stream name prefix (default AOImmersive)\n"
+        "  --unicast          also serve receivers that ask for a copy of their own\n"
+        "                     and for the time: `ravenna-rx --from`, for Wi-Fi\n"
+        "  --unicast-port N   the UDP port they ask at (default %d; implies --unicast)\n"
         "  --loopback         also deliver the streams to programs on this machine\n"
         "  --lead-in S        silence sent first, so receivers are in sync before\n"
         "                     the audio starts (default 1)\n"
         "  --seconds S        stop after S seconds of audio\n"
-        "%s", pf.options_help());
+        "%s", UNICAST_PORT, pf.options_help());
 }
 
 double parse_double(const char *opt, const char *s, double lo, double hi)
@@ -144,6 +149,8 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"dscp", required_argument, nullptr, 'q'},
         {"name", required_argument, nullptr, 'n'},
         {"loopback", no_argument, nullptr, 'b'},
+        {"unicast", no_argument, nullptr, 'u'},
+        {"unicast-port", required_argument, nullptr, 'U'},
         {"seconds", required_argument, nullptr, 's'},
         {"lead-in", required_argument, nullptr, 'I'},
         {"help", no_argument, nullptr, 'h'},
@@ -174,6 +181,8 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'q': o.dscp = (int)tx_parse_int("--dscp", optarg, 0, 63); break;
         case 'n': o.name = optarg; break;
         case 'b': o.loopback = true; break;
+        case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
+        case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
         case 's': o.seconds = parse_double("--seconds", optarg, 0.01, 1e7); break;
         case 'I': o.lead_in_s = parse_double("--lead-in", optarg, 0.0, 60.0); break;
         case 'h': usage(stdout, pf); exit(0);
@@ -259,7 +268,7 @@ private:
     double step_ = 0.0, amp_ = 0.0, phase_ = 0.0;
 };
 
-void send_stream(const options &o, rtp_out &out, source &src, tx_platform &clk)
+void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &src, tx_platform &clk)
 {
     const auto rate = (uint64_t)o.rate_hz;
     const auto frames = (uint64_t)out.frames;
@@ -289,6 +298,8 @@ void send_stream(const options &o, rtp_out &out, source &src, tx_platform &clk)
            -clk.track.rate * 1e6);
     fflush(stdout);
 
+    uni.set_clock(clk.track);
+
     uint64_t n = 0;            /* sample count since the PTP epoch */
     bool restart = true;
     bool lost = false;
@@ -297,7 +308,9 @@ void send_stream(const options &o, rtp_out &out, source &src, tx_platform &clk)
     uint64_t t_log = host_now_ns();
 
     while (!g_stop.load() && (max_packets == 0 || packets < max_packets)) {
+        const uint64_t read_ns = clk.last_reading_ns;
         if (clk.poll()) restart = true;
+        if (clk.last_reading_ns != read_ns) uni.set_clock(clk.track);
         if (restart) {
             const uint64_t ptp = ptp_track_to_ptp(&clk.track, host_now_ns()) + START_DELAY_NS;
             n = (ns_to_samples(ptp, rate) / frames + 1) * frames;
@@ -322,6 +335,7 @@ void send_stream(const options &o, rtp_out &out, source &src, tx_platform &clk)
         if (lag > LATE_NS) late++;
         if (lag > worst_ns) worst_ns = lag;
         rtp_out_send(&out, (uint32_t)n, payload);
+        uni.send((uint32_t)n, payload);
         n += frames;
         if (!silent) packets++;
 
@@ -343,6 +357,8 @@ void send_stream(const options &o, rtp_out &out, source &src, tx_platform &clk)
             worst_ns = 0;
         }
     }
+    if (uni.errors())
+        printf("ravenna-tx: %llu packets to --from receivers could not be sent\n", uni.errors());
     printf("ravenna-tx: done: packets=%llu late=%llu restarts=%llu underruns=%llu send_errors=%llu%s%s\n",
            packets, late, restarts, underruns, (unsigned long long)out.send_errors,
            out.send_errors ? ", last: " : "", out.send_errors ? strerror(out.last_errno) : "");
@@ -446,6 +462,12 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     rtp_out out;
     if (rtp_out_open(&out, &cfg) != 0) tx_die(std::string("RTP socket: ") + strerror(errno));
 
+    unicast_server uni;
+    if (o.unicast_port
+        && !uni.start(cfg.if_addr, o.unicast_port, cfg.first_group, channels, o.rate_hz, frames,
+                      o.payload_type, o.dscp))
+        tx_die("--unicast port " + std::to_string(o.unicast_port) + ": " + strerror(errno));
+
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
@@ -488,7 +510,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         printf("ravenna-tx: every speaker %+.1f dB to make room for the mix\n", plan.level_db);
     mixer mix(plan.rows, file_channels);
     source src(o, play.get(), &mix, file_channels);
-    std::thread sender([&] { send_stream(o, out, src, pf); });
+    std::thread sender([&] { send_stream(o, out, uni, src, pf); });
     sender.join();
     if (mix.clipped())
         printf("ravenna-tx: %llu samples clipped; raise headroom in the room file\n", (unsigned long long)mix.clipped());

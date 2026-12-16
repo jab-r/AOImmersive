@@ -7,7 +7,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <stdlib.h>
 #include <string.h>
 
-#define FAR_S       10          /* 1/FAR_S s off the timeline: not a late packet */
+#define FAR_S       10          /* 1/FAR_S s more than that: not a late packet */
 #define HOLD_MAX_NS 50000000ull
 #define QUIET_NS    100000000ull
 
@@ -31,10 +31,10 @@ struct join {
     uint64_t  last_ok_ns;
 };
 
-struct join *join_create(int streams, int channels, int rate_hz, uint64_t hold_ns)
+struct join *join_create(int streams, int channels, int rate_hz, uint64_t hold_ns, uint64_t late_ns)
 {
     if (streams < 1 || streams > JOIN_MAX_STREAMS || channels < 1
-        || channels > 64 || rate_hz < 1000)
+        || channels > 64 || rate_hz < 1000 || late_ns > 2000000000ull)
         return NULL;
     struct join *j = calloc(1, sizeof(*j));
     if (!j) return NULL;
@@ -42,7 +42,7 @@ struct join *join_create(int streams, int channels, int rate_hz, uint64_t hold_n
     j->channels = channels;
     j->part = (size_t)channels * 3;
     j->row = j->part * (size_t)streams;
-    j->far = rate_hz / FAR_S;
+    j->far = rate_hz / FAR_S + (int32_t)(late_ns * (uint64_t)rate_hz / 1000000000ull);
     /* While one stream is waited for, the others move ahead; that must stay
      * well short of looking like a jump. */
     j->hold_ns = hold_ns < HOLD_MAX_NS ? hold_ns : HOLD_MAX_NS;

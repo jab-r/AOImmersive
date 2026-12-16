@@ -11,7 +11,9 @@
 # RESTARTS_OK=1 accepts restarts after a stall of the machine, as in
 # linux_stream_test.sh.
 #
-# usage: [RESTARTS_OK=1] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
+# FROM=1 has the receiver ask for its own copy (--from, --unicast).
+#
+# usage: [RESTARTS_OK=1] [FROM=1] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
 
 set -eu
 
@@ -51,11 +53,12 @@ while [ "$i" -le "$channels" ]; do
 done
 
 "$tx/rtp-check" gen "$tmp/noise.wav" "$channels" "$rate" "$seconds" 24
-"$rx/ravenna-rx" --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
+addr=$(ip -4 -o addr show dev "$iface" | awk '{ sub(/\/.*/, "", $4); print $4; exit }')
+"$rx/ravenna-rx" ${FROM:+--from "$addr"} --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
     --link-offset-ms "$offset" --latency-us $((offset * 2000)) 2> "$tmp/rx.log" &
 pid=$!
 sleep 0.5
-"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 \
+"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 ${FROM:+--unicast} \
     --group 239.69.252.1 --ttl 0 --loopback "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 || true
 sleep 1
 kill "$pid"
