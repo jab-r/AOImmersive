@@ -6,11 +6,12 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * AES67 streams, one multicast group per speaker.
  *
  * Each packet is sent at the PTP time in its own timestamp, with the sample
- * values untouched. Nothing is resampled: the PTP clock decides how fast the
+ * values untouched unless a room file asks for a fold-down or a correction. Nothing is resampled: the PTP clock decides how fast the
  * file is read. */
 
 #include "tx.hpp"
 
+#include "correct.hpp"
 #include "host_time.h"
 #include "mix.hpp"
 #include "player.hpp"
@@ -103,7 +104,8 @@ void usage(FILE *f, const tx_platform &pf)
         "                     have are silent. Default: just the file's own speakers,\n"
         "                     or 9.1.6 for a tone\n"
         "  --room FILE        a room file: the layout, and where to send the sound of\n"
-        "                     speakers the room lacks (see rooms/example.conf).\n"
+        "                     speakers the room lacks (see rooms/example.conf), and\n"
+        "                     room correction filters.\n"
         "                     Without one, an album that does not fit is refused\n"
         "  --rate HZ          tone sample rate (default 48000)\n"
         "  --group ADDR       multicast group of the first channel; the rest follow\n"
@@ -415,6 +417,13 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         if (room.empty()) tx_die("unknown layout " + o.layout);
     }
     mix_plan plan;
+    const bool correct = !cfg_room.correction.empty() && !tracks.empty();
+    if (correct) {
+        if (!o.layout.empty() && o.layout.find_first_not_of("0123456789") == std::string::npos)
+            tx_die("room correction needs a layout with speaker names, not a channel count");
+    } else if (!cfg_room.correction.empty()) {
+        printf("ravenna-tx: the tone is sent without room correction\n");
+    }
     if (!tracks.empty()) {
         const int n = tracks[0].info.channels;
         if (from.empty()) {
@@ -431,12 +440,23 @@ int tx_main(int argc, char **argv, tx_platform &pf)
             from = layout_speakers(std::to_string(n));    /* numbered streams: by position */
         }
         std::string err;
-        if (!mix_make(cfg_room, from, room, plan, err))
+        room_config folds = cfg_room;
+        if (correct) {                   /* the level is set with the filters */
+            folds.auto_headroom = false;
+            folds.headroom_db = 0.0;
+        }
+        if (!mix_make(folds, from, room, plan, err))
             tx_die(o.room.empty() ? "the album has speakers that layout " + o.layout
                     + " does not; use --room FILE to say where they should go (see rooms/example.conf)"
                     : err);
     } else if (room.empty()) {
         room = layout_speakers("9.1.6");
+    }
+    std::unique_ptr<block_filter> filter;
+    if (correct) {
+        std::string err;
+        filter = correct_make(cfg_room, tracks, plan.rows, room, plan.notes, err);
+        if (!filter) tx_die(err);
     }
     const int channels = (int)room.size();
     const int frames = packet_frames(o.rate_hz);
@@ -502,18 +522,24 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     printf("ravenna-tx: %d x mono L24 at %d Hz, %d samples per packet, from %s (%s)\n",
            channels, o.rate_hz, frames, o.iface.c_str(), address(cfg.if_addr).c_str());
 
-    const int file_channels = tracks.empty() ? 0 : tracks[0].info.channels;
+    int file_channels = tracks.empty() ? 0 : tracks[0].info.channels;
+    auto rows = plan.rows;
+    if (filter) {            /* the player's channels are the room's already */
+        file_channels = channels;
+        for (int i = 0; i < channels; i++) rows[(size_t)i] = {{i, 1.0}};
+    }
     std::unique_ptr<player> play;
-    if (!tracks.empty()) play = std::make_unique<player>(tracks, o.loop);
+    if (!tracks.empty()) play = std::make_unique<player>(tracks, o.loop, filter.get());
     for (const auto &n : plan.notes) printf("ravenna-tx: %s\n", n.c_str());
     if (plan.level_db != 0.0)
         printf("ravenna-tx: every speaker %+.1f dB to make room for the mix\n", plan.level_db);
-    mixer mix(plan.rows, file_channels);
+    mixer mix(rows, file_channels);
     source src(o, play.get(), &mix, file_channels);
     std::thread sender([&] { send_stream(o, out, uni, src, pf); });
     sender.join();
-    if (mix.clipped())
-        printf("ravenna-tx: %llu samples clipped; raise headroom in the room file\n", (unsigned long long)mix.clipped());
+    const uint64_t clipped = mix.clipped() + (filter ? filter->clipped() : 0);
+    if (clipped)
+        printf("ravenna-tx: %llu samples clipped; raise headroom in the room file\n", (unsigned long long)clipped);
     rtp_out_close(&out);
     return 0;
 }

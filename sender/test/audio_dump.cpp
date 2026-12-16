@@ -55,6 +55,7 @@ int main(int argc, char **argv)
         return 1;
     }
     for (const auto &n : plan.notes) fprintf(stderr, "%s\n", n.c_str());
+    if (!cfg.correction.empty()) fprintf(stderr, "audio-dump: without the room correction\n");
     if (mixed) fprintf(stderr, "level %+.2f dB\n", plan.level_db);
     mixer mix(plan.rows, tracks[0].info.channels);
     for (const auto &t : tracks) {

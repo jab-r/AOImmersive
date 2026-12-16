@@ -40,7 +40,7 @@ The driver integration was written from the upstream sources and documentation a
 driver/        daemon config, provisioning script, DKMS packaging, ALSA name, systemd unit
 receiver/      ravenna-rx: source, tests, Makefile
 sender/        ravenna-tx, a sender for Linux, and the code it shares with the Mac one
-               (see docs/linux-sender.md)
+               (see docs/linux-sender.md; room correction: docs/room-correction.md)
 mac/           ravenna-tx for macOS (first step; see docs/mac-sender.md)
 docs/          driver setup, receiver, mono receiver reference, talker alternative
 hardware/      per-tier bills of materials, wiring and device-tree notes

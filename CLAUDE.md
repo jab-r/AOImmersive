@@ -11,6 +11,7 @@ It holds:
 - `receiver/` — `ravenna-rx`, the project's own Ravenna / AES67 receiver: PTP-timestamped start, then a continuous sync loop (per-packet phase measurement, servo, band-limited resampler). See `docs/receiver.md`.
 - `sender/` — `ravenna-tx`: the sender's shared code in `src/`, and the Linux front end in `linux/`, which reads a clock kept by `ptp4l`. See `docs/linux-sender.md`.
 - `mac/` — the macOS front end of `ravenna-tx`, built on RAVENNAKIT (PTP, announcements). See `docs/mac-sender.md`.
+- Room correction in `ravenna-tx` comes from the Convolver project (sibling checkout at `../Convolver`) and is optional: everything must build and pass without it (`make CONVOLVER=`). See `docs/room-correction.md`.
 - `docs/mono-receiver.md` and `hardware/` — a two-tier reference design for one-per-speaker mono receivers.
 
 ## Rules
@@ -52,7 +53,7 @@ Same as AOEther.
 (cd receiver && make check)
 (cd receiver && make check-stream)    # Linux or a container; real streams, no sound card
 (cd sender && make check && make check-stream && make check-receiver && make check-phase)    # the same; RESTARTS_OK=1 in a virtual machine
-mac/build.sh && mac/build/ptp-track-test && mac/build/audio-file-test && mac/build/speakers-test && mac/build/mix-test sender/rooms/example.conf
+mac/build.sh && mac/build/ptp-track-test && mac/build/audio-file-test && mac/build/speakers-test && mac/build/mix-test sender/rooms/example.conf && mac/build/correct-test
 mac/test/loopback_test.sh    # needs Little Snitch, if present, to allow the test programs
 sh -n driver/provision.sh
 sh -n driver/install-dkms.sh

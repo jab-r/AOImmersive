@@ -75,6 +75,8 @@ sender/build/ravenna-tx --help
 
 Sending starts about a second after the clock is first read.
 
+Room correction filters are set up in the room file: see [`room-correction.md`](room-correction.md).
+
 The streams are not announced yet, because RAVENNAKIT's announcements work only on macOS and Windows.
 `ravenna-rx` does not need them: give it the groups that `ravenna-tx` prints.
 

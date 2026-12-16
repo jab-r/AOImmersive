@@ -11,6 +11,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -88,6 +89,27 @@ bool room_load(const std::string &path, room_config &out, std::string &err)
             if (!out.auto_headroom && (!number(value, out.headroom_db)
                                        || out.headroom_db < 0.0 || out.headroom_db > 40.0)) {
                 err = at + "headroom must be 'auto' or 0 to 40 dB";
+                return false;
+            }
+        } else if (key == "correction") {
+            if (value.empty()) {
+                err = at + "correction needs a file or folder";
+                return false;
+            }
+            /* A relative name is beside the room file. */
+            out.correction = (std::filesystem::path(path).parent_path() / value).string();
+        } else if (key == "correction-order") {
+            std::istringstream names(value);
+            out.correction_order.clear();
+            for (std::string s; names >> s;) {
+                if (!has(layout_speakers("9.1.6"), s) || has(out.correction_order, s)) {
+                    err = at + "unknown or repeated speaker '" + s + "'";
+                    return false;
+                }
+                out.correction_order.push_back(s);
+            }
+            if (out.correction_order.empty()) {
+                err = at + "correction-order needs speaker names";
                 return false;
             }
         } else if (has(layout_speakers("9.1.6"), key)) {

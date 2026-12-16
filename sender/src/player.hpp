@@ -27,9 +27,23 @@ struct track {
  * Returns false with a reason in `err`. */
 bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out, std::string &err);
 
+/* Something done to the samples on their way into the buffer. */
+class block_filter {
+public:
+    virtual ~block_filter() = default;
+    virtual size_t block() const = 0;      /* frames per run(), at most 65536 */
+    virtual int outputs() const = 0;
+    virtual uint64_t tail() const = 0;     /* frames that still follow the last one */
+    /* block() frames of interleaved L24: the file's channels in, outputs() out. */
+    virtual void run(const uint8_t *in, uint8_t *out) = 0;
+    virtual uint64_t clipped() const = 0;  /* may be called from another thread */
+};
+
 class player {
 public:
-    player(std::vector<track> tracks, bool loop);
+    /* With a filter, which must outlive the player, read() gives its outputs
+     * instead of the file's channels. */
+    player(std::vector<track> tracks, bool loop, block_filter *filter = nullptr);
     ~player();
     player(const player &) = delete;
     player &operator=(const player &) = delete;
@@ -47,12 +61,15 @@ public:
 private:
     void run();
     void announce();
+    uint64_t filter_block(uint64_t w, size_t frames);
 
     std::vector<track> tracks_;
     bool loop_;
-    size_t row_;                       /* bytes per frame */
+    block_filter *filter_;
+    size_t file_row_, row_;            /* bytes per frame, read and buffered */
     uint64_t cap_;                     /* frames */
     std::vector<uint8_t> buf_;
+    std::vector<uint8_t> in_, out_;    /* one block for and from the filter */
     std::atomic<uint64_t> written_{0}, read_{0};
     std::atomic<bool> done_{false}, stop_{false};
     std::vector<std::pair<uint64_t, size_t>> starts_;   /* reader thread only */

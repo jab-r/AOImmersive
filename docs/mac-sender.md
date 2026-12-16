@@ -82,6 +82,11 @@ Ltr: Lrs -3 | Lss -3 | L -3
   `headroom: 3` is therefore a reasonable choice if automatic is too quiet; clipped samples are counted and reported at the end.
 - An Atmos decoder that renders the original to the room's layout can do better than any fold-down, because it still has the objects' positions.
 
+### Room correction
+
+A room file can also name correction filters: see [`room-correction.md`](room-correction.md).
+This has not been built on a Mac yet.
+
 ## How it works
 
 - **PTP and announcements** come from RAVENNAKIT: it follows the grandmaster and announces each stream over Bonjour, with its SDP served over RTSP.
