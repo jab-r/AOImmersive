@@ -19,11 +19,11 @@ set(WARN -Wall -Wextra -Wpedantic)
 set(RX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../receiver/src)
 set(TX ${CMAKE_CURRENT_SOURCE_DIR}/../sender)   # shared with the Linux sender
 
-add_library(txcore STATIC ${TX}/src/ptp_track.c ${TX}/src/audio_file.c ${TX}/src/rtp_out.c
-    ${TX}/src/player.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp
+add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${TX}/src/audio_file.c ${TX}/src/rtp_out.c
+    ${TX}/src/player.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp ${TX}/src/unicast_server.cpp
     ${TX}/src/correct.cpp
     src/host_time_mac.c ${RX_SRC}/rtp.c)
-target_include_directories(txcore PUBLIC ${TX}/src PRIVATE ${RX_SRC})
+target_include_directories(txcore PUBLIC ${TX}/src ${RX_SRC})
 target_compile_options(txcore PRIVATE ${WARN})
 target_link_libraries(txcore PUBLIC FLAC::FLAC)
 

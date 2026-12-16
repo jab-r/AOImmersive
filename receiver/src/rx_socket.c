@@ -5,10 +5,15 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "rx_socket.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
 
 int rx_groups_parse(struct rx_socket *s, const char *list)
 {
@@ -25,6 +30,55 @@ int rx_groups_parse(struct rx_socket *s, const char *list)
         if (p[n] == 0) return 0;
         p += n + 1;
     }
+}
+
+/* Have the kernel note when each packet arrives, so that it does not matter
+ * when this program gets round to reading it. */
+static void want_arrival_times(int fd)
+{
+    const int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &one, sizeof(one));
+}
+
+int rx_socket_open_from(struct rx_socket *s, const char *host, int port, char *why, size_t why_len)
+{
+    char name[256], service[8];
+    const char *colon = strrchr(host, ':');
+    const size_t n = colon ? (size_t)(colon - host) : strlen(host);
+    if (n == 0 || n >= sizeof(name)) {
+        snprintf(why, why_len, "bad name");
+        return -1;
+    }
+    memcpy(name, host, n);
+    name[n] = 0;
+    snprintf(service, sizeof(service), "%d", colon ? atoi(colon + 1) & 0xFFFF : port);
+
+    struct addrinfo hints, *ai = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    const int e = getaddrinfo(name, service, &hints, &ai);
+    if (e != 0) {
+        snprintf(why, why_len, "%s", gai_strerror(e));
+        return -1;
+    }
+    /* Connected, the socket takes packets from this sender only. */
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    const int rcvbuf = 1 << 20, tos = 34 << 2;
+    if (fd < 0 || connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
+        snprintf(why, why_len, "%s", strerror(errno));
+        if (fd >= 0) close(fd);
+        freeaddrinfo(ai);
+        return -1;
+    }
+    freeaddrinfo(ai);
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+    want_arrival_times(fd);
+    if (s->from) close(s->fd);
+    s->fd = fd;
+    s->from = 1;
+    return 0;
 }
 
 int rx_socket_open(struct rx_socket *s, const char *iface, int port)
@@ -50,6 +104,7 @@ int rx_socket_open(struct rx_socket *s, const char *iface, int port)
         perror("setsockopt");
         return -1;
     }
+    want_arrival_times(s->fd);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -78,11 +133,19 @@ int rx_socket_open(struct rx_socket *s, const char *iface, int port)
     return 0;
 }
 
-ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_addr *to)
+static int64_t clock_ns(clockid_t id)
+{
+    struct timespec t;
+    clock_gettime(id, &t);
+    return (int64_t)t.tv_sec * 1000000000ll + t.tv_nsec;
+}
+
+ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_addr *to,
+                       uint64_t *at_ns)
 {
     union {
         struct cmsghdr align;
-        char           buf[CMSG_SPACE(sizeof(struct in_pktinfo))];
+        char           buf[CMSG_SPACE(sizeof(struct in_pktinfo)) + CMSG_SPACE(sizeof(struct timespec))];
     } ctl;
     struct iovec iov = { buf, len };
     struct msghdr m;
@@ -94,11 +157,21 @@ ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_
     const ssize_t n = recvmsg(s->fd, &m, MSG_DONTWAIT);
     to->s_addr = 0;
     if (n < 0) return n;
+    const int64_t mono = clock_ns(CLOCK_MONOTONIC_RAW);
+    *at_ns = (uint64_t)mono;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
         if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO) {
             struct in_pktinfo pi;
             memcpy(&pi, CMSG_DATA(c), sizeof(pi));
             *to = pi.ipi_addr;
+        }
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMPNS) {
+            /* On CLOCK_REALTIME; what counts is how long ago it was. */
+            struct timespec t;
+            memcpy(&t, CMSG_DATA(c), sizeof(t));
+            const int64_t ago = clock_ns(CLOCK_REALTIME)
+                - ((int64_t)t.tv_sec * 1000000000ll + t.tv_nsec);
+            if (ago > 0 && ago < 1000000000ll) *at_ns = (uint64_t)(mono - ago);
         }
     }
     return n;

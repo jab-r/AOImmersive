@@ -14,6 +14,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 struct rx_socket {
     int            fd;
+    int            from;                    /* connected to one sender */
     int            groups;                  /* 0: unicast */
     struct in_addr group[RX_MAX_GROUPS];    /* one per stream; may repeat */
 };
@@ -26,6 +27,13 @@ int rx_groups_parse(struct rx_socket *s, const char *list);
  * a message on stderr. */
 int rx_socket_open(struct rx_socket *s, const char *iface, int port);
 
+/* Instead: a socket that exchanges packets with one sender, HOST or
+ * HOST:PORT (unicast.h). Calling it again looks the name up afresh. Returns
+ * 0, or -1 with the reason in `why`. */
+int rx_socket_open_from(struct rx_socket *s, const char *host, int port, char *why, size_t why_len);
+
 /* Receive one waiting packet without blocking. `to` is the address it was
- * sent to. Returns its length, or -1 with errno (EAGAIN: none waiting). */
-ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_addr *to);
+ * sent to, `at_ns` when it arrived, on CLOCK_MONOTONIC_RAW. Returns its length,
+ * or -1 with errno (EAGAIN: none waiting). */
+ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_addr *to,
+                       uint64_t *at_ns);

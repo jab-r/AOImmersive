@@ -19,7 +19,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * With --sync none the samples are passed through untouched, for a DAC
  * whose clock is itself steered from PTP.
  *
- * Needs CLOCK_TAI disciplined to the stream's grandmaster (ptp4l + phc2sys).
+ * The time comes from CLOCK_TAI disciplined to the stream's grandmaster
+ * (ptp4l + phc2sys), or from the next best thing: rx_clock.c.
  * See docs/receiver.md. */
 
 #include "asrc.h"
@@ -27,8 +28,10 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "dsd_sync.h"
 #include "join.h"
 #include "rtp.h"
+#include "rx_clock.h"
 #include "rx_socket.h"
 #include "sync_servo.h"
+#include "unicast.h"
 
 #include <alsa/asoundlib.h>
 #include <arpa/inet.h>
@@ -53,6 +56,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define DEFAULT_CHANNELS      1
 #define DEFAULT_LINK_OFFSET_MS 5.0
 #define DEFAULT_LATENCY_US    10000
+#define FROM_LINK_OFFSET_MS   100.0           /* with --from */
+#define EXIT_RATE_CHANGED     3
 
 #define SYNC_MAX_PPM          1000.0
 #define SYNC_UPDATE_NS        100000000ull    /* servo step: 100 ms */
@@ -60,9 +65,12 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define SYNC_REPRIME_S        0.020           /* beyond this: restart playout */
 #define SYNC_CHUNK_FRAMES     64
 #define START_LEAD_MAX_NS     1500000000ll
+#define START_MARGIN_NS       2000000ll       /* time needed to get going */
+#define START_SKIP_NS         1000000000ull   /* look this long for a start */
 #define START_SPIN_NS         1000000ll       /* sleep only this last part */
 #define REALIGN_RETRY_NS      5000000000ull
 #define STREAM_LOG_NS         1000000000ull
+#define ASK_AGAIN_NS          10000000000ull
 #define POLL_MAX_NS           200000000ll
 #define BLOCK_FRAMES          1024
 
@@ -81,17 +89,38 @@ static uint64_t tai_now_ns(void)
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 
+/* The machine's own crystal, which NTP does not touch. */
 static uint64_t mono_now_ns(void)
 {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+/* CLOCK_TAI at a recent monotonic time. */
+static uint64_t tai_at(uint64_t mono_ns)
+{
+    uint64_t best = UINT64_MAX, tai = 0;
+    /* An interruption between the readings would look like a jump. */
+    for (int i = 0; i < 3 && best > 5000; i++) {
+        const uint64_t a = mono_now_ns(), t = tai_now_ns(), b = mono_now_ns();
+        if (b - a >= best) continue;
+        best = b - a;
+        tai = t - (a + (b - a) / 2 - mono_ns);
+    }
+    return tai;
+}
+
+static uint64_t play_now_ns(const struct rx_clock *c)
+{
+    return rx_clock_at(c, mono_now_ns());
 }
 
 static void usage(const char *prog)
 {
     fprintf(stderr,
         "usage: %s --iface IF --dac PCM --group ADDR [options]\n"
+        "       %s --from HOST --dac PCM --group ADDR [options]\n"
         "  --iface IF           network interface carrying the stream\n"
         "  --dac PCM            ALSA playback device, e.g. hw:CARD=DAC,DEV=0\n"
         "  --group ADDR         IPv4 multicast group of the stream; a unicast\n"
@@ -99,13 +128,21 @@ static void usage(const char *prog)
         "                       A,B[,C...], join mono streams: the first is the\n"
         "                       DAC's channel 1 and so on. The same address may\n"
         "                       be given twice\n"
+        "  --from HOST[:PORT]   for Wi-Fi: ask the sender, `ravenna-tx --unicast`\n"
+        "                       on HOST, for an own copy of the groups, and for\n"
+        "                       the time. Needs no --iface, and takes the rate\n"
+        "                       from the sender\n"
+        "  --clock MODE         auto (default): PTP while it agrees with the\n"
+        "                       stream, else the stream's own packets. ptp: only\n"
+        "                       the system's TAI clock. sender: the time asked\n"
+        "                       from the sender (the default with --from)\n"
         "  --port N             UDP port (default %d)\n"
         "  --channels N         channels in the stream, 1..%d (default %d). Not\n"
         "                       needed with several groups\n"
         "  --rate HZ            sample rate (default %d)\n"
         "  --link-offset-ms N   playout delay after the RTP timestamp,\n"
-        "                       0.25..1000 (default %.1f). Same on every\n"
-        "                       receiver that should be in phase\n"
+        "                       0.25..1000 (default %.1f, or %.0f with --from).\n"
+        "                       Same on every receiver that should be in phase\n"
         "  --sync MODE          resample (default): hold phase by trimming the\n"
         "                       rate with a band-limited interpolator, for DACs\n"
         "                       on their own crystal.\n"
@@ -117,8 +154,8 @@ static void usage(const char *prog)
         "                       DAC's master clock: I2C bus device, 7-bit\n"
         "                       address, and which N divider feeds the audio\n"
         "                       outputs, e.g. /dev/i2c-1,0x68,0\n"
-        "  --latency-us N       ALSA buffer length (default %d). Must be at\n"
-        "                       least the link offset\n"
+        "  --latency-us N       ALSA buffer length (default twice the link\n"
+        "                       offset). Must be at least the link offset\n"
         "  --dop                the stream is DSD carried as DoP (24-bit PCM with\n"
         "                       marker bytes); --rate is the carrier rate, 176400\n"
         "                       for DSD64. With --sync resample the DSD is decoded,\n"
@@ -126,8 +163,8 @@ static void usage(const char *prog)
         "                       reaches the DAC bit for bit\n"
         "  --rt-prio N          run SCHED_FIFO at priority N, 1..99 (default off)\n"
         "  --help\n",
-        prog, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
-        DEFAULT_LINK_OFFSET_MS, DEFAULT_LATENCY_US);
+        prog, prog, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
+        DEFAULT_LINK_OFFSET_MS, FROM_LINK_OFFSET_MS);
 }
 
 /* Write frames, retrying short writes. Returns frames written or a negative
@@ -242,33 +279,99 @@ static snd_pcm_sframes_t play(struct out_path *o, const uint8_t *in,
     return total;
 }
 
-/* Start the DAC at the PTP instant its first queued frame is due. */
-static void start_playout(snd_pcm_t *pcm, int64_t at_ns)
+/* Start the DAC at the instant its first queued frame is due. */
+static void start_playout(snd_pcm_t *pcm, const struct rx_clock *clock, int64_t at_ns)
 {
-    const int64_t lead_ns = at_ns - (int64_t)tai_now_ns();
+    const int64_t lead_ns = at_ns - (int64_t)play_now_ns(clock);
     if (lead_ns > 0 && lead_ns <= START_LEAD_MAX_NS) {
-        const struct timespec at = { (time_t)(at_ns / 1000000000ll),
-                                     (long)(at_ns % 1000000000ll) };
-        clock_nanosleep(CLOCK_TAI, TIMER_ABSTIME, &at, NULL);
+        const struct timespec wait = { (time_t)(lead_ns / 1000000000ll),
+                                       (long)(lead_ns % 1000000000ll) };
+        clock_nanosleep(CLOCK_MONOTONIC, 0, &wait, NULL);
     }
     const int r = snd_pcm_start(pcm);
     if (r < 0)
         fprintf(stderr, "ravenna-rx: snd_pcm_start: %s\n", snd_strerror(r));
 }
 
+/* Our side of the conversation in unicast.h. */
+struct asking {
+    const char            *host;
+    struct unicast_request req;
+    uint64_t               next_ns;      /* next request */
+    uint64_t               heard_ns;     /* last reply, or last time we looked the name up */
+    int                    rate_hz;      /* the sender's; 0: not heard from */
+    int                    status;       /* last told to the user; -1: nothing */
+};
+
+static void ask(struct asking *a, const struct rx_socket *sk, uint64_t now_ns)
+{
+    uint8_t msg[UNICAST_MAX_MSG];
+    a->req.seq++;
+    a->req.t1_ns = mono_now_ns();
+    /* A refused or unroutable request shows as silence soon enough. */
+    (void)!send(sk->fd, msg, unicast_put_request(msg, &a->req), MSG_DONTWAIT);
+    a->next_ns = now_ns + UNICAST_ASK_NS;
+}
+
+/* Returns 1 if the packet was a reply. */
+static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, size_t len,
+                 uint64_t at_ns)
+{
+    static const char *const say[] = {
+        [UNICAST_OK] = "is sending",
+        [UNICAST_NOT_READY] = "has no PTP time at the moment",
+        [UNICAST_NO_CHANNEL] = "does not send one of these groups",
+        [UNICAST_FULL] = "has too many receivers",
+    };
+    struct unicast_reply r;
+    if (unicast_get_reply(buf, len, &r) != 0) return 0;
+    a->req.cookie = r.cookie;
+    a->heard_ns = at_ns;
+    a->rate_hz = (int)r.rate_hz;
+    if ((int)r.status != a->status) {
+        a->status = (int)r.status;
+        fprintf(stderr, "ravenna-rx: %s %s\n", a->host, say[r.status]);
+    }
+    if (r.status != UNICAST_NOT_READY) rx_clock_reply(clock, r.t1_ns, r.t2_ns, r.t3_ns, at_ns, r.epoch);
+    return 1;
+}
+
+/* Ask now if it is time to, and look the sender up again if it has gone
+ * quiet: its address may have changed. */
+static void keep_asking(struct asking *a, struct rx_socket *sk, uint64_t now_ns)
+{
+    if (now_ns < a->next_ns) return;
+    if (!sk->from || now_ns - a->heard_ns > ASK_AGAIN_NS) {
+        char why[128];
+        if (sk->from && (a->status != -1 || a->rate_hz == 0))
+            fprintf(stderr, "ravenna-rx: no answer from %s; still asking\n", a->host);
+        a->status = -1;
+        if (rx_socket_open_from(sk, a->host, UNICAST_PORT, why, sizeof(why)) < 0)
+            fprintf(stderr, "ravenna-rx: %s: %s\n", a->host, why);
+        a->heard_ns = mono_now_ns();
+    }
+    if (sk->from) ask(a, sk, now_ns);
+}
+
 int main(int argc, char **argv)
 {
     const char *iface = NULL, *dac = NULL, *group_s = NULL;
+    struct asking from;
+    memset(&from, 0, sizeof(from));
+    from.status = -1;
+    enum { CLOCK_AUTO, CLOCK_PTP, CLOCK_SENDER } clock_mode = CLOCK_AUTO;
+    int clock_given = 0;
     int port = DEFAULT_PORT;
     int channels = 0;
     int rate_hz = DEFAULT_RATE_HZ;
-    int latency_us = DEFAULT_LATENCY_US;
+    int rate_given = 0;
+    int latency_us = 0;
     int rt_prio = 0;
     int sync_resample = 1;
     int sync_clock = 0;
     const char *si5345_spec = NULL;
     int dop = 0;
-    double link_offset_ms = DEFAULT_LINK_OFFSET_MS;
+    double link_offset_ms = 0.0;
 
     static const struct option opts[] = {
         { "iface",          required_argument, 0, 'i' },
@@ -283,6 +386,8 @@ int main(int argc, char **argv)
         { "rt-prio",        required_argument, 0, 1004 },
         { "dop",            no_argument,       0, 1005 },
         { "si5345",         required_argument, 0, 1006 },
+        { "from",           required_argument, 0, 1007 },
+        { "clock",          required_argument, 0, 1008 },
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
     };
@@ -294,7 +399,7 @@ int main(int argc, char **argv)
         case 'g': group_s = optarg; break;
         case 'p': port = atoi(optarg); break;
         case 'c': channels = atoi(optarg); break;
-        case 'r': rate_hz = atoi(optarg); break;
+        case 'r': rate_hz = atoi(optarg); rate_given = 1; break;
         case 1001: link_offset_ms = atof(optarg); break;
         case 1002:
             if (strcmp(optarg, "resample") == 0) {
@@ -316,13 +421,34 @@ int main(int argc, char **argv)
         case 1003: latency_us = atoi(optarg); break;
         case 1004: rt_prio = atoi(optarg); break;
         case 1005: dop = 1; break;
+        case 1007: from.host = optarg; break;
+        case 1008:
+            clock_given = 1;
+            if (strcmp(optarg, "auto") == 0) clock_mode = CLOCK_AUTO;
+            else if (strcmp(optarg, "ptp") == 0) clock_mode = CLOCK_PTP;
+            else if (strcmp(optarg, "sender") == 0) clock_mode = CLOCK_SENDER;
+            else {
+                fprintf(stderr, "ravenna-rx: --clock must be auto, ptp or sender\n");
+                return 2;
+            }
+            break;
         case 'h': usage(argv[0]); return 0;
         default:  usage(argv[0]); return 2;
         }
     }
-    if (!iface || !dac) {
+    if ((!iface && !from.host) || !dac || (from.host && !group_s)) {
         usage(argv[0]);
         return 2;
+    }
+    if (from.host && !clock_given) clock_mode = CLOCK_SENDER;
+    if (clock_mode == CLOCK_SENDER && !from.host) {
+        fprintf(stderr, "ravenna-rx: --clock sender needs --from\n");
+        return 2;
+    }
+    if (link_offset_ms == 0.0) link_offset_ms = from.host ? FROM_LINK_OFFSET_MS : DEFAULT_LINK_OFFSET_MS;
+    if (latency_us == 0) {
+        latency_us = (int)(link_offset_ms * 2000.0);
+        if (latency_us < DEFAULT_LATENCY_US) latency_us = DEFAULT_LATENCY_US;
     }
     struct rx_socket sk;
     memset(&sk, 0, sizeof(sk));
@@ -331,7 +457,17 @@ int main(int argc, char **argv)
                         "or up to %d separated by commas\n", RX_MAX_GROUPS);
         return 2;
     }
-    const int streams = sk.groups > 1 ? sk.groups : 1;
+    /* With --from the sender has already joined them, in one stream. */
+    const int streams = sk.groups > 1 && !from.host ? sk.groups : 1;
+    if (from.host) {
+        if (channels != 0 && channels != sk.groups) {
+            fprintf(stderr, "ravenna-rx: each group is one channel; leave --channels out\n");
+            return 2;
+        }
+        channels = sk.groups;
+        from.req.channels = sk.groups;
+        memcpy(from.req.group, sk.group, sizeof(sk.group[0]) * (size_t)sk.groups);
+    }
     if (streams > 1 && channels != 0 && channels != streams) {
         fprintf(stderr, "ravenna-rx: with several groups each is one mono "
                         "channel; leave --channels out\n");
@@ -347,7 +483,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: --rate must be 8000..768000\n");
         return 2;
     }
-    if (dop && rate_hz != 176400 && rate_hz != 352800 && rate_hz != 705600) {
+    if (dop && !from.host && rate_hz != 176400 && rate_hz != 352800 && rate_hz != 705600) {
         fprintf(stderr,
                 "ravenna-rx: --dop needs --rate 176400 (DSD64), 352800 "
                 "(DSD128) or 705600 (DSD256)\n");
@@ -409,7 +545,48 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (rx_socket_open(&sk, iface, port) < 0) return 1;
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+
+    const int64_t link_ns = (int64_t)(link_offset_ms * 1.0e6);
+    struct rx_clock clock;
+    rx_clock_init(&clock, clock_mode == CLOCK_SENDER ? RX_CLOCK_SENDER
+                  : clock_mode == CLOCK_PTP ? RX_CLOCK_PTP : RX_CLOCK_NONE, rate_hz, link_ns);
+    clock.automatic = clock_mode == CLOCK_AUTO;
+    clock.tai = tai_at;
+    uint8_t buf[RX_BUF_BYTES];
+
+    if (from.host) {
+        /* Nothing can be opened before the sender has said what rate it
+         * sends at. It starts sending when asked again. */
+        while (!g_stop && from.rate_hz == 0) {
+            struct in_addr to;
+            uint64_t at;
+            keep_asking(&from, &sk, mono_now_ns());
+            if (sk.from) {
+                struct pollfd pfd = { .fd = sk.fd, .events = POLLIN };
+                poll(&pfd, 1, (int)(UNICAST_ASK_NS / 1000000));
+                const ssize_t n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at);
+                if (n > 0) heard(&from, &clock, buf, (size_t)n, at);
+            } else {
+                sleep(1);
+            }
+        }
+        if (g_stop) return 0;
+        if (rate_given && rate_hz != from.rate_hz) {
+            fprintf(stderr, "ravenna-rx: %s sends at %d Hz, not --rate %d\n", from.host,
+                    from.rate_hz, rate_hz);
+            return 1;
+        }
+        rate_hz = from.rate_hz;
+        clock.rate_hz = rate_hz;
+        if (dop && rate_hz != 176400 && rate_hz != 352800 && rate_hz != 705600) {
+            fprintf(stderr, "ravenna-rx: %s sends at %d Hz, which cannot be DoP\n", from.host, rate_hz);
+            return 1;
+        }
+    } else if (rx_socket_open(&sk, iface, port) < 0) {
+        return 1;
+    }
 
     /* ALSA: S24_3LE at the stream's rate; ALSA's own resampler stays off. */
     snd_pcm_t *pcm = NULL;
@@ -473,7 +650,7 @@ int main(int argc, char **argv)
      * (50 ms at most). The rest of the queued audio covers the network and
      * the write to ALSA. */
     struct join *join = join_create(streams, channels / streams, rate_hz,
-                                    (uint64_t)(link_offset_ms * 0.5e6));
+                                    (uint64_t)(link_offset_ms * 0.5e6), (uint64_t)link_ns);
     uint8_t *block = malloc((size_t)BLOCK_FRAMES * (size_t)channels * 3);
     if (!join || !block) {
         fprintf(stderr, "ravenna-rx: out of memory\n");
@@ -484,13 +661,10 @@ int main(int argc, char **argv)
     struct sync_servo servo;
     sync_servo_init(&servo, SYNC_MAX_PPM);
 
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
-
     fprintf(stderr,
-            "ravenna-rx: iface=%s group=%s port=%d dac=%s ch=%d rate=%d "
+            "ravenna-rx: %s=%s group=%s port=%d dac=%s ch=%d rate=%d "
             "link_offset_ms=%.2f latency_us=%d format=%s sync=%s\n",
-            iface, group_s ? group_s : "(unicast)", port, dac, channels,
+            from.host ? "from" : "iface", from.host ? from.host : iface, group_s ? group_s : "(unicast)", port, dac, channels,
             rate_hz, link_offset_ms, latency_us,
             dop ? "DoP" : "PCM",
             sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
@@ -499,8 +673,6 @@ int main(int argc, char **argv)
     const size_t row = (size_t)channels * 3;
     const size_t part = row / (size_t)streams;      /* one stream's share */
     const uint64_t all = join_active(join);
-    const int64_t link_ns = (int64_t)(link_offset_ms * 1.0e6);
-    uint8_t buf[RX_BUF_BYTES];
 
     int primed = 0;            /* playout started for this run of the stream */
     int aligned = 0;           /* ...and started at its presentation instant */
@@ -508,17 +680,29 @@ int main(int argc, char **argv)
     int restart = 0;
     uint64_t sync_last_ns = 0, sync_log_ns = 0, realign_ns = 0;
     uint64_t seen = all, seen_log_ns = 0;
+    unsigned clock_changes = 0;
+    int said_clock = 0, rc = 0;
+    int64_t age_min_ns = INT64_MAX, age_max_ns = INT64_MIN;    /* since the last log line */
+    uint64_t log_ns = mono_now_ns(), lost_logged = 0;
+    uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
     uint64_t rx = 0, dropped = 0, lost_frames = 0, underruns = 0, restarts = 0;
 
     while (!g_stop) {
         struct pollfd pfd = { .fd = sk.fd, .events = POLLIN };
         int64_t wait_ns = join_wait_ns(join, mono_now_ns());
         if (wait_ns < 0 || wait_ns > POLL_MAX_NS) wait_ns = POLL_MAX_NS;
+        if (from.host) {
+            const uint64_t now = mono_now_ns();
+            keep_asking(&from, &sk, now);
+            const int64_t next = (int64_t)(from.next_ns - now);
+            if (next < wait_ns) wait_ns = next > 0 ? next : 0;
+            pfd.fd = sk.fd;
+        }
         if (start_ns) {
             /* Go on receiving until just before the start. */
-            const int64_t left = start_ns - (int64_t)tai_now_ns() - START_SPIN_NS;
+            const int64_t left = start_ns - (int64_t)play_now_ns(&clock) - START_SPIN_NS;
             if (left <= 0) {
-                start_playout(pcm, start_ns);
+                start_playout(pcm, &clock, start_ns);
                 start_ns = 0;
             } else if (left < wait_ns) {
                 wait_ns = left;
@@ -536,7 +720,9 @@ int main(int argc, char **argv)
         const uint64_t looked_ns = mono_now_ns();
         ssize_t n;
         struct in_addr to;
-        while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to)) >= 0) {
+        uint64_t at_ns;
+        while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at_ns)) >= 0) {
+            if (from.host && heard(&from, &clock, buf, (size_t)n, at_ns)) continue;
             uint8_t pt;
             uint16_t seq;
             uint32_t ssrc, pkt_ts;
@@ -550,9 +736,16 @@ int main(int argc, char **argv)
             }
             rtp_swap24_inplace(payload, bytes / 3);
             rx++;
+            rx_clock_packet(&clock, pkt_ts, at_ns);
+            if (rx_clock_ready(&clock)) {
+                const uint64_t t = rx_clock_at(&clock, at_ns);
+                const int64_t age = (int64_t)(t - rtp_ts_to_tai_ns(pkt_ts, rate_hz, t));
+                if (age < age_min_ns) age_min_ns = age;
+                if (age > age_max_ns) age_max_ns = age;
+            }
             /* A group given twice feeds two channels. */
             for (int i = 0; i < streams; i++) {
-                if (sk.groups > 0 && sk.group[i].s_addr != to.s_addr) continue;
+                if (streams > 1 && sk.group[i].s_addr != to.s_addr) continue;
                 const enum join_result r = join_push(join, i, pkt_ts, payload,
                                                      bytes / part, mono_now_ns());
                 if (r == JOIN_DROPPED) dropped++;
@@ -560,8 +753,47 @@ int main(int argc, char **argv)
                     fprintf(stderr, "ravenna-rx: the stream's timestamps "
                                     "jumped; restarting\n");
                     restart = 1;
+                    rx_clock_stream_jumped(&clock);
                 }
             }
+        }
+        if (from.host && from.rate_hz != rate_hz) {
+            fprintf(stderr, "ravenna-rx: %s now sends at %d Hz; stopping, start me again\n",
+                    from.host, from.rate_hz);
+            rc = EXIT_RATE_CHANGED;
+            break;
+        }
+
+        if (rx_clock_ready(&clock) && (!said_clock || clock.changes != clock_changes)) {
+            char d[96];
+            rx_clock_describe(&clock, mono_now_ns(), d, sizeof(d));
+            fprintf(stderr, "ravenna-rx: clock: %s%s\n", d,
+                    clock.source == RX_CLOCK_ARRIVAL
+                        ? "; the system's clock is not on the sender's PTP time" : "");
+            /* A small difference is slewed; without a way to correct it,
+             * only a fresh start puts it right. */
+            if (said_clock && !correcting) restart = 1;
+            said_clock = 1;
+            clock_changes = clock.changes;
+            sync_last_ns = 0;
+        }
+        if (mono_now_ns() - log_ns >= SYNC_LOG_NS) {
+            log_ns = mono_now_ns();
+            if (age_max_ns != INT64_MIN) {
+                char d[96];
+                rx_clock_describe(&clock, log_ns, d, sizeof(d));
+                fprintf(stderr, "ravenna-rx: clock: %s; packets arrive %.1f to %.1f ms after their "
+                                "timestamps, of %.1f ms allowed\n",
+                        d, (double)age_min_ns * 1e-6, (double)age_max_ns * 1e-6, link_offset_ms);
+                if (lost_frames != lost_logged)
+                    fprintf(stderr, "ravenna-rx: %.1f ms of audio missing since the last report%s\n",
+                            (double)(lost_frames - lost_logged) * 1e3 / rate_hz,
+                            age_max_ns > link_ns * 3 / 4 ? "; a larger --link-offset-ms, on every "
+                                                           "receiver, would help" : "");
+                lost_logged = lost_frames;
+            }
+            age_min_ns = INT64_MAX;
+            age_max_ns = INT64_MIN;
         }
 
         uint32_t ts;
@@ -569,6 +801,7 @@ int main(int argc, char **argv)
         const size_t frames = join_pop(join, looked_ns, block, BLOCK_FRAMES,
                                        &ts, &present);
         if (frames == 0) continue;
+        if (!rx_clock_ready(&clock)) continue;    /* a moment at the start */
         if (present != all) {
             lost_frames += frames;
             if (dop && present) join_fill_dop(block, frames, streams, present);
@@ -597,7 +830,7 @@ int main(int argc, char **argv)
             snd_pcm_sframes_t dly = 0;
             if (snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING &&
                 snd_pcm_delay(pcm, &dly) == 0 && dly >= 0) {
-                const uint64_t now_ns = tai_now_ns();
+                const uint64_t now_ns = play_now_ns(&clock);
                 const uint64_t ts_ns = rtp_ts_to_tai_ns(ts, rate_hz, now_ns);
                 const double off = path_offset(&path);
                 const double err_s =
@@ -651,13 +884,13 @@ int main(int argc, char **argv)
         } else if (primed && !aligned && !restart) {
             /* Started without a usable PTP time. Look again now and then;
              * once the clock makes sense, restart in phase. */
-            const uint64_t now_ns = tai_now_ns();
+            const uint64_t now_ns = play_now_ns(&clock);
             if (now_ns - realign_ns >= REALIGN_RETRY_NS) {
                 realign_ns = now_ns;
                 const int64_t age_ns = (int64_t)now_ns -
                     (int64_t)rtp_ts_to_tai_ns(ts, rate_hz, now_ns);
                 if (age_ns >= 0 && age_ns < link_ns) {
-                    fprintf(stderr, "ravenna-rx: PTP time now usable; "
+                    fprintf(stderr, "ravenna-rx: the time is now usable; "
                                     "restarting in phase\n");
                     restart = 1;
                 }
@@ -675,6 +908,21 @@ int main(int argc, char **argv)
             restart = 0;
         }
 
+        if (!primed) {
+            /* After a dropout the first audio may be overdue already. Skip
+             * ahead to some that can still start in phase. */
+            const uint64_t now_ns = play_now_ns(&clock), mono = mono_now_ns();
+            const int64_t lead_ns = (int64_t)rtp_ts_to_tai_ns(ts, rate_hz, now_ns) + link_ns
+                                  - (int64_t)now_ns;
+            if (!skip_ns) skip_ns = mono;
+            if (lead_ns < START_MARGIN_NS && lead_ns > -START_LEAD_MAX_NS
+                && mono - skip_ns < START_SKIP_NS) {
+                skipped += frames;
+                continue;
+            }
+            skip_ns = 0;
+        }
+
         /* Where the first frame of this write sits on the input timeline,
          * relative to this block's first sample: the resampler's group
          * delay, or zero without it. */
@@ -682,7 +930,7 @@ int main(int argc, char **argv)
 
         if (start_ns && snd_pcm_avail(pcm) < (snd_pcm_sframes_t)frames + 8) {
             /* No room left to queue more before the start. */
-            start_playout(pcm, start_ns);
+            start_playout(pcm, &clock, start_ns);
             start_ns = 0;
         }
 
@@ -709,7 +957,7 @@ int main(int argc, char **argv)
         if (!primed && w > 0) {
             /* Hold the first audio in the prepared buffer until the instant
              * its first frame is due. */
-            const uint64_t now_ns = tai_now_ns();
+            const uint64_t now_ns = play_now_ns(&clock);
             const int64_t target_ns =
                 (int64_t)rtp_ts_to_tai_ns(ts, rate_hz, now_ns) + link_ns +
                 (int64_t)(first_off * 1.0e9 / (double)rate_hz);
@@ -723,22 +971,28 @@ int main(int argc, char **argv)
                 fprintf(stderr,
                         "ravenna-rx: playout instant is %.3f ms away; "
                         "starting now, NOT in phase.\n"
-                        "  Slightly negative: raise --link-offset-ms. "
-                        "Otherwise CLOCK_TAI is not on the sender's PTP "
-                        "clock (check ptp4l and phc2sys). Will retry.\n",
-                        lead_ns / 1.0e6);
-                start_playout(pcm, 0);
+                        "  Slightly negative: raise --link-offset-ms.%s "
+                        "Will retry.\n",
+                        lead_ns / 1.0e6, clock.source == RX_CLOCK_PTP
+                            ? " Otherwise CLOCK_TAI is not on the sender's PTP "
+                              "clock (check ptp4l and phc2sys)." : "");
+                start_playout(pcm, &clock, 0);
             }
             primed = 1;
             sync_last_ns = 0;
         }
     }
 
+    if (from.host) {
+        from.req.bye = 1;
+        ask(&from, &sk, mono_now_ns());
+    }
     fprintf(stderr,
             "ravenna-rx: stopping; packets=%llu dropped=%llu "
-            "lost_frames=%llu underruns=%llu restarts=%llu trim=%+.2f ppm\n",
+            "lost_frames=%llu skipped=%llu underruns=%llu restarts=%llu trim=%+.2f ppm\n",
             (unsigned long long)rx, (unsigned long long)dropped,
-            (unsigned long long)lost_frames, (unsigned long long)underruns,
+            (unsigned long long)lost_frames, (unsigned long long)skipped,
+            (unsigned long long)underruns,
             (unsigned long long)restarts, servo.offset * 1e6);
 
     snd_pcm_drop(pcm);
@@ -753,5 +1007,5 @@ int main(int argc, char **argv)
         si5345_restore(&clk);
         si5345_i2c_close(&clk_io);
     }
-    return 0;
+    return rc;
 }

@@ -43,6 +43,9 @@ Files can be 16-bit or 24-bit WAV or W64, or FLAC of up to 24 bits, at 44.1 or 4
 Other sample formats are refused, because they cannot be sent as 24-bit without changing sample values.
 Several files, or a folder in name order, play without gaps; they must share one sample rate and channel layout.
 
+`--unicast` serves receivers on Wi-Fi, as in the Linux sender; see [`receiver.md`](receiver.md), "When the hardware falls short".
+A firewall such as Little Snitch must let `ravenna-tx` accept packets on UDP port 5104.
+
 ### Speakers
 
 Channels are matched to streams by speaker name, never by position.

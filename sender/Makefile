@@ -29,17 +29,17 @@ CORRECT := $(BUILD)/correct-none.o
 CORRECT_TEST := correct_test-none
 endif
 
-CORE  := $(addprefix $(BUILD)/,audio_file.o ptp_track.o rtp_out.o rtp.o mix.o player.o speakers.o) $(CORRECT)
+CORE  := $(addprefix $(BUILD)/,audio_file.o ptp_track.o rtp_out.o rtp.o unicast.o mix.o player.o speakers.o) $(CORRECT)
 TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
 vpath %.cpp src linux test
 
-.PHONY: all check check-stream check-receiver install clean FORCE
+.PHONY: all check check-stream check-receiver check-phase install clean FORCE
 all: $(BUILD)/ravenna-tx
 
-$(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/host_time_linux.o $(BUILD)/ravenna_tx.o
+$(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/host_time_linux.o $(BUILD)/ravenna_tx.o
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 $(BUILD)/ptp-track-test: $(BUILD)/ptp_track_test.o $(CORE)
@@ -88,6 +88,11 @@ check-stream: $(BUILD)/ravenna-tx $(TOOLS)
 check-receiver: $(BUILD)/ravenna-tx $(TOOLS)
 	$(MAKE) -C ../receiver
 	test/receiver_test.sh
+
+# Several receivers against each other, one behind a pretend Wi-Fi link. As root.
+check-phase: $(BUILD)/ravenna-tx
+	$(MAKE) -C ../receiver all build/fake-dac.so build/phase-tool
+	test/phase_test.sh
 
 install: $(BUILD)/ravenna-tx
 	install -d $(DESTDIR)$(PREFIX)/bin

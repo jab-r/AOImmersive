@@ -80,6 +80,12 @@ Room correction filters are set up in the room file: see [`room-correction.md`](
 The streams are not announced yet, because RAVENNAKIT's announcements work only on macOS and Windows.
 `ravenna-rx` does not need them: give it the groups that `ravenna-tx` prints.
 
+### Receivers on Wi-Fi
+
+`--unicast` also serves `ravenna-rx --from`: receivers that ask, on UDP port 5104 (`--unicast-port`), get their own copy of the channels they name, and the time.
+The multicast streams go out as before.
+See [`receiver.md`](receiver.md), "When the hardware falls short".
+
 ## Measured
 
 ### On real machines
@@ -114,11 +120,13 @@ In Ubuntu 22.04 and Debian 13 containers (arm64, Docker Desktop on a Mac), 2026-
 ```sh
 make -C sender check             # no network needed
 sudo make -C sender check-stream    # 16 streams sent and checked on this machine
-sudo make -C sender check-receiver  # ravenna-tx into ravenna-rx; needs libasound2-dev
+sudo make -C sender check-receiver  # ravenna-tx into ravenna-rx; needs libasound2-dev; FROM=1 for --unicast
+sudo make -C sender check-phase     # three receivers against each other, one behind a pretend Wi-Fi link
 ```
 
 `check-stream` gives `ravenna-tx` a pretend PTP clock that runs 20 ppm fast, and compares every sample that arrives.
 `check-receiver` records what `ravenna-rx` hands to ALSA and compares it with the file.
+`check-phase` makes a network namespace and compares when receivers with different clocks and crystals are heard; the pauses of a virtual machine add several hundred microseconds to its figures, and can fail it.
 Both need an interface with an address (`eth0`, or the first argument of the script in `sender/test/`); their packets have TTL 0 and stay on the machine.
 
 If the machine stalls for more than 20 ms, `ravenna-tx` restarts on the clock and carries on from the same place in the file.
