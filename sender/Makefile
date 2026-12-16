@@ -16,14 +16,27 @@ C     := $(CC) $(CFLAGS) $(WARN) -std=c11 $(DEFS)
 CPP   := $(CXX) $(CXXFLAGS) $(WARN) -std=c++17 -pthread $(DEFS)
 LIBS  := -lFLAC -lm -pthread
 
-CORE  := $(addprefix $(BUILD)/,audio_file.o ptp_track.o rtp_out.o rtp.o mix.o player.o speakers.o)
-TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test)
+# Room correction comes from the Convolver project, if it is checked out
+# beside this one. CONVOLVER= builds without, CONVOLVER=DIR finds it elsewhere.
+CONVOLVER ?= $(wildcard ../../Convolver)
+ifneq ($(strip $(CONVOLVER)),)
+FIR_DIR := $(abspath $(BUILD))/convolver
+FIR_LIB := $(FIR_DIR)/libconvolver.a
+CORRECT := $(BUILD)/correct-fir.o $(FIR_LIB)
+CORRECT_TEST := correct_test-fir
+else
+CORRECT := $(BUILD)/correct-none.o
+CORRECT_TEST := correct_test-none
+endif
+
+CORE  := $(addprefix $(BUILD)/,audio_file.o ptp_track.o rtp_out.o rtp.o mix.o player.o speakers.o) $(CORRECT)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
 vpath %.cpp src linux test
 
-.PHONY: all check check-stream check-receiver install clean
+.PHONY: all check check-stream check-receiver install clean FORCE
 all: $(BUILD)/ravenna-tx
 
 $(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/host_time_linux.o $(BUILD)/ravenna_tx.o
@@ -33,6 +46,7 @@ $(BUILD)/ptp-track-test: $(BUILD)/ptp_track_test.o $(CORE)
 $(BUILD)/audio-file-test: $(BUILD)/audio_file_test.o $(CORE)
 $(BUILD)/speakers-test: $(BUILD)/speakers_test.o $(CORE)
 $(BUILD)/mix-test: $(BUILD)/mix_test.o $(CORE)
+$(BUILD)/correct-test: $(BUILD)/$(CORRECT_TEST).o $(CORE)
 $(BUILD)/audio-dump: $(BUILD)/audio_dump.o $(CORE)
 $(BUILD)/rtp-check: $(BUILD)/rtp_check.o
 $(TESTS) $(BUILD)/audio-dump:
@@ -42,6 +56,15 @@ $(BUILD)/rtp-check:    # also used alone, on a receiving machine
 
 $(BUILD)/clock-shim.so: test/clock_shim.c test/test_clock.h | $(BUILD)
 	$(C) -shared -fPIC $< -o $@ -ldl -lm
+
+# Named apart, so that changing CONVOLVER rebuilds them.
+$(BUILD)/%-fir.o: %.cpp | $(BUILD)
+	$(CPP) -DHAVE_CONVOLVER -I$(CONVOLVER)/src -c $< -o $@
+$(BUILD)/%-none.o: %.cpp | $(BUILD)
+	$(CPP) -c $< -o $@
+$(FIR_LIB): FORCE
+	$(MAKE) -C $(CONVOLVER) BUILD=$(FIR_DIR) $@
+FORCE:
 
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(C) -c $< -o $@
@@ -54,6 +77,7 @@ check: $(TESTS)
 	$(BUILD)/audio-file-test
 	$(BUILD)/speakers-test
 	$(BUILD)/mix-test rooms/example.conf
+	$(BUILD)/correct-test
 
 # Real streams on this machine, every sample compared; no PTP needed.
 check-stream: $(BUILD)/ravenna-tx $(TOOLS)

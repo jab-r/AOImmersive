@@ -72,10 +72,16 @@ bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out,
     return true;
 }
 
-player::player(std::vector<track> tracks, bool loop)
-    : tracks_(std::move(tracks)), loop_(loop), row_((size_t)tracks_[0].info.channels * 3),
+player::player(std::vector<track> tracks, bool loop, block_filter *filter)
+    : tracks_(std::move(tracks)), loop_(loop), filter_(filter),
+      file_row_((size_t)tracks_[0].info.channels * 3),
+      row_(filter ? (size_t)filter->outputs() * 3 : file_row_),
       cap_((uint64_t)(BUFFER_S * tracks_[0].info.rate_hz)), buf_((size_t)cap_ * row_)
 {
+    if (filter_) {
+        in_.resize(filter_->block() * file_row_);
+        out_.resize(filter_->block() * row_);
+    }
     thread_ = std::thread([this] { run(); });
 }
 
@@ -120,15 +126,29 @@ void player::announce()
     }
 }
 
+/* Filter in_ and buffer the first `frames` frames. There must be space. */
+uint64_t player::filter_block(uint64_t w, size_t frames)
+{
+    filter_->run(in_.data(), out_.data());
+    const uint64_t at = w % cap_, first = std::min<uint64_t>(frames, cap_ - at);
+    memcpy(buf_.data() + at * row_, out_.data(), first * row_);
+    memcpy(buf_.data(), out_.data() + first * row_, (frames - first) * row_);
+    written_.store(w + frames, std::memory_order_release);
+    return w + frames;
+}
+
 void player::run()
 {
     uint64_t w = 0;
+    size_t held = 0;             /* frames in in_, waiting for a full block */
+    const uint64_t step = filter_ ? filter_->block() : (uint64_t)CHUNK;
+    const auto full = [&] { return cap_ - (w - read_.load(std::memory_order_acquire)) < step; };
     const auto nap = [this] {
         announce();
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     };
     do {
-        const uint64_t before = w;
+        const uint64_t before = w + held;
         for (size_t i = 0; i < tracks_.size() && !stop_.load(); i++) {
             audio_info info;
             char err[128] = "";
@@ -137,28 +157,48 @@ void player::run()
                 fprintf(stderr, "ravenna-tx: %s: %s; skipped\n", tracks_[i].path.c_str(), err);
                 continue;
             }
-            starts_.emplace_back(w, i);
+            starts_.emplace_back(w + held, i);
             while (!stop_.load()) {
-                const uint64_t space = cap_ - (w - read_.load(std::memory_order_acquire));
-                if (space < (uint64_t)CHUNK) {
+                if (full()) {
                     nap();
                     continue;
                 }
                 const uint64_t at = w % cap_;
-                const long n = (long)std::min<uint64_t>(CHUNK, cap_ - at);
-                const long got = audio_read(a, buf_.data() + at * row_, n);
+                const long n = (long)std::min<uint64_t>(CHUNK, filter_ ? step - held : cap_ - at);
+                const long got = audio_read(a, filter_ ? in_.data() + held * file_row_
+                                                       : buf_.data() + at * row_, n);
                 if (got < 0)
                     fprintf(stderr, "ravenna-tx: %s: read error; going to the next file\n",
                             tracks_[i].path.c_str());
                 if (got <= 0) break;
-                w += (uint64_t)got;
-                written_.store(w, std::memory_order_release);
+                if (filter_) {
+                    held += (size_t)got;
+                    if (held == step) {
+                        w = filter_block(w, held);
+                        held = 0;
+                    }
+                } else {
+                    w += (uint64_t)got;
+                    written_.store(w, std::memory_order_release);
+                }
                 announce();
             }
             audio_close(a);
         }
-        if (w == before) break;      /* nothing playable: do not spin */
+        if (w + held == before) break;      /* nothing playable: do not spin */
     } while (loop_ && !stop_.load());
+    /* What is left of the last block, and what the filter still has to say. */
+    for (uint64_t left = filter_ && w + held > 0 ? held + filter_->tail() : 0; left > 0 && !stop_.load();) {
+        if (full()) {
+            nap();
+            continue;
+        }
+        memset(in_.data() + held * file_row_, 0, in_.size() - held * file_row_);
+        held = 0;
+        const size_t n = (size_t)std::min<uint64_t>(left, step);
+        w = filter_block(w, n);
+        left -= n;
+    }
     done_.store(true, std::memory_order_release);
     while (!stop_.load()) nap();
 }

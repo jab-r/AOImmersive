@@ -21,10 +21,22 @@ set(TX ${CMAKE_CURRENT_SOURCE_DIR}/../sender)   # shared with the Linux sender
 
 add_library(txcore STATIC ${TX}/src/ptp_track.c ${TX}/src/audio_file.c ${TX}/src/rtp_out.c
     ${TX}/src/player.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp
+    ${TX}/src/correct.cpp
     src/host_time_mac.c ${RX_SRC}/rtp.c)
 target_include_directories(txcore PUBLIC ${TX}/src PRIVATE ${RX_SRC})
 target_compile_options(txcore PRIVATE ${WARN})
 target_link_libraries(txcore PUBLIC FLAC::FLAC)
+
+# Room correction, if the Convolver project is checked out beside this one.
+set(CONVOLVER ${CMAKE_CURRENT_SOURCE_DIR}/../../Convolver CACHE PATH "Convolver checkout")
+if(EXISTS ${CONVOLVER}/src/convolver.cpp)
+    file(GLOB FIR_SRC ${CONVOLVER}/src/*.cpp)
+    add_library(convolver STATIC ${FIR_SRC})
+    target_include_directories(convolver PUBLIC ${CONVOLVER}/src)
+    target_include_directories(convolver SYSTEM PRIVATE ${CONVOLVER}/third_party/pocketfft)
+    target_compile_definitions(convolver INTERFACE HAVE_CONVOLVER)
+    target_link_libraries(txcore PUBLIC convolver)
+endif()
 
 add_executable(ravenna-tx src/ravenna_tx.cpp)
 target_compile_options(ravenna-tx PRIVATE ${WARN})
@@ -46,6 +58,9 @@ target_link_libraries(speakers-test PRIVATE txcore)
 add_executable(mix-test ${TX}/test/mix_test.cpp)
 target_compile_options(mix-test PRIVATE ${WARN})
 target_link_libraries(mix-test PRIVATE txcore)
+add_executable(correct-test ${TX}/test/correct_test.cpp)
+target_compile_options(correct-test PRIVATE ${WARN})
+target_link_libraries(correct-test PRIVATE txcore)
 add_executable(audio-dump ${TX}/test/audio_dump.cpp)
 target_compile_options(audio-dump PRIVATE ${WARN})
 target_link_libraries(audio-dump PRIVATE txcore)

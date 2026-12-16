@@ -23,6 +23,8 @@ struct room_config {
      * wins. Each is a list of speaker and dB; an empty list means drop it. */
     using option = std::vector<std::pair<std::string, double>>;
     std::vector<std::pair<std::string, std::vector<option>>> folds;
+    std::string correction;                    /* filters, see correct.hpp; may be empty */
+    std::vector<std::string> correction_order; /* speakers of its channels, if given */
 };
 
 /* See rooms/example.conf for the format. */

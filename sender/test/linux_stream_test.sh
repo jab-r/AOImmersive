@@ -9,7 +9,10 @@
 # restarts on the clock. RESTARTS_OK=1 accepts that, as long as every sample
 # still arrives and the sender counted the same number of restarts.
 #
-# usage: [RESTARTS_OK=1] test/linux_stream_test.sh [IFACE [CHANNELS RATE SECONDS BITS PPM]]
+# ROOM=FILE plays through a room file, whose correction must not change any
+# sample: unit impulses, with correction-order as the streams.
+#
+# usage: [RESTARTS_OK=1] [ROOM=FILE] test/linux_stream_test.sh [IFACE [CHANNELS RATE SECONDS BITS PPM]]
 
 set -eu
 
@@ -35,7 +38,7 @@ trap cleanup EXIT INT TERM
 # /dev/null stands in for a PTP device: the shim answers for it.
 TEST_PPM="$ppm" LD_PRELOAD="$build/clock-shim.so" \
     "$build/ravenna-tx" --iface "$iface" --ptp-clock /dev/null \
-    --group "$group" --ttl 0 --loopback "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 &
+    --group "$group" --ttl 0 --loopback ${ROOM:+--room "$ROOM"} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 &
 tx=$!
 rc=0
 "$build/rtp-check" run "$iface" "$group" "$channels" "$rate" "$seconds" "$ppm" "$bits" \
