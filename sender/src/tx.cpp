@@ -8,12 +8,15 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * Each packet is sent at the PTP time in its own timestamp, with the sample
  * values untouched unless a room file asks for a fold-down or a correction.
  * Nothing is resampled: the PTP clock decides how fast the file is read, and
- * when the next file has another rate, the streams pause and change to it. */
+ * when the next file has another rate, the streams pause and change to it.
+ * Instead of files it can send what other programs play (live.hpp). */
 
 #include "tx.hpp"
 
 #include "correct.hpp"
 #include "host_time.h"
+#include "dop.hpp"
+#include "live.hpp"
 #include "mix.hpp"
 #include "player.hpp"
 #include "rtp_out.h"
@@ -95,6 +98,7 @@ void usage(FILE *f, const tx_platform &pf)
     fprintf(f,
         "usage: ravenna-tx --iface IF [options] FILE|FOLDER...\n"
         "       ravenna-tx --iface IF [options] --tone HZ\n"
+        "%s"
         "Files are 16-bit or 24-bit WAV, W64, AIFF, FLAC or Apple Lossless (M4A).\n"
         "Several files, or a folder, play without gaps, except where the sample rate\n"
         "or the channels change: there the streams pause for 2.5 seconds.\n"
@@ -126,9 +130,9 @@ void usage(FILE *f, const tx_platform &pf)
         "  --unicast-port N   the UDP port they ask at (default %d; implies --unicast)\n"
         "  --loopback         also deliver the streams to programs on this machine\n"
         "  --lead-in S        silence sent first, so receivers are in sync before\n"
-        "                     the audio starts (default 1)\n"
+        "                     the audio starts (default 2)\n"
         "  --seconds S        stop after S seconds of audio\n"
-        "%s", UNICAST_PORT, pf.options_help());
+        "%s", pf.usage_line(), UNICAST_PORT, pf.options_help());
 }
 
 double parse_double(const char *opt, const char *s, double lo, double hi)
@@ -180,7 +184,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'l': o.level_db = parse_double("--level", optarg, -144.0, 0.0); break;
         case 'y': o.layout = optarg; break;
         case 'R': o.room = optarg; break;
-        case 'r': o.rate_hz = (int)tx_parse_int("--rate", optarg, 44100, 384000); break;
+        case 'r': o.rate_hz = (int)tx_parse_int("--rate", optarg, 44100, 6144000); break;
         case 'g': o.group = optarg; break;
         case 'p': o.port = (int)tx_parse_int("--port", optarg, 1, 65535); break;
         case 'P': o.payload_type = (int)tx_parse_int("--payload-type", optarg, 96, 127); break;
@@ -203,7 +207,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         }
     }
     o.paths.assign(argv + optind, argv + argc);
-    if (o.iface.empty() || o.paths.empty() != tone) {
+    if (o.iface.empty() || (pf.input() ? tone || !o.paths.empty() : o.paths.empty() != tone)) {
         usage(stderr, pf);
         exit(2);
     }
@@ -211,11 +215,13 @@ options parse_args(int argc, char **argv, tx_platform &pf)
 }
 
 /* Frames in a 1 ms packet, or 0 if the rate is not supported. 44.1 kHz
- * rates use the packet size of the matching 48 kHz rate, as AES67 does. */
+ * rates use the packet size of the matching 48 kHz rate, as AES67 does.
+ * From 705.6 kHz on that would not fit an Ethernet packet, so there it is
+ * less than 1 ms. The highest is DSD2048 as DoP. */
 int packet_frames(int rate_hz)
 {
-    for (int m = 1; m <= 8; m *= 2)
-        if (rate_hz == 48000 * m || rate_hz == 44100 * m) return 48 * m;
+    for (int m = 1; m <= 128; m *= 2)
+        if (rate_hz == 48000 * m || rate_hz == 44100 * m) return std::min(48 * m, RTP_OUT_MAX_FRAMES);
     return 0;
 }
 
@@ -231,11 +237,11 @@ uint64_t ns_to_samples(uint64_t ns, uint64_t rate)
     return ns / NS * rate + ns % NS * rate / NS;
 }
 
-/* One packet for every room speaker: from the files, or a sine. */
+/* One packet for every room speaker: from a feed, or a sine. */
 class source {
 public:
-    source(const options &o, player *p, mixer *m, int file_channels)
-        : p_(p), mix_(m), rows_((size_t)file_channels * 3 * RTP_OUT_MAX_FRAMES)
+    source(const options &o, feed *p, mixer *m, int file_channels, bool dsd)
+        : p_(p), mix_(m), dsd_(dsd), rows_((size_t)file_channels * 3 * RTP_OUT_MAX_FRAMES)
     {
         step_ = 2.0 * M_PI * o.tone_hz / o.rate_hz;
         amp_ = std::pow(10.0, o.level_db / 20.0) * 8388607.0;
@@ -243,16 +249,21 @@ public:
 
     bool ready() const { return !p_ || p_->ready(); }
 
-    player::result fill(int channels, int frames, uint8_t (*out)[RTP_OUT_MAX_FRAMES * 3])
+    void clock_rate(double ppm) { if (p_) p_->clock_rate(ppm); }
+
+    /* Whether packets are to be finished with dop_finish(). */
+    bool dsd() const { return dsd_; }
+
+    feed::result fill(int channels, int frames, uint8_t (*out)[RTP_OUT_MAX_FRAMES * 3])
     {
         if (p_) {
-            const player::result r = p_->read(rows_.data(), frames);
+            const feed::result r = p_->read(rows_.data(), frames);
             uint8_t *to[RTP_OUT_MAX_CH];
             for (int ch = 0; ch < channels; ch++) {
                 to[ch] = out[ch];
-                if (r != player::OK) memset(out[ch], 0, (size_t)frames * 3);
+                if (r != feed::OK) memset(out[ch], 0, (size_t)frames * 3);
             }
-            if (r == player::OK) mix_->run(rows_.data(), frames, to);
+            if (r == feed::OK) mix_->run(rows_.data(), frames, to);
             return r;
         }
         for (int i = 0; i < frames; i++) {
@@ -265,12 +276,13 @@ public:
                 out[ch][i * 3 + 2] = (uint8_t)v;
             }
         }
-        return player::OK;
+        return feed::OK;
     }
 
 private:
-    player *p_;
+    feed *p_;
     mixer *mix_;
+    bool dsd_;
     std::vector<uint8_t> rows_;
     double step_ = 0.0, amp_ = 0.0, phase_ = 0.0;
 };
@@ -324,6 +336,7 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
 
     uni.set_rate(o.rate_hz, out.frames);
     uni.set_clock(clk.track);
+    src.clock_rate(clk.track.rate * 1e6);
 
     uint64_t n = 0;            /* sample count since the PTP epoch */
     bool restart = true;
@@ -335,7 +348,10 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     while (!g_stop.load() && (max_packets == 0 || packets < max_packets)) {
         const uint64_t read_ns = clk.last_reading_ns;
         if (clk.poll()) restart = true;
-        if (clk.last_reading_ns != read_ns) uni.set_clock(clk.track);
+        if (clk.last_reading_ns != read_ns) {
+            uni.set_clock(clk.track);
+            src.clock_rate(clk.track.rate * 1e6);
+        }
         if (restart) {
             const uint64_t ptp = ptp_track_to_ptp(&clk.track, host_now_ns()) + START_DELAY_NS;
             n = (ns_to_samples(ptp, rate) / frames + 1) * frames;
@@ -351,10 +367,12 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
         const bool silent = lead_in > 0;
         if (silent) lead_in--;   /* payload is still all zeros */
         else {
-            const player::result r = src.fill(out.channels, out.frames, payload);
-            if (r == player::END) break;
-            if (r == player::UNDERRUN) underruns++;   /* a packet of silence */
+            const feed::result r = src.fill(out.channels, out.frames, payload);
+            if (r == feed::END) break;
+            if (r == feed::UNDERRUN) underruns++;   /* a packet of silence */
         }
+        if (src.dsd())
+            for (int ch = 0; ch < out.channels; ch++) dop_finish(payload[ch], out.frames);
         host_wait_until_ns(due);
         const int64_t lag = (int64_t)(host_now_ns() - due);
         if (lag > LATE_NS) late++;
@@ -435,30 +453,35 @@ bool numbered(const std::string &layout)
 }
 
 /* Which file channels go to which speaker, and the room correction. If `room`
- * is empty, these files decide it. Ends the program if they cannot be played. */
-void make_plan(const options &o, const room_config &cfg, const part &tracks,
-               std::vector<std::string> &room, mix_plan &plan, std::unique_ptr<block_filter> &filter)
+ * is empty, these files decide it. False with a reason in `err` if they
+ * cannot be played. */
+bool make_plan(const options &o, const room_config &cfg, const part &tracks,
+               std::vector<std::string> &room, mix_plan &plan, std::unique_ptr<block_filter> &filter,
+               std::string &err)
 {
     const audio_info &info = tracks[0].info;
     const std::string where = tracks[0].path + ": ";
-    if (packet_frames(info.rate_hz) == 0)
-        tx_die(where + "unsupported sample rate " + std::to_string(info.rate_hz));
+    if (packet_frames(info.rate_hz) == 0) {
+        err = where + "unsupported sample rate " + std::to_string(info.rate_hz);
+        return false;
+    }
     std::vector<std::string> from = mask_speakers(info.mask, info.channels);
     if (from.empty()) {
         /* The file does not name its speakers. */
         if (room.empty()) room = layout_speakers(std::to_string(info.channels));
-        if ((int)room.size() != info.channels)
-            tx_die(where + "has " + std::to_string(info.channels) + " channels and does not say which "
-                "speakers they are; --layout must have the same number");
+        if ((int)room.size() != info.channels) {
+            err = where + "has " + std::to_string(info.channels) + " channels and does not say which "
+                "speakers they are; --layout must have the same number";
+            return false;
+        }
         from = room;
-        plan.notes.push_back("the file does not name its speakers; assuming the order of the streams");
+        plan.notes.push_back("the speakers are not named; assuming the order of the streams");
     } else if (room.empty()) {
         room = in_stream_order(from);
     } else if (numbered(o.layout)) {
         from = layout_speakers(std::to_string(info.channels));    /* by position */
     }
     const bool correct = !cfg.correction.empty();
-    std::string err;
     room_config folds = cfg;
     if (correct) {                   /* the level is set with the filters */
         folds.auto_headroom = false;
@@ -466,36 +489,46 @@ void make_plan(const options &o, const room_config &cfg, const part &tracks,
     }
     auto notes = plan.notes;
     if (!mix_make(folds, from, room, plan, err)) {
-        if (!o.room.empty()) tx_die(where + err);
-        tx_die(where + "has speakers that " + (o.layout.empty() ? "the first file" : "layout " + o.layout)
-               + " does not; use --room FILE to say where they should go (see rooms/example.conf)");
+        if (!o.room.empty()) err = where + err;
+        else err = where + "has speakers that " + (o.layout.empty() ? "the first file" : "layout " + o.layout)
+                + " does not; use --room FILE to say where they should go (see rooms/example.conf)";
+        return false;
     }
     plan.notes.insert(plan.notes.begin(), notes.begin(), notes.end());
-    if (!correct) return;
+    if (!correct) return true;
     filter = correct_make(cfg, tracks, plan.rows, room, plan.notes, err);
-    if (!filter) tx_die(err);
+    return filter != nullptr;
 }
 
 /* A part that is being read and played. */
 struct playing {
     mix_plan plan;
     std::unique_ptr<block_filter> filter;
-    std::unique_ptr<player> play;       /* after filter, so it goes first */
+    std::unique_ptr<player> play;       /* after filter, so they go first */
+    std::unique_ptr<live_feed> live;    /* instead of play */
     std::unique_ptr<mixer> mix;
     int file_channels = 0;
+    int rate_hz = 0;
+    bool dsd = false;
 
-    void start(const part &tracks, bool loop)
+    /* From `input` if there is one, else the files. */
+    void start(const part &tracks, bool loop, live_source *input)
     {
         const int speakers = (int)plan.rows.size();
         file_channels = tracks[0].info.channels;
+        rate_hz = tracks[0].info.rate_hz;
         auto rows = plan.rows;
         if (filter) {            /* the player's channels are the room's already */
             file_channels = speakers;
             for (int i = 0; i < speakers; i++) rows[(size_t)i] = {{i, 1.0}};
         }
-        play = std::make_unique<player>(tracks, loop, filter.get());
+        const audio_info &info = tracks[0].info;
+        if (input) live = std::make_unique<live_feed>(*input, live_format{info.rate_hz, info.channels, "", dsd}, filter.get());
+        else play = std::make_unique<player>(tracks, loop, filter.get());
         mix = std::make_unique<mixer>(rows, file_channels);
     }
+
+    feed *source() const { return live ? static_cast<feed *>(live.get()) : play.get(); }
 
     void print() const
     {
@@ -507,6 +540,80 @@ struct playing {
 
     uint64_t clipped() const { return (mix ? mix->clipped() : 0) + (filter ? filter->clipped() : 0); }
 };
+
+/* The channels of a program that plays into the input. Sound cards have no
+ * names for them, so this is the order of a WAV file with as many. */
+uint32_t usual_mask(int channels)
+{
+    switch (channels) {
+    case 1: return 0x4;
+    case 2: return 0x3;
+    case 4: return 0x33;
+    case 6: return 0x3F;
+    case 8: return 0x63F;
+    case 12: return 0x2D63F;
+    default: return 0;
+    }
+}
+
+/* DSD must reach the receivers as it is. */
+bool untouched(const room_config &cfg, const mix_plan &plan)
+{
+    if (!cfg.correction.empty() || plan.level_db != 0.0) return false;
+    for (const auto &row : plan.rows)
+        if (row.size() > 1 || (row.size() == 1 && row[0].gain != 1.0)) return false;
+    return true;
+}
+
+/* Wait for a program to play something the room can play. */
+part wait_for_input(const options &o, const room_config &cfg, live_source &in,
+                    std::vector<std::string> &room, playing &p)
+{
+    std::string told;
+    while (!g_stop.load()) {
+        live_format f;
+        if (!in.playing(f, 100)) continue;
+        track t{"input", {}};
+        t.info.rate_hz = f.rate_hz;
+        t.info.channels = f.channels;
+        t.info.mask = usual_mask(f.channels);
+        const part one{t};
+        std::string err;
+        if (in.held.empty()) {
+            if (!in.open(f, err)) {
+                if (err != told) fprintf(stderr, "ravenna-tx: input: %s\n", err.c_str());
+                told = err;
+                usleep(100000);
+                continue;
+            }
+            const size_t row = (size_t)f.channels * 3;
+            in.held.resize(1024 * row);
+            const long got = in.read(in.held.data(), 1024);
+            in.held.resize(got > 0 ? (size_t)got * row : 0);
+            if (got <= 0) {
+                in.close();
+                continue;
+            }
+        }
+        p.dsd = dop_look(in.held.data(), (long)(in.held.size() / ((size_t)f.channels * 3)), f.channels)
+              == content::DSD;
+        p.plan = mix_plan();
+        /* Without the filters, which take long to load and cannot be used. */
+        room_config plain = cfg;
+        if (p.dsd) plain.correction.clear();
+        if (make_plan(o, plain, one, room, p.plan, p.filter, err)) {
+            if (!p.dsd || untouched(cfg, p.plan)) return one;
+            err = "a program plays DSD, which can only be sent as it is: without the room file's "
+                  "correction, folding and levels. Have the program do those, or send PCM";
+        }
+        in.close();
+        in.held.clear();
+        if (err != told) fprintf(stderr, "ravenna-tx: %s\n", err.c_str());
+        told = err;
+        usleep(100000);
+    }
+    return {};
+}
 
 }  // namespace
 
@@ -525,17 +632,20 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         room = layout_speakers(o.layout);
         if (room.empty()) tx_die("unknown layout " + o.layout);
     }
+    live_source *const input = pf.input();
     std::vector<part> parts;
     auto now = std::make_unique<playing>();
-    if (!o.paths.empty()) {
+    if (!cfg_room.correction.empty() && numbered(o.layout) && (input || !o.paths.empty()))
+        tx_die("room correction needs a layout with speaker names, not a channel count");
+    if (input) {
+        if (room.empty()) room = layout_speakers("stereo");
+    } else if (!o.paths.empty()) {
         std::vector<track> tracks;
         std::string err;
         if (!find_tracks(o.paths, tracks, err)) tx_die(err);
-        if (!cfg_room.correction.empty() && numbered(o.layout))
-            tx_die("room correction needs a layout with speaker names, not a channel count");
         parts = split(tracks);
         o.rate_hz = tracks[0].info.rate_hz;
-        make_plan(o, cfg_room, parts[0], room, now->plan, now->filter);
+        if (!make_plan(o, cfg_room, parts[0], room, now->plan, now->filter, err)) tx_die(err);
 
         /* Whatever is wrong with later files should show now, not in the
          * middle of the music. All files of one format are tried together. */
@@ -549,7 +659,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         }
         for (const part &f : formats) {
             playing trial;
-            make_plan(o, cfg_room, f, room, trial.plan, trial.filter);
+            if (!make_plan(o, cfg_room, f, room, trial.plan, trial.filter, err)) tx_die(err);
         }
     } else {
         if (room.empty()) room = layout_speakers("9.1.6");
@@ -616,8 +726,14 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         }
         printf("\n");
     }
-    printf("ravenna-tx: %d x mono L24 at %d Hz, %d samples per packet, from %s (%s)\n",
-           channels, o.rate_hz, frames, o.iface.c_str(), address(cfg.if_addr).c_str());
+    if (input)
+        printf("ravenna-tx: %d x mono L24 from %s (%s), at the rate of the program that plays\n"
+               "ravenna-tx: waiting for a program to play\n",
+               channels, o.iface.c_str(), address(cfg.if_addr).c_str());
+    else
+        printf("ravenna-tx: %d x mono L24 at %d Hz, %d samples per packet, from %s (%s)\n",
+               channels, o.rate_hz, frames, o.iface.c_str(), address(cfg.if_addr).c_str());
+    fflush(stdout);
 
     if (parts.size() > 1)
         printf("ravenna-tx: the rate or the channels change on the way, %zu in all\n", parts.size() - 1);
@@ -625,15 +741,20 @@ int tx_main(int argc, char **argv, tx_platform &pf)
 
     totals sum;
     uint64_t clipped = 0;
-    if (!parts.empty()) now->start(parts[0], o.loop && parts.size() == 1);
+    if (!parts.empty()) now->start(parts[0], o.loop && parts.size() == 1, nullptr);
     for (size_t i = 0; now; i++) {
-        if (i > 0) {
-            o.rate_hz = parts[i % parts.size()][0].info.rate_hz;
+        if (input && i == 0) {
+            const part p = wait_for_input(o, cfg_room, *input, room, *now);
+            if (p.empty()) break;
+            now->start(p, false, input);
+        }
+        if (input || i > 0) {
+            o.rate_hz = now->rate_hz;
             out.frames = packet_frames(o.rate_hz);
             pf.rate_changed(o.rate_hz);
             now->print();
         }
-        source src(o, now->play.get(), now->mix.get(), now->file_channels);
+        source src(o, now->source(), now->mix.get(), now->file_channels, now->dsd);
         std::atomic<bool> ended{false};
         std::thread sender([&] {
             send_stream(o, out, uni, src, pf, sum);
@@ -641,13 +762,21 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         });
         /* Get the next part ready while the last seconds of this one play. */
         std::unique_ptr<playing> next;
-        if (i + 1 < parts.size() || (o.loop && parts.size() > 1)) {
+        if (input) {
+            /* A program that plays at another rate does not wait either. */
+            while (!ended.load() && !now->live->other()) usleep(1000);
+            next = std::make_unique<playing>();
+            const part p = now->live->other() ? wait_for_input(o, cfg_room, *input, room, *next) : part();
+            if (p.empty()) next = nullptr;
+            else next->start(p, false, input);
+        } else if (i + 1 < parts.size() || (o.loop && parts.size() > 1)) {
             while (!ended.load() && !now->play->loaded()) usleep(20000);
             if (!g_stop.load()) {
                 const part &p = parts[(i + 1) % parts.size()];
                 next = std::make_unique<playing>();
-                make_plan(o, cfg_room, p, room, next->plan, next->filter);
-                next->start(p, false);
+                std::string err;
+                if (!make_plan(o, cfg_room, p, room, next->plan, next->filter, err)) tx_die(err);
+                next->start(p, false, nullptr);
             }
         }
         sender.join();

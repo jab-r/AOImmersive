@@ -64,6 +64,7 @@ A number, such as `headroom: 6`, is a fixed reduction in dB; clipped samples are
 - Without `correction` nothing changes: an album that fits the room is still sent bit for bit.
 - Tracks join without a gap, and the end of the last filter is played out.
 - DSD (DoP) is refused, because filtering would turn it into noise.
+  A player that makes the DSD, such as HQPlayer, can do the correction before.
 - The test tone (`--tone`) is sent without correction.
 - Filtering happens in the thread that reads files ahead, so it cannot delay a packet.
 

@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# Sends what programs play into the sound card "ravenna". It starts again
+# whatever made it stop, and needs no rights but sound, priority and reading
+# the PTP clock, which install-tx.sh gives the group audio.
+[Unit]
+Description=AOImmersive Ravenna sender
+Wants=network-online.target sound.target
+After=network-online.target sound.target systemd-modules-load.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/aoimmersive/ravenna-tx.conf
+ExecStart=/usr/local/bin/ravenna-tx --iface ${IFACE} --input ${CARD} $TX_OPTIONS
+Restart=always
+RestartSec=2
+DynamicUser=yes
+SupplementaryGroups=audio
+AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK
+CapabilityBoundingSet=CAP_SYS_NICE CAP_IPC_LOCK
+LimitRTPRIO=50
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target

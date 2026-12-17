@@ -43,27 +43,42 @@ public:
     virtual uint64_t clipped() const = 0;  /* may be called from another thread */
 };
 
-class player {
+/* Where the sending thread gets its packets from. */
+class feed {
 public:
-    /* All tracks must have the same format. With a filter, which must outlive the player, read() gives its outputs
-     * instead of the file's channels. */
-    player(std::vector<track> tracks, bool loop, block_filter *filter = nullptr);
-    ~player();
-    player(const player &) = delete;
-    player &operator=(const player &) = delete;
+    virtual ~feed() = default;
 
     /* True once there is enough buffered to start. */
-    bool ready() const;
-
-    /* True once everything has been read from the files. Not with `loop`. */
-    bool loaded() const { return done_.load(); }
+    virtual bool ready() const = 0;
 
     enum result { OK, UNDERRUN, END };
 
     /* Called from the sending thread; never blocks. Fills `frames` frames of
-     * interleaved L24. At the end of the last file the rest is silence and
-     * the next call returns END. On UNDERRUN nothing is consumed. */
-    result read(uint8_t *out, int frames);
+     * interleaved L24. END: there is no more. On UNDERRUN nothing is
+     * consumed. */
+    virtual result read(uint8_t *out, int frames) = 0;
+
+    /* How much faster PTP time runs than this machine's, now and then. */
+    virtual void clock_rate(double ppm) { (void)ppm; }
+};
+
+class player : public feed {
+public:
+    /* All tracks must have the same format. With a filter, which must outlive the player, read() gives its outputs
+     * instead of the file's channels. */
+    player(std::vector<track> tracks, bool loop, block_filter *filter = nullptr);
+    ~player() override;
+    player(const player &) = delete;
+    player &operator=(const player &) = delete;
+
+    bool ready() const override;
+
+    /* True once everything has been read from the files. Not with `loop`. */
+    bool loaded() const { return done_.load(); }
+
+    /* At the end of the last file the rest is silence and the next call
+     * returns END. */
+    result read(uint8_t *out, int frames) override;
 
 private:
     void run();

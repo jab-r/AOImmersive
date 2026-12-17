@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
-# ravenna-tx for Linux. Needs g++ and libflac-dev. The Mac version is built
+# ravenna-tx for Linux. Needs g++ and libflac-dev, and libasound2-dev for
+# --input; without that it builds too. The Mac version is built
 # by ../mac/build.sh from the same src/.
 CC       ?= cc
 CXX      ?= c++
@@ -16,6 +17,15 @@ DEFS  := -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Isrc -I$(RX) -MMD -MP
 C     := $(CC) $(CFLAGS) $(WARN) -std=c11 $(DEFS)
 CPP   := $(CXX) $(CXXFLAGS) $(WARN) -std=c++17 -pthread $(DEFS)
 LIBS  := -lFLAC -lm -pthread
+
+# ALSA= builds without sound cards.
+ALSA ?= $(wildcard /usr/include/alsa/asoundlib.h)
+ifneq ($(strip $(ALSA)),)
+INPUT := $(BUILD)/alsa_input-alsa.o
+INPUT_LIBS := -lasound
+else
+INPUT := $(BUILD)/alsa_input-none.o
+endif
 
 # Room correction comes from the Convolver project, if it is checked out
 # beside this one. CONVOLVER= builds without, CONVOLVER=DIR finds it elsewhere.
@@ -33,23 +43,25 @@ endif
 CORE  := $(addprefix $(BUILD)/,audio_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o mix.o player.o speakers.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
          $(CORRECT)
-TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test live-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
 vpath %.cpp src linux test
 
-.PHONY: all check check-stream check-receiver check-phase install clean FORCE
+.PHONY: all check check-stream check-receiver check-input check-phase install clean FORCE
 all: $(BUILD)/ravenna-tx
 
-$(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/host_time_linux.o $(BUILD)/ravenna_tx.o
-	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS)
+$(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/live.o $(BUILD)/host_time_linux.o \
+                     $(BUILD)/ravenna_tx.o $(INPUT)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS) $(INPUT_LIBS)
 
 $(BUILD)/ptp-track-test: $(BUILD)/ptp_track_test.o $(CORE)
 $(BUILD)/audio-file-test: $(BUILD)/audio_file_test.o $(CORE)
 $(BUILD)/speakers-test: $(BUILD)/speakers_test.o $(CORE)
 $(BUILD)/mix-test: $(BUILD)/mix_test.o $(CORE)
 $(BUILD)/correct-test: $(BUILD)/$(CORRECT_TEST).o $(CORE)
+$(BUILD)/live-test: $(BUILD)/live_test.o $(BUILD)/live.o $(BUILD)/host_time_linux.o $(CORE)
 $(BUILD)/audio-dump: $(BUILD)/audio_dump.o $(CORE)
 $(BUILD)/rtp-check: $(BUILD)/rtp_check.o
 $(TESTS) $(BUILD)/audio-dump:
@@ -57,10 +69,15 @@ $(TESTS) $(BUILD)/audio-dump:
 $(BUILD)/rtp-check:    # also used alone, on a receiving machine
 	$(CC) $(LDFLAGS) $^ -o $@ -lm
 
+$(BUILD)/card-play: test/card_play.c | $(BUILD)
+	$(C) $< -o $@ -lasound
+
 $(BUILD)/clock-shim.so: test/clock_shim.c test/test_clock.h | $(BUILD)
 	$(C) -shared -fPIC $< -o $@ -ldl -lm
 
-# Named apart, so that changing CONVOLVER rebuilds them.
+# Named apart, so that changing CONVOLVER or ALSA rebuilds them.
+$(BUILD)/%-alsa.o: %.cpp | $(BUILD)
+	$(CPP) -DHAVE_ALSA -c $< -o $@
 $(BUILD)/%-fir.o: %.cpp | $(BUILD)
 	$(CPP) -DHAVE_CONVOLVER -I$(CONVOLVER)/src -c $< -o $@
 $(BUILD)/%-none.o: %.cpp | $(BUILD)
@@ -91,6 +108,7 @@ check: $(TESTS)
 	$(BUILD)/speakers-test
 	$(BUILD)/mix-test rooms/example.conf
 	$(BUILD)/correct-test
+	$(BUILD)/live-test
 
 # Real streams on this machine, every sample compared; no PTP needed.
 check-stream: $(BUILD)/ravenna-tx $(TOOLS)
@@ -102,6 +120,15 @@ check-receiver: $(BUILD)/ravenna-tx $(TOOLS)
 	$(MAKE) -C ../receiver
 	test/receiver_test.sh
 	test/rate_test.sh
+	$(MAKE) -C ../receiver build/fake-dac.so build/dop-tool
+	test/one_dac_test.sh
+
+# What aplay plays into the loopback card. Needs the card of
+# install-tx.sh and sox; stop ravenna-tx and whatever else uses the card first.
+check-input: $(BUILD)/ravenna-tx $(BUILD)/card-play $(TOOLS)
+	$(MAKE) -C ../receiver all build/fake-dac.so build/dop-tool
+	test/input_test.sh
+	test/dsd_input_test.sh
 
 # Several receivers against each other, one behind a pretend Wi-Fi link. As root.
 check-phase: $(BUILD)/ravenna-tx

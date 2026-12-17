@@ -11,6 +11,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * on the same machine and port; a PTP follower would never hear it, because
  * ptp4l's packets are not looped back. */
 
+#include "alsa_input.hpp"
 #include "host_time.h"
 #include "tx.hpp"
 
@@ -27,6 +28,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -66,12 +68,16 @@ public:
 
     std::vector<option> options() const override
     {
-        return {{"ptp-clock", required_argument, nullptr, 0}};
+        return {{"ptp-clock", required_argument, nullptr, 0},
+                {"input", required_argument, nullptr, 0}};
     }
 
     const char *options_help() const override
     {
         return
+            "  --input CARD       send what other programs play into this loopback sound\n"
+            "                     card (see install-tx.sh); the layout is stereo\n"
+            "                     unless given\n"
             "  --ptp-clock C      the clock that ptp4l keeps on PTP time: a device such\n"
             "                     as /dev/ptp0, or `system` for the system clock's TAI\n"
             "                     time (default: the interface's own hardware clock)\n"
@@ -81,7 +87,23 @@ public:
             "announced yet: give receivers the multicast addresses.\n";
     }
 
-    void set_option(const std::string &, const char *value) override { name_ = value; }
+    const char *usage_line() const override
+    {
+        return "       ravenna-tx --iface IF [options] --input CARD\n";
+    }
+
+    void set_option(const std::string &name, const char *value) override
+    {
+        if (name == "ptp-clock") {
+            name_ = value;
+            return;
+        }
+        std::string err;
+        input_ = alsa_input_open(value, err);
+        if (!input_) tx_die("--input: " + err);
+    }
+
+    live_source *input() override { return input_.get(); }
 
     void start(const tx_session &s) override
     {
@@ -149,6 +171,7 @@ private:
         return true;
     }
 
+    std::unique_ptr<live_source> input_;
     std::string name_;
     int fd_ = -1;
     clockid_t id_ = CLOCK_TAI;

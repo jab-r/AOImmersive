@@ -88,3 +88,22 @@ size_t dop_pack(struct dop_enc *e, const uint8_t *dsd, size_t dsd_frames,
                 uint8_t *pcm);
 /* n PCM frames of DSD silence with correct markers. */
 void   dop_idle(struct dop_enc *e, size_t frames, uint8_t *pcm);
+
+/* What S24_3LE frames are. Silence, and fewer than DOP_LOOK_FRAMES frames,
+ * do not tell. A channel may be silent beside others with DSD. */
+#define DOP_LOOK_FRAMES 16
+enum dop_content { DOP_UNKNOWN, DOP_PCM, DOP_DSD };
+enum dop_content dop_look(const uint8_t *pcm, size_t frames, int channels);
+
+/* Make S24_3LE frames into clean DoP: DSD silence where there is no marker,
+ * and the markers in turn. The DSD itself is left alone. */
+void dop_clean(struct dop_enc *e, uint8_t *pcm, size_t frames);
+
+/* True if the frames hold nothing but DSD silence, or no DSD at all. */
+int dop_is_idle(const uint8_t *pcm, size_t frames, int channels);
+
+/* DoP to the DSD formats of sound cards, `bytes` (1, 2 or 4) per channel
+ * and frame, the oldest bits in the most significant ones. `frames` must be
+ * even with 4. Returns the card's frames: 2 * frames / bytes. */
+size_t dop_to_native(const uint8_t *pcm, size_t frames, int channels, int bytes, int little,
+                     uint8_t *out);
