@@ -7,7 +7,7 @@
 set -eu
 
 NAME=aoimmersive-aloop
-VERSION=6.12.1
+VERSION=6.12.2
 SRC=/usr/src/$NAME-$VERSION
 OPTIONS=/etc/modprobe.d/aoimmersive-loopback.conf
 LOAD=/etc/modules-load.d/aoimmersive-loopback.conf
@@ -56,6 +56,12 @@ case "${1:-}" in
 esac
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
 
+# The sender's service keeps the card open.
+if systemctl is-active --quiet ravenna-tx.service; then
+    systemctl stop ravenna-tx.service
+    trap 'systemctl start ravenna-tx.service' EXIT
+fi
+
 if [ "$remove" -eq 1 ]; then
     unload
     rm -f "$OPTIONS" "$LOAD" "$RULE"
@@ -82,7 +88,9 @@ if old_kernel; then
 fi
 
 # One program at a time: there is no mixer, which would change the samples.
-echo "options snd-aloop id=ravenna pcm_substreams=1" > "$OPTIONS"
+# index=-2 keeps it from becoming card 0, which is the default of programs.
+# one_way is ours; the driver of a newer kernel ignores it.
+echo "options snd-aloop index=-2 id=ravenna pcm_substreams=1 one_way=1" > "$OPTIONS"
 echo snd-aloop > "$LOAD"
 # Desktop sound servers would open the card and set its rate.
 cat > "$RULE" <<'RULES'

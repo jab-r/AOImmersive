@@ -42,6 +42,7 @@ static bool enable[SNDRV_CARDS] = {1, [1 ... (SNDRV_CARDS - 1)] = 0};
 static int pcm_substreams[SNDRV_CARDS] = {[0 ... (SNDRV_CARDS - 1)] = 8};
 static int pcm_notify[SNDRV_CARDS];
 static char *timer_source[SNDRV_CARDS];
+static bool one_way[SNDRV_CARDS];	/* AOImmersive */
 
 module_param_array(index, int, NULL, 0444);
 MODULE_PARM_DESC(index, "Index value for loopback soundcard.");
@@ -55,6 +56,9 @@ module_param_array(pcm_notify, int, NULL, 0444);
 MODULE_PARM_DESC(pcm_notify, "Break capture when PCM format/rate/channels changes.");
 module_param_array(timer_source, charp, NULL, 0444);
 MODULE_PARM_DESC(timer_source, "Sound card name or number and device/subdevice number of timer to be used. Empty string for jiffies timer [default].");
+
+module_param_array(one_way, bool, NULL, 0444);
+MODULE_PARM_DESC(one_way, "Programs play to device 0, device 1 captures it, and only what ravenna-tx can send is offered.");
 
 #define NO_PITCH 100000
 
@@ -135,6 +139,7 @@ struct loopback {
 	struct snd_pcm *pcm[2];
 	struct loopback_setup setup[MAX_PCM_SUBSTREAMS][2];
 	const char *timer_source;
+	bool one_way;		/* AOImmersive */
 };
 
 struct loopback_pcm {
@@ -962,6 +967,21 @@ static const struct snd_pcm_hardware loopback_pcm_hardware =
 	.fifo_size =		0,
 };
 
+/* AOImmersive: what a card with one_way offers. */
+#define ONE_WAY_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_3LE | \
+			 SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE | \
+			 SNDRV_PCM_FMTBIT_FLOAT_LE)
+
+static const unsigned int one_way_rates[] = {
+	44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000,
+	705600, 768000,
+};
+
+static const struct snd_pcm_hw_constraint_list one_way_rate_list = {
+	.count = ARRAY_SIZE(one_way_rates),
+	.list = one_way_rates,
+};
+
 static void loopback_runtime_free(struct snd_pcm_runtime *runtime)
 {
 	struct loopback_pcm *dpcm = runtime->private_data;
@@ -1311,6 +1331,14 @@ static int loopback_open(struct snd_pcm_substream *substream)
 	if (err < 0)
 		goto unlock;
 
+	if (loopback->one_way) {
+		err = snd_pcm_hw_constraint_list(runtime, 0,
+						 SNDRV_PCM_HW_PARAM_RATE,
+						 &one_way_rate_list);
+		if (err < 0)
+			goto unlock;
+	}
+
 	/* In case of sound timer the period time of both devices of the same
 	 * loop has to be the same.
 	 * This rule only takes effect if a sound timer was chosen
@@ -1332,6 +1360,8 @@ static int loopback_open(struct snd_pcm_substream *substream)
 		runtime->hw = loopback_pcm_hardware;
 	else
 		runtime->hw = cable->hw;
+	if (loopback->one_way)
+		runtime->hw.formats &= ONE_WAY_FORMATS;
 
 	spin_lock_irq(&cable->lock);
 	cable->streams[substream->stream] = dpcm;
@@ -1376,7 +1406,9 @@ static int loopback_pcm_new(struct loopback *loopback,
 	int err;
 
 	err = snd_pcm_new(loopback->card, "Loopback PCM", device,
-			  substreams, substreams, &pcm);
+			  loopback->one_way && device == 1 ? 0 : substreams,
+			  loopback->one_way && device == 0 ? 0 : substreams,
+			  &pcm);
 	if (err < 0)
 		return err;
 	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &loopback_pcm_ops);
@@ -1385,7 +1417,7 @@ static int loopback_pcm_new(struct loopback *loopback,
 
 	pcm->private_data = loopback;
 	pcm->info_flags = 0;
-	strcpy(pcm->name, "Loopback PCM");
+	strcpy(pcm->name, loopback->one_way ? "Streams" : "Loopback PCM");
 
 	loopback->pcm[device] = pcm;
 	return 0;
@@ -1825,6 +1857,7 @@ static int loopback_probe(struct platform_device *devptr)
 		pcm_substreams[dev] = MAX_PCM_SUBSTREAMS;
 	
 	loopback->card = card;
+	loopback->one_way = one_way[dev];
 	loopback_set_timer_source(loopback, timer_source[dev]);
 
 	mutex_init(&loopback->cable_lock);
@@ -1842,7 +1875,8 @@ static int loopback_probe(struct platform_device *devptr)
 	loopback_cable_proc_new(loopback, 1);
 	loopback_timer_source_proc_new(loopback);
 	strcpy(card->driver, "Loopback");
-	strcpy(card->shortname, "Loopback");
+	strcpy(card->shortname, loopback->one_way && card->id[0] ?
+	       card->id : "Loopback");
 	sprintf(card->longname, "Loopback %i", dev + 1);
 	err = snd_card_register(card);
 	if (err < 0)

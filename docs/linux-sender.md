@@ -95,7 +95,28 @@ Kernels before 6.10 have one that stops at 192 kHz, so there DKMS builds the one
 `install.sh --remove` undoes it.
 It cannot be used together with the kernel-module driver of [`driver.md`](driver.md), whose sound card has the same name.
 
-Have the program play to `hw:ravenna`, device 0, with 24 bits.
+Have the program play to `hw:ravenna`, device 0, with 24 bits and PCM.
+
+To have it running at every boot, install it as a service instead of the second line; it starts again two seconds after it stops for any reason:
+
+```sh
+sudo sender/service/install.sh eth0 --layout stereo
+```
+
+The settings are in `/etc/aoimmersive/ravenna-tx.conf`, and `journalctl -fu ravenna-tx` shows the log.
+Run `install.sh` without options after building a new version, and `install.sh --remove` to undo it.
+It lets the group `audio` read the PTP clocks, as above.
+Give files, such as the one for `--room`, with their full path, and keep them outside home folders, which the service may not be able to read.
+`ptp4l` must run already; see "This machine as the grandmaster".
+
+#### HQPlayer Embedded
+
+In the configuration, choose the backend ALSA, the device "ravenna: Streams" and 24 DAC bits.
+Set the output mode to PCM: in SDM mode it stops every track, because the streams cannot carry DSD.
+If the card is not in the list, restart HQPlayer: `sudo systemctl restart hqplayerd`.
+On kernels from 6.10 on the card comes from the kernel, and HQPlayer shows two entries "Loopback: Loopback PCM"; take the first.
+
+HQPlayer Embedded 5.13 on Ubuntu 24.04 has played a 96 kHz track this way, upsampled to 384 kHz, through `ravenna-rx` and a USB DAC.
 
 - **Rate:** the streams take the rate of the program, 44.1 to 768 kHz, and nothing is resampled.
   At a change they pause as between files, and what the program plays then is heard 2.5 seconds late but complete.
