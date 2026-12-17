@@ -86,15 +86,16 @@ Programs that can play to a sound card, such as HQPlayer, can play to the stream
 
 ```sh
 make -C sender
-sudo sender/install-tx.sh eth0 --layout stereo
+sudo sender/install-tx.sh eth0
 ```
 
 This adds a virtual sound card named `ravenna`, and a service that sends what is played into it, now and at every boot.
 The service starts again two seconds after it stops for any reason.
+The layout is stereo unless `--layout` says otherwise.
 
 Have the program play to `hw:ravenna`, device 0, with 24 bits.
 
-The settings are in `/etc/aoimmersive/ravenna-tx.conf`, and `journalctl -fu ravenna-tx` shows the log.
+The settings are in `/etc/aoimmersive/ravenna-tx-ravenna.conf`, and `journalctl -fu ravenna-tx@ravenna` shows the log.
 Run `install-tx.sh` without options after building a new version; programs can go on using the card, unless its driver is new too.
 `install-tx.sh --remove` undoes everything.
 
@@ -112,6 +113,29 @@ sender/build/ravenna-tx --iface eth0 --layout stereo --input ravenna
 The card is Linux's own loopback card, `snd-aloop`.
 Kernels before 6.10 have one that stops at 192 kHz, so there DKMS builds the one of Linux 6.12, which here goes to 3072 kHz and takes DSD ([`third_party/snd-aloop`](../third_party/snd-aloop/README.md)).
 It cannot be used together with the kernel-module driver of [`driver.md`](driver.md), whose sound card has the same name.
+
+#### Several rooms
+
+Each room can have a sound card of its own, with its own sender, layout, room file and rate:
+
+```sh
+sudo sender/install-tx.sh --card office eth0 --unicast
+sudo sender/install-tx.sh --card atmos eth0 --layout 7.1.4
+```
+
+Programs play to a room by playing to its card, here `hw:office` or `hw:atmos`, and different programs can play to different rooms at once.
+A name has up to 15 letters and digits.
+
+The script gives each card multicast groups of its own, 239.69.1.10 and up for `ravenna`, 239.69.2.10 and up for the next one, and so on, and with `--unicast` a port from 5104 up.
+It prints them at the end, for the receivers: `ravenna-rx --from sender.local:5105 --group 239.69.2.10,239.69.2.11`.
+`--group` and `--unicast-port` choose others.
+
+Adding or removing a card loads all of them anew, so stop the programs that play to them first; the script says which those are.
+Changing the options of one card leaves the other rooms playing.
+The settings are in `/etc/aoimmersive/ravenna-tx-NAME.conf`, the services are `ravenna-tx@NAME`, and `install-tx.sh --card NAME --remove` removes one room.
+
+Verified: the script's steps, in a container with stand-ins for systemd and the driver.
+Not yet verified: several cards playing at once.
 
 #### HQPlayer Embedded
 

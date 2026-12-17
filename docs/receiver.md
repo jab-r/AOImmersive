@@ -533,7 +533,7 @@ The settings are in `/etc/aoimmersive/ravenna-rx.conf`.
 Run `install-rx.sh` without options after building a new version, and `install-rx.sh --remove` to undo everything.
 
 It also raises the system's limit for incoming packets that wait to be read (`net.core.rmem_max`) from 208 kB to 8 MB.
-Wi-Fi delivers in bursts, and with the usual limit DSD256 lost 1 % of its packets on arrival.
+Wi-Fi delivers in bursts, and with the usual limit some packets of DSD256 were lost on arrival.
 
 Other services that set the clock are switched off, and `--remove` brings them back.
 If another program uses the DAC, such as HQPlayer's `networkaudiod`, add `--instead-of networkaudiod` in front.
@@ -548,7 +548,11 @@ sudo receiver/install-rx.sh --from sender.local --dac plughw:CARD=Audio,DEV=0 \
 ```
 
 Only `ravenna-rx` is installed then, and the box keeps its usual clock service.
-The sender must run with `--unicast`, for example `sudo sender/install-tx.sh eth0 --layout stereo --unicast`.
+The sender must run with `--unicast`, for example `sudo sender/install-tx.sh eth0 --unicast`.
+For another sound card of the sender than `ravenna`, add the port that `install-tx.sh` printed: `--from sender.local:5105`.
+
+Over one real Wi-Fi link (802.11ac, one antenna, -65 dBm), stereo at PCM 96 kHz, DSD64 and DSD128 arrived bit for bit in tests of about 20 seconds.
+DSD256 did not: about 1 % was lost in short bursts before it reached the receiver.
 `--one-dac` is for a box with the only DAC in its room; see "One DAC, bit for bit".
 
 ## Behaviour worth knowing
