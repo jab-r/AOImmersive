@@ -1,0 +1,23 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# Keeps the network card's clock on the network's PTP time.
+[Unit]
+Description=PTP time for ravenna-rx
+Documentation=man:ptp4l(8)
+Wants=network-online.target
+After=network-online.target
+Conflicts=timemaster.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/aoimmersive/ravenna-rx.conf
+ExecStart=/usr/sbin/ptp4l -i ${IFACE} -s -m $PTP4L_OPTIONS
+Restart=always
+RestartSec=2
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=40
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

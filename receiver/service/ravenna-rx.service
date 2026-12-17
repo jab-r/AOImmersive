@@ -1,0 +1,24 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# Plays this box's Ravenna streams. It starts again whatever made it stop,
+# such as a DAC that was unplugged, and needs no rights but sound and priority.
+[Unit]
+Description=AOImmersive Ravenna receiver
+Wants=network-online.target sound.target
+After=network-online.target sound.target aoimmersive-clock.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/aoimmersive/ravenna-rx.conf
+ExecStart=/usr/local/bin/ravenna-rx --iface ${IFACE} --rt-prio 60 $RX_OPTIONS
+Restart=always
+RestartSec=2
+DynamicUser=yes
+SupplementaryGroups=audio
+AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK
+CapabilityBoundingSet=CAP_SYS_NICE CAP_IPC_LOCK
+LimitRTPRIO=60
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target

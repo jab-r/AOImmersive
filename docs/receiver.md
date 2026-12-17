@@ -446,6 +446,31 @@ ravenna-rx: sync err=+0.4 us, varying by 47.7 us, trim=+4.98 ppm locked
 `locked` means that the readings of those ten seconds were within 100 µs RMS.
 Expect `acquiring` for the first half minute after a start.
 
+## Run at every boot
+
+```sh
+make -C receiver
+sudo receiver/service/install.sh eth0 --dac plughw:CARD=Audio,DEV=0 \
+    --group 239.69.1.10,239.69.1.11 --link-offset-ms 25
+```
+
+This installs three services that start at boot and start again two seconds after they stop for any reason:
+
+| Service | What it runs |
+|---|---|
+| `aoimmersive-ptp` | `ptp4l`, following the network's PTP time. |
+| `aoimmersive-clock` | `set-tai-offset.py`, then `phc2sys`. |
+| `ravenna-rx` | The receiver, with real-time priority but without root's rights. |
+
+The settings are in `/etc/aoimmersive/ravenna-rx.conf`.
+`journalctl -fu ravenna-rx` shows the receiver's log.
+Run `install.sh` without options after building a new version, and `install.sh --remove` to undo everything.
+
+Other services that set the clock are switched off, and `--remove` brings them back.
+If another program uses the DAC, such as HQPlayer's `networkaudiod`, add `--instead-of networkaudiod` in front.
+
+It needs a network card with a PTP hardware clock.
+
 ## Behaviour worth knowing
 
 - **Lost packets** are played as silence of exactly the missing length, so later samples keep their place on the timeline.
