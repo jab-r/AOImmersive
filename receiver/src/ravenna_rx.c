@@ -24,6 +24,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * See docs/receiver.md. */
 
 #include "asrc.h"
+#include "clock_imxpll.h"
 #include "clock_si5345.h"
 #include "dac_pos.h"
 #include "dsd_sync.h"
@@ -159,13 +160,17 @@ static void usage(const char *prog)
         "                       rate with a band-limited interpolator, for DACs\n"
         "                       on their own crystal.\n"
         "                       clock: leave samples untouched and steer the\n"
-        "                       DAC's master clock instead; needs --si5345.\n"
+        "                       DAC's master clock instead; needs --si5345 or\n"
+        "                       --imx-pll.\n"
         "                       none: leave samples untouched and correct\n"
         "                       nothing\n"
         "  --si5345 BUS,ADDR,N  (--sync clock) the Si5345/44/42 that makes the\n"
         "                       DAC's master clock: I2C bus device, 7-bit\n"
         "                       address, and which N divider feeds the audio\n"
         "                       outputs, e.g. /dev/i2c-1,0x68,0\n"
+        "  --imx-pll N          (--sync clock) the DAC's clocks come from audio PLL\n"
+        "                       1 (48 kHz family) or 2 (44.1 kHz family) of the\n"
+        "                       i.MX 8M Plus this runs on; steer that. Needs root\n"
         "  --latency-us N       ALSA buffer length (default twice the link\n"
         "                       offset). Must be at least the link offset\n"
         "  --dop                the stream is DSD carried as DoP (24-bit PCM with\n"
@@ -429,6 +434,7 @@ int main(int argc, char **argv)
     int sync_resample = 1;
     int sync_clock = 0;
     const char *si5345_spec = NULL;
+    const char *imx_pll_s = NULL;
     int dop = 0;
     double link_offset_ms = 0.0;
 
@@ -445,6 +451,7 @@ int main(int argc, char **argv)
         { "rt-prio",        required_argument, 0, 1004 },
         { "dop",            no_argument,       0, 1005 },
         { "si5345",         required_argument, 0, 1006 },
+        { "imx-pll",        required_argument, 0, 1009 },
         { "from",           required_argument, 0, 1007 },
         { "clock",          required_argument, 0, 1008 },
         { "help",           no_argument,       0, 'h' },
@@ -477,6 +484,7 @@ int main(int argc, char **argv)
             }
             break;
         case 1006: si5345_spec = optarg; break;
+        case 1009: imx_pll_s = optarg; break;
         case 1003: latency_us = atoi(optarg); break;
         case 1004: rt_prio = atoi(optarg); break;
         case 1005: dop = 1; break;
@@ -566,8 +574,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: --rt-prio must be 1..99\n");
         return 2;
     }
-    if (sync_clock != (si5345_spec != NULL)) {
-        fprintf(stderr, "ravenna-rx: --sync clock and --si5345 go together\n");
+    if (sync_clock != (si5345_spec != NULL || imx_pll_s != NULL) || (si5345_spec && imx_pll_s)) {
+        fprintf(stderr, "ravenna-rx: --sync clock goes with one of --si5345 and --imx-pll\n");
         return 2;
     }
 
@@ -576,7 +584,22 @@ int main(int argc, char **argv)
     struct si5345 clk;
     memset(&clk, 0, sizeof(clk));
     struct si5345_io clk_io = { 0 };
-    if (sync_clock) {
+    struct imxpll pll;
+    memset(&pll, 0, sizeof(pll));
+    const char *const clk_name = imx_pll_s ? "i.MX audio PLL" : "Si5345";
+    if (imx_pll_s) {
+        struct imxpll_io io;
+        if (strlen(imx_pll_s) != 1 || imxpll_debugfs(&io, imx_pll_s[0] - '0') < 0) {
+            fprintf(stderr, "ravenna-rx: --imx-pll must be 1 or 2\n");
+            return 2;
+        }
+        if (imxpll_open(&pll, &io, rate_hz) < 0) {
+            fprintf(stderr, "ravenna-rx: i.MX audio PLL %s: %s\n", imx_pll_s, pll.err);
+            return 1;
+        }
+        fprintf(stderr, "ravenna-rx: steering i.MX audio PLL %s; one step is %.3f ppm\n",
+                imx_pll_s, 1e6 / pll.steps);
+    } else if (sync_clock) {
         char bus[128], why[200];
         int addr = 0, ndiv = 0;
         if (sscanf(si5345_spec, "%127[^,],%i,%d", bus, &addr, &ndiv) != 3 ||
@@ -698,7 +721,7 @@ int main(int argc, char **argv)
     const int correcting = path.asrc || path.dsd || sync_clock;
     int clk_failed = 0;
     struct sync_servo servo;
-    sync_servo_init(&servo, SYNC_MAX_PPM);
+    sync_servo_init(&servo, imx_pll_s ? IMXPLL_MAX_OFFSET * 1e6 : SYNC_MAX_PPM);
     struct dac_pos pos;
     dac_pos_init(&pos);
     uint64_t read_ns = 0;                  /* next phase reading */
@@ -723,7 +746,7 @@ int main(int argc, char **argv)
             from.host ? "from" : "iface", from.host ? from.host : iface, group_s ? group_s : "(unicast)", port, dac, channels,
             rate_s, link_offset_ms, latency_us,
             dop ? "DoP" : "PCM",
-            sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
+            imx_pll_s ? "clock (i.MX audio PLL)" : sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
                            : dop ? "resample (DSD re-modulated)" : "resample");
 
     const size_t row = (size_t)channels * 3;
@@ -910,10 +933,11 @@ int main(int argc, char **argv)
                     if (sync_clock) {
                         /* Late means the DAC is slow: the same correction
                          * the resampler would apply, applied to the clock. */
-                        const int cr = si5345_set_offset(&clk, servo.offset);
+                        const int cr = imx_pll_s ? imxpll_set_offset(&pll, servo.offset)
+                                                 : si5345_set_offset(&clk, servo.offset);
                         if (cr < 0 && !clk_failed)
-                            fprintf(stderr, "ravenna-rx: Si5345 write failed; "
-                                            "the clock is no longer steered\n");
+                            fprintf(stderr, "ravenna-rx: %s: %s; the clock is no longer steered\n",
+                                    clk_name, imx_pll_s ? pll.err : "write failed");
                         clk_failed = cr < 0;
                     }
                     if (fabs(servo.mean_err_s) > SYNC_REPRIME_S) {
@@ -1228,7 +1252,10 @@ int main(int argc, char **argv)
     free(block);
     asrc_destroy(path.asrc);
     dsd_sync_destroy(path.dsd);
-    if (sync_clock) {
+    if (imx_pll_s) {
+        if (imxpll_restore(&pll) < 0)
+            fprintf(stderr, "ravenna-rx: %s: %s; left off its nominal rate\n", clk_name, pll.err);
+    } else if (sync_clock) {
         /* Leave the part as it was found, so that runs do not accumulate. */
         si5345_restore(&clk);
         si5345_i2c_close(&clk_io);

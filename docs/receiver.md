@@ -252,6 +252,27 @@ Requirements:
 **Status:** the arithmetic and the register traffic are tested against a simulated register map (`make check`, `si5345-test`).
 It has never been run against a real chip, and the chip's jitter with a fractional, moving divider has not been measured.
 
+### The i.MX 8M Plus's own audio clock (`--imx-pll`)
+
+On an NXP i.MX 8M Plus board whose DAC takes its clock from the processor, no extra clock chip is needed: the processor's audio PLL can be steered instead.
+Its fine divider can be changed while it runs, without a reset, in steps of 0.058 ppm (PLL 1, 48 kHz family) or 0.042 ppm (PLL 2, 44.1 kHz family).
+
+```sh
+sudo ravenna-rx --iface eth0 --dac <alsa-device> --group 239.69.1.1 --sync clock --imx-pll 1
+```
+
+- The kernel must have `/sys/kernel/debug/audio_pll_monitor`.
+  NXP's and DEBIX's kernels have it; mainline has it in the development tree, but in no release up to 7.2.
+- It needs root, because that is a debugging interface.
+- The correction is limited to ±500 ppm, which keeps the divider in range.
+- The PLL must run at the rate `--rate` needs; if it is the other PLL's rate the receiver says so and stops.
+- Every DAC clock must come from that PLL.
+  A DAC board with its own crystal cannot be steered this way.
+- On exit the PLL goes back to its nominal rate, and at the start too, in case an earlier run was killed.
+
+**Status:** tested against a simulated PLL that follows the source of both kernel versions (`make check`, `imxpll-test`).
+It has never been run on an i.MX 8M Plus, and the jitter of its clock has not been measured.
+
 ## What was tried: correcting DSD without regenerating it
 
 The DSD path above regenerates every bit, even when the trim is zero.
@@ -429,8 +450,9 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--channels` | Must match the stream. Default: 1. Leave it out with several groups. |
 | `--rate` | Play only this rate. Default: whatever the stream has, see "When the sample rate changes". With `--sync clock` the default is 48000, because the steered clock is set up for one rate. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. 25 or more for a USB DAC. |
-| `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345`. `none` corrects nothing. |
+| `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345` or `--imx-pll`. `none` corrects nothing. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
+| `--imx-pll` | For `--sync clock`: `1` or `2`, the i.MX 8M Plus audio PLL that the DAC's clocks come from. Needs root. |
 | `--latency-us` | ALSA buffer length. Default twice the link offset, and at least 10000. Must be at least the link offset. |
 | `--dop` | The stream is DSD carried as DoP. The carrier rate is 176400 for DSD64, 352800 for DSD128, 705600 for DSD256. The DAC must accept DoP. |
 | `--rt-prio` | Run with real-time priority (1–99). Off by default. |
@@ -485,6 +507,7 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/src/asrc.c` | The interpolator. |
 | `receiver/src/dsd_sync.c` | DSD decode, re-modulation and DoP framing. |
 | `receiver/src/clock_si5345.c` | Si5345 clock steering over I2C. |
+| `receiver/src/clock_imxpll.c` | i.MX 8M Plus audio PLL steering. |
 | `receiver/src/rtp.c` | RTP header parsing and timestamp-to-PTP-time arithmetic. |
 | `receiver/test/join_test.c` | Joining streams under loss, delay, reordering, dropouts and sender restarts. |
 | `receiver/test/stream_test.sh`, `stream_tool.c` | `make check-stream`: sends real streams and checks what the receiver hands to ALSA. Linux only. |
@@ -494,6 +517,7 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/test/sync_bench.c` | The PCM and servo measurements above. |
 | `receiver/test/dsd_bench.c` | The DSD measurements above, and the throughput figure. |
 | `receiver/test/si5345_test.c` | Clock-steering arithmetic and register traffic, against a simulated chip. |
+| `receiver/test/imxpll_test.c` | The same for the i.MX 8M Plus audio PLL. |
 | `receiver/test/dsd_passthru_bench.c` | The rejected pass-through experiment described under "What was tried". Not part of `make check`. |
 | `receiver/src/rate_find.c` | Finds the stream's sample rate. Test: `receiver/test/rate_find_test.c`. |
 | `receiver/test/rtp_ts_test.c` | Timestamp arithmetic across rates and wrap boundaries. |
