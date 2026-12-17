@@ -9,6 +9,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <tuple>
 
 namespace fs = std::filesystem;
 
@@ -23,6 +24,28 @@ std::string ext_of(const fs::path &p)
     std::string e = p.extension().string();
     std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return (char)tolower(c); });
     return e;
+}
+
+/* The formats of single tracks, the simplest to read first; -1: not one. */
+int format_rank(const std::string &ext)
+{
+    static const char *const EXT[] = {".wav", ".aiff", ".aif", ".aifc", ".flac", ".m4a"};
+    for (int i = 0; i < (int)(sizeof(EXT) / sizeof(EXT[0])); i++)
+        if (ext == EXT[i]) return i;
+    return -1;
+}
+
+bool same_track(const std::string &a, const std::string &b)
+{
+    return fs::path(a).stem() == fs::path(b).stem();
+}
+
+bool by_name(const std::string &a, const std::string &b)
+{
+    const auto key = [](const std::string &s) {
+        return std::make_tuple(fs::path(s).stem().string(), format_rank(ext_of(s)), s);
+    };
+    return key(a) < key(b);
 }
 
 }  // namespace
@@ -40,15 +63,17 @@ bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out,
         for (const auto &e : fs::directory_iterator(p, ec)) {
             if (e.path().filename().string()[0] == '.') continue;
             const std::string x = ext_of(e.path());
-            if (x == ".wav" || x == ".flac") tracks.push_back(e.path().string());
+            if (format_rank(x) >= 0) tracks.push_back(e.path().string());
             else if (x == ".w64") albums.push_back(e.path().string());
         }
         auto &pick = tracks.empty() ? albums : tracks;
         if (ec || pick.empty()) {
-            err = p + ": " + (ec ? ec.message() : "no WAV, FLAC or W64 files");
+            err = p + ": " + (ec ? ec.message() : "no WAV, FLAC, AIFF, M4A or W64 files");
             return false;
         }
-        std::sort(pick.begin(), pick.end());
+        std::sort(pick.begin(), pick.end(), by_name);
+        /* The same track in several formats plays once. */
+        pick.erase(std::unique(pick.begin(), pick.end(), same_track), pick.end());
         files.insert(files.end(), pick.begin(), pick.end());
     }
     for (const auto &f : files) {
@@ -183,6 +208,9 @@ void player::run()
                 }
                 announce();
             }
+            if (audio_damaged(a) > 0)
+                fprintf(stderr, "ravenna-tx: %s: silence in place of %llu damaged packets\n",
+                        tracks_[i].path.c_str(), (unsigned long long)audio_damaged(a));
             audio_close(a);
         }
         if (w + held == before) break;      /* nothing playable: do not spin */

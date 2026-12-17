@@ -11,6 +11,7 @@ PREFIX   ?= /usr/local
 
 BUILD := build
 RX    := ../receiver/src
+ALAC  := ../third_party/alac
 DEFS  := -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Isrc -I$(RX) -MMD -MP
 C     := $(CC) $(CFLAGS) $(WARN) -std=c11 $(DEFS)
 CPP   := $(CXX) $(CXXFLAGS) $(WARN) -std=c++17 -pthread $(DEFS)
@@ -29,7 +30,9 @@ CORRECT := $(BUILD)/correct-none.o
 CORRECT_TEST := correct_test-none
 endif
 
-CORE  := $(addprefix $(BUILD)/,audio_file.o ptp_track.o rtp_out.o rtp.o unicast.o mix.o player.o speakers.o) $(CORRECT)
+CORE  := $(addprefix $(BUILD)/,audio_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o mix.o player.o speakers.o) \
+         $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
+         $(CORRECT)
 TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
@@ -66,6 +69,16 @@ $(FIR_LIB): FORCE
 	$(MAKE) -C $(CONVOLVER) BUILD=$(FIR_DIR) $@
 FORCE:
 
+# Apple's decoder, as it came: without our warnings.
+$(BUILD)/alac/%.o: $(ALAC)/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -w -DTARGET_RT_LITTLE_ENDIAN=1 -c $< -o $@
+$(BUILD)/alac/%.o: $(ALAC)/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -w -DTARGET_RT_LITTLE_ENDIAN=1 -c $< -o $@
+
+$(BUILD)/m4a.o: m4a.cpp | $(BUILD)
+	$(CPP) -isystem $(ALAC) -c $< -o $@
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(C) -c $< -o $@
 $(BUILD)/%.o: %.cpp | $(BUILD)

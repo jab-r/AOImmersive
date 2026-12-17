@@ -53,13 +53,13 @@ std::vector<std::string> mask_speakers(uint32_t mask, int channels)
     };
     /* In 5.1 the surround pair may be marked as "back" or as "side"; both
      * mean the one surround pair, which a 7.1 room plays from the sides. */
-    if ((mask & 0x634u) == 0x034u) mask = (mask & ~0x30u) | 0x600u;
+    const bool one_pair = (mask & 0x634u) == 0x034u;
 
     std::vector<std::string> v;
     for (int b = 0; b < 32; b++) {
         if (!(mask >> b & 1u)) continue;
         if (b >= 18 || NAMES[b][0] == 0) return {};
-        v.emplace_back(NAMES[b]);
+        v.emplace_back(NAMES[one_pair && (b == 4 || b == 5) ? b + 5 : b]);
     }
     if ((int)v.size() != channels) return {};
     return v;

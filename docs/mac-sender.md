@@ -4,7 +4,7 @@ ALL RIGHTS RESERVED
 -->
 # The Mac sender
 
-`ravenna-tx` sends WAV, W64 or FLAC files or a test tone from a Mac as mono Ravenna / AES67 streams, one multicast group per speaker.
+`ravenna-tx` sends WAV, W64, AIFF, FLAC or Apple Lossless (M4A) files or a test tone from a Mac as mono Ravenna / AES67 streams, one multicast group per speaker.
 The groups and stream names match what `driver/provision.sh` sets up on Linux, so a receiver does not care which sender it hears.
 
 **Status: step 1 of 3. It works on one Mac; it has not been tried on a network.**
@@ -39,8 +39,12 @@ Use a wired interface.
 Over Wi-Fi, PTP packets took up to 318 ms longer than the fastest one, 159 ms in the median, probably because the access point holds multicast back.
 The PTP follower needs under 2 ms and never locked.
 
-Files can be 16-bit or 24-bit WAV or W64, or FLAC of up to 24 bits, at 44.1 or 48 kHz and their multiples up to 384 kHz.
+Files can be 16-bit or 24-bit WAV or W64, 16-bit to 24-bit AIFF or AIFF-C, or FLAC or Apple Lossless (M4A) of up to 24 bits, at 44.1 or 48 kHz and their multiples up to 384 kHz.
 Other sample formats are refused, because they cannot be sent as 24-bit without changing sample values.
+A damaged packet in an Apple Lossless file, about 0.1 seconds at 44.1 kHz, becomes silence and is reported at the end of the track.
+M4A files with AAC, which is lossy, and copy-protected ones are refused too.
+AIFF files of more than three channels have no speaker names here; give a channel count as the layout, which copies by position.
+If a folder has the same track in several formats, it plays once, from the first of WAV, AIFF, FLAC and M4A.
 Several files, or a folder in name order, play without gaps; they must share one sample rate and channel layout.
 
 `--unicast` serves receivers on Wi-Fi, as in the Linux sender; see [`receiver.md`](receiver.md), "When the hardware falls short".
@@ -121,6 +125,9 @@ Loopback on one Mac (M1 Max, macOS 27), 2026-12-15, with the test grandmaster ru
 | 2 | 352.8 kHz, 24-bit (the DSD128 DoP rate) | 7,056,384 | 0 |
 
 - **Real music:** one whole track from each of 12 albums (7.1.4 WAV, 7.1 FLAC, 192 kHz quad FLAC) decoded to the same samples as ffmpeg, and so did the first 20 seconds of a 9.4 GB W64.
+- **AIFF and Apple Lossless, on Linux:** one track from each of 60 albums and 499 more from the same library, at 44.1 to 192 kHz.
+  542 came out with the same samples as ffmpeg; 9 were damaged, which ffmpeg reported too, 3 were AAC, and 5 could not be opened over the share.
+  The Mac build with these formats has not been tried.
 - **Real music, sent:** 90 seconds of a 7.1.4 album from a network share into a 9.1.6 layout, across a track change, and 30 seconds of 192 kHz quad FLAC.
   All 90.6 million samples matched a reference that ffmpeg had put in order by channel name, with no underruns.
 - **Fold-down:** 60 seconds of a 7.1.4 track into 7.1, 5.1 and stereo matched the same sums done by ffmpeg in double precision, apart from the dither (0.5 LSB RMS, 1.5 LSB at most).
@@ -137,7 +144,7 @@ Loopback on one Mac (M1 Max, macOS 27), 2026-12-15, with the test grandmaster ru
 
 ```sh
 mac/build/ptp-track-test      # clock tracker against a simulated crystal
-mac/build/audio-file-test     # every sample value through the WAV, W64 and FLAC readers
+mac/build/audio-file-test sender/test   # every sample value through the WAV, W64, AIFF, FLAC and M4A readers
 mac/build/speakers-test       # file channels reach the right speakers
 mac/build/mix-test sender/rooms/example.conf   # room file and fold-down arithmetic
 mac/build/audio-dump list DIR # what would be played, with format and speakers
@@ -153,6 +160,7 @@ A firewall such as Little Snitch has to allow `ptp-test-master`, `ravenna-tx` an
 `mac/` and `sender/` are GPLv3 like the rest of this repository.
 RAVENNAKIT is AGPLv3 and libASPL (for the sound card, not used yet) is MIT; both are unmodified submodules.
 libFLAC is BSD-licensed.
+Apple's lossless decoder, in `third_party/alac` with one change, is under the Apache License 2.0, which GPLv3 allows.
 GPLv3 section 13 allows the combination; the built `ravenna-tx` as a whole also carries the AGPL's network clause.
 Nothing on the Linux side uses RAVENNAKIT.
 The code shared with the Linux sender (see [`linux-sender.md`](linux-sender.md)) is in `sender/src`.

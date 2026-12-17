@@ -83,6 +83,9 @@ int main(int argc, char **argv)
             } else if (fwrite(b.data(), (size_t)in.channels * 3, (size_t)n, stdout) != (size_t)n) return 1;
             left -= (uint64_t)n;
         }
+        if (audio_damaged(f) > 0)
+            fprintf(stderr, "audio-dump: %s: silence in place of %llu damaged packets\n",
+                    t.path.c_str(), (unsigned long long)audio_damaged(f));
         audio_close(f);
         if (n < 0) {
             fprintf(stderr, "audio-dump: %s: read error\n", t.path.c_str());

@@ -4,6 +4,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "audio_file.h"
 
+#include "m4a.h"
+
 #include <FLAC/metadata.h>
 #include <FLAC/stream_decoder.h>
 
@@ -14,14 +16,17 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 struct audio_file {
     struct audio_info info;
-    /* WAV and W64 */
     FILE    *fp;
+    /* WAV, W64 and AIFF */
     uint64_t left;                 /* frames not read yet */
     int      bytes;                /* per sample */
-    /* FLAC */
+    int      big;                  /* most significant byte first */
+    /* FLAC and Apple Lossless: one of these */
     FLAC__StreamDecoder *dec;
-    uint8_t *block;                /* the decoded block, as L24 */
-    size_t   block_cap;
+    struct m4a *m4a;
+    const uint8_t *block;          /* the decoded block, as L24 */
+    uint8_t *flac_block;
+    size_t   flac_cap;
     long     block_frames, block_pos;
     int      failed;
     int      have_info;
@@ -104,7 +109,7 @@ io:
     return -1;
 }
 
-static long read_wav(struct audio_file *f, uint8_t *out, long frames)
+static long read_pcm(struct audio_file *f, uint8_t *out, long frames)
 {
     if ((uint64_t)frames > f->left) frames = (long)f->left;
     if (frames == 0) return 0;
@@ -115,13 +120,99 @@ static long read_wav(struct audio_file *f, uint8_t *out, long frames)
     if (fread(in, b, n, f->fp) != n) return -1;
     for (size_t i = 0; i < n; i++) {
         const uint8_t *s = in + i * b;
-        const uint8_t hi = s[b - 1], mid = s[b - 2], lo = b == 3 ? s[0] : 0;
+        const uint8_t hi = f->big ? s[0] : s[b - 1], mid = f->big ? s[1] : s[b - 2];
+        const uint8_t lo = b == 2 ? 0 : f->big ? s[2] : s[0];
         out[i * 3 + 0] = hi;
         out[i * 3 + 1] = mid;
         out[i * 3 + 2] = lo;
     }
     f->left -= (uint64_t)frames;
     return frames;
+}
+
+/* ---- AIFF ------------------------------------------------------------- */
+
+static uint64_t be(const uint8_t *p, int n)
+{
+    uint64_t v = 0;
+    while (n--) v = v << 8 | *p++;
+    return v;
+}
+
+static int parse_comm(struct audio_file *f, const uint8_t *c, size_t len, int aifc,
+                      uint64_t *frames, char *err, size_t err_len)
+{
+    f->info.channels = (int)be(c, 2);
+    *frames = be(c + 2, 4);
+    f->info.bits = (int)be(c + 6, 2);
+    /* The rate is an 80-bit float: exponent, then 64 bits from 1.0 down. */
+    const int exp = (int)be(c + 8, 2) - 16383;
+    const uint64_t frac = be(c + 10, 8);
+    f->info.rate_hz = exp >= 0 && exp < 31 ? (int)(frac >> (63 - exp)) : 0;
+    f->big = 1;
+    if (aifc) {
+        if (len < 22) f->info.bits = 0;
+        else if (memcmp(c + 18, "sowt", 4) == 0) f->big = 0;
+        else if (memcmp(c + 18, "NONE", 4) != 0 && memcmp(c + 18, "twos", 4) != 0
+                 && memcmp(c + 18, "in24", 4) != 0) f->info.bits = 0;
+    }
+    /* Fewer bits sit at the top of whole bytes, with zeros below. */
+    if (f->info.bits < 16 || f->info.bits > 24) {
+        snprintf(err, err_len, "only 16-bit to 24-bit PCM is supported");
+        return -1;
+    }
+    if (f->info.channels < 1 || f->info.rate_hz < 1) {
+        snprintf(err, err_len, "bad format chunk");
+        return -1;
+    }
+    f->bytes = (f->info.bits + 7) / 8;
+    /* AIFF defines these; with more channels the order is not certain. */
+    static const uint32_t mask[4] = { 0, 0x4, 0x3, 0x7 };
+    f->info.mask = f->info.channels <= 3 ? mask[f->info.channels] : 0;
+    return 0;
+}
+
+/* Leaves the file at the first sample. The format may come after the audio. */
+static int open_aiff(struct audio_file *f, int aifc, char *err, size_t err_len)
+{
+    uint64_t pos = 12, start = 0, bytes = 0, frames = 0;
+    uint8_t c[32];
+
+    if (fseeko(f->fp, 0, SEEK_END) != 0) goto io;
+    const uint64_t size = (uint64_t)ftello(f->fp);
+
+    while (pos + 8 <= size && (start == 0 || f->bytes == 0)) {
+        if (fseeko(f->fp, (off_t)pos, SEEK_SET) != 0 || fread(c, 8, 1, f->fp) != 1) goto io;
+        uint64_t len = be(c + 4, 4);
+        const uint64_t avail = size - pos - 8;
+        if (memcmp(c, "COMM", 4) == 0 && len >= 18 && len <= avail) {
+            const size_t n = len < sizeof(c) ? (size_t)len : sizeof(c);
+            if (fread(c, n, 1, f->fp) != 1) goto io;
+            if (parse_comm(f, c, n, aifc, &frames, err, err_len) != 0) return -1;
+        } else if (memcmp(c, "SSND", 4) == 0 && len >= 8 && avail >= 8) {
+            if (fread(c, 8, 1, f->fp) != 1) goto io;
+            const uint64_t skip = 8 + be(c, 4);
+            if (len > avail) len = avail;     /* cut-off file */
+            if (skip >= len) break;
+            start = pos + 8 + skip;
+            bytes = len - skip;
+        }
+        pos += 8 + len + (len & 1);
+    }
+    if (start != 0 && f->bytes != 0) {
+        f->left = bytes / (uint64_t)(f->info.channels * f->bytes);
+        if (f->left > frames) f->left = frames;
+        f->info.frames = f->left;
+        if (f->left != 0) {
+            if (fseeko(f->fp, (off_t)start, SEEK_SET) != 0) goto io;
+            return 0;
+        }
+    }
+    snprintf(err, err_len, "no usable audio data");
+    return -1;
+io:
+    snprintf(err, err_len, "read error: %s", errno ? strerror(errno) : "cut off");
+    return -1;
 }
 
 /* ---- FLAC ------------------------------------------------------------- */
@@ -139,14 +230,15 @@ static FLAC__StreamDecoderWriteStatus flac_write(const FLAC__StreamDecoder *d,
     if (ch != f->info.channels || (int)fr->header.bits_per_sample != f->info.bits
         || (int)fr->header.sample_rate != f->info.rate_hz)
         return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
-    if (need > f->block_cap) {
-        uint8_t *p = realloc(f->block, need);
+    if (need > f->flac_cap) {
+        uint8_t *p = realloc(f->flac_block, need);
         if (!p) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
-        f->block = p;
-        f->block_cap = need;
+        f->flac_block = p;
+        f->flac_cap = need;
     }
     const int shift = 24 - f->info.bits;
-    uint8_t *o = f->block;
+    uint8_t *o = f->flac_block;
+    f->block = o;
     for (long i = 0; i < n; i++) {
         for (int c = 0; c < ch; c++) {
             const uint32_t v = (uint32_t)buf[c][i] << shift;
@@ -218,15 +310,31 @@ static int open_flac(struct audio_file *f, const char *path, char *err, size_t e
     return 0;
 }
 
-static long read_flac(struct audio_file *f, uint8_t *out, long frames)
+/* ---- common ----------------------------------------------------------- */
+
+/* Decode the next block, which may turn out empty. 0 at the end, -1 on error. */
+static int next_block(struct audio_file *f)
+{
+    if (f->m4a) {
+        const long n = m4a_next(f->m4a, &f->block);
+        if (n <= 0) return (int)n;
+        f->block_frames = n;
+        return 1;
+    }
+    if (FLAC__stream_decoder_get_state(f->dec) == FLAC__STREAM_DECODER_END_OF_STREAM) return 0;
+    return FLAC__stream_decoder_process_single(f->dec) && !f->failed ? 1 : -1;
+}
+
+static long read_blocks(struct audio_file *f, uint8_t *out, long frames)
 {
     const size_t row = (size_t)f->info.channels * 3;
     long done = 0;
     while (done < frames) {
         if (f->block_pos == f->block_frames) {
             f->block_pos = f->block_frames = 0;
-            if (FLAC__stream_decoder_get_state(f->dec) == FLAC__STREAM_DECODER_END_OF_STREAM) break;
-            if (!FLAC__stream_decoder_process_single(f->dec) || f->failed) return -1;
+            const int rc = next_block(f);
+            if (rc < 0) return -1;
+            if (rc == 0) break;
             continue;
         }
         long n = f->block_frames - f->block_pos;
@@ -237,8 +345,6 @@ static long read_flac(struct audio_file *f, uint8_t *out, long frames)
     }
     return done;
 }
-
-/* ---- common ----------------------------------------------------------- */
 
 struct audio_file *audio_open(const char *path, struct audio_info *info,
                               char *err, size_t err_len)
@@ -261,12 +367,18 @@ struct audio_file *audio_open(const char *path, struct audio_info *info,
         rc = open_wav(f, 0, err, err_len);
     } else if (got == sizeof(h) && memcmp(h, w64_riff, 16) == 0 && memcmp(h + 24, "wave", 4) == 0) {
         rc = open_wav(f, 1, err, err_len);
+    } else if (got >= 12 && memcmp(h, "FORM", 4) == 0
+               && (memcmp(h + 8, "AIFF", 4) == 0 || memcmp(h + 8, "AIFC", 4) == 0)) {
+        rc = open_aiff(f, h[11] == 'C', err, err_len);
+    } else if (got >= 12 && memcmp(h + 4, "ftyp", 4) == 0) {
+        f->m4a = m4a_open(f->fp, &f->info, err, err_len);
+        rc = f->m4a ? 0 : -1;
     } else if (got >= 4 && (memcmp(h, "fLaC", 4) == 0 || memcmp(h, "ID3", 3) == 0)) {
         fclose(f->fp);
         f->fp = NULL;
         rc = open_flac(f, path, err, err_len);
     } else {
-        snprintf(err, err_len, "not a WAV, W64 or FLAC file");
+        snprintf(err, err_len, "not a WAV, W64, AIFF, FLAC or M4A file");
         rc = -1;
     }
     if (rc != 0) goto fail;
@@ -279,7 +391,12 @@ fail:
 
 long audio_read(struct audio_file *f, uint8_t *out, long frames)
 {
-    return f->dec ? read_flac(f, out, frames) : read_wav(f, out, frames);
+    return f->dec || f->m4a ? read_blocks(f, out, frames) : read_pcm(f, out, frames);
+}
+
+uint64_t audio_damaged(const struct audio_file *f)
+{
+    return f->m4a ? m4a_damaged(f->m4a) : 0;
 }
 
 void audio_close(struct audio_file *f)
@@ -287,6 +404,7 @@ void audio_close(struct audio_file *f)
     if (!f) return;
     if (f->fp) fclose(f->fp);
     if (f->dec) FLAC__stream_decoder_delete(f->dec);
-    free(f->block);
+    m4a_close(f->m4a);
+    free(f->flac_block);
     free(f);
 }

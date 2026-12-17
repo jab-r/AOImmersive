@@ -44,6 +44,7 @@ int main()
     check("5.1 file, side", join(mask_speakers(0x60F, 6)), "L R C LFE Lss Rss");
     check("quad file, side", join(mask_speakers(0x603, 4)), "L R Lss Rss");
     check("quad file, back", join(mask_speakers(0x33, 4)), "L R Lrs Rrs");
+    check("7.1 file with wides", join(mask_speakers(0xFF, 8)), "L R C LFE Lss Rss Lw Rw");
     check("no mask", join(mask_speakers(0, 12)), "");
     check("mask with a speaker we do not name", join(mask_speakers(0x70F, 7)), "");
     check("7.1.4 in stream order", join(in_stream_order(mask_speakers(0x2D63F, 12))),

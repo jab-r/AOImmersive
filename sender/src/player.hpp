@@ -20,10 +20,10 @@ struct track {
     audio_info info;
 };
 
-/* Expand files and folders into a list of tracks. A folder gives its WAV and
- * FLAC files in name order; W64 files there are usually the whole album in
- * one piece, so they are used only if there is nothing else. Every track
- * must have the same rate, channel count and speaker mask as the first.
+/* Expand files and folders into a list of tracks. A folder gives its WAV,
+ * AIFF, FLAC and M4A files in name order, each track once if it is there in
+ * several formats; W64 files there are usually the whole album in one piece,
+ * so they are used only if there is nothing else. Every track must have the same rate, channel count and speaker mask as the first.
  * Returns false with a reason in `err`. */
 bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out, std::string &err);
 

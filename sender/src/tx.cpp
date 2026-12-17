@@ -2,8 +2,8 @@
 Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
-/* ravenna-tx: send WAV, W64 or FLAC files or a test tone as mono Ravenna /
- * AES67 streams, one multicast group per speaker.
+/* ravenna-tx: send WAV, W64, AIFF, FLAC or M4A files or a test tone as mono
+ * Ravenna / AES67 streams, one multicast group per speaker.
  *
  * Each packet is sent at the PTP time in its own timestamp, with the sample
  * values untouched unless a room file asks for a fold-down or a correction. Nothing is resampled: the PTP clock decides how fast the
@@ -91,8 +91,8 @@ void usage(FILE *f, const tx_platform &pf)
     fprintf(f,
         "usage: ravenna-tx --iface IF [options] FILE|FOLDER...\n"
         "       ravenna-tx --iface IF [options] --tone HZ\n"
-        "Files are 16-bit or 24-bit WAV, W64 or FLAC. Several files, or a folder,\n"
-        "play without gaps.\n"
+        "Files are 16-bit or 24-bit WAV, W64, AIFF, FLAC or Apple Lossless (M4A).\n"
+        "Several files, or a folder, play without gaps.\n"
         "\n"
         "  --iface IF         network interface, e.g. en0 or eth0\n"
         "  --loop             repeat the files until stopped\n"
