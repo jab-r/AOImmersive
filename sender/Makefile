@@ -101,6 +101,7 @@ check-stream: $(BUILD)/ravenna-tx $(TOOLS)
 check-receiver: $(BUILD)/ravenna-tx $(TOOLS)
 	$(MAKE) -C ../receiver
 	test/receiver_test.sh
+	test/rate_test.sh
 
 # Several receivers against each other, one behind a pretend Wi-Fi link. As root.
 check-phase: $(BUILD)/ravenna-tx

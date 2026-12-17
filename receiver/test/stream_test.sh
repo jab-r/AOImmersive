@@ -47,7 +47,7 @@ export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf:$tmp/asound.conf"
 # start N GROUPS: a receiver recording to rec N
 start() {
     rm -f "$tmp/rec$1.raw"
-    "$build/ravenna-rx" --iface "$iface" --dac "rec$1" --group "$2" --sync none \
+    "$build/ravenna-rx" --iface "$iface" --dac "rec$1" --group "$2" --rate 48000 --sync none \
         --link-offset-ms "$offset" --latency-us $((offset * 2000)) \
         2> "$tmp/rx$1.log" &
     pids="$pids $!"

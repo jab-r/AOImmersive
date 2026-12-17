@@ -6,8 +6,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * Ravenna / AES67 streams, one multicast group per speaker.
  *
  * Each packet is sent at the PTP time in its own timestamp, with the sample
- * values untouched unless a room file asks for a fold-down or a correction. Nothing is resampled: the PTP clock decides how fast the
- * file is read. */
+ * values untouched unless a room file asks for a fold-down or a correction.
+ * Nothing is resampled: the PTP clock decides how fast the file is read, and
+ * when the next file has another rate, the streams pause and change to it. */
 
 #include "tx.hpp"
 
@@ -25,6 +26,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
@@ -59,6 +61,8 @@ constexpr uint64_t START_DELAY_NS = 50000000;   /* first packet after a (re)star
 constexpr int64_t LATE_NS = 1000000;            /* counted as late */
 constexpr int64_t RESYNC_NS = 20000000;         /* too late to catch up: restart */
 constexpr double PTP_LOST_S = 5.0;
+constexpr uint64_t PAUSE_NS = 500000000ull;     /* for receivers to play out, before a change of format */
+constexpr double LEAD_IN_S = 2.0;       /* for them to find the rate, and for the DAC to settle */
 constexpr int PLATFORM_OPT = 1000;
 
 std::atomic<bool> g_stop{false};
@@ -83,7 +87,7 @@ struct options {
     bool loopback = false;
     int unicast_port = 0;    /* 0: off */
     double seconds = 0.0;
-    double lead_in_s = 1.0;
+    double lead_in_s = LEAD_IN_S;
 };
 
 void usage(FILE *f, const tx_platform &pf)
@@ -92,7 +96,8 @@ void usage(FILE *f, const tx_platform &pf)
         "usage: ravenna-tx --iface IF [options] FILE|FOLDER...\n"
         "       ravenna-tx --iface IF [options] --tone HZ\n"
         "Files are 16-bit or 24-bit WAV, W64, AIFF, FLAC or Apple Lossless (M4A).\n"
-        "Several files, or a folder, play without gaps.\n"
+        "Several files, or a folder, play without gaps, except where the sample rate\n"
+        "or the channels change: there the streams pause for 2.5 seconds.\n"
         "\n"
         "  --iface IF         network interface, e.g. en0 or eth0\n"
         "  --loop             repeat the files until stopped\n"
@@ -270,20 +275,36 @@ private:
     double step_ = 0.0, amp_ = 0.0, phase_ = 0.0;
 };
 
-void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &src, tx_platform &clk)
+struct totals {
+    unsigned long long packets = 0, late = 0, restarts = 0, underruns = 0;
+    double seconds = 0.0;      /* of audio sent */
+    uint64_t ended_ns = 0;     /* host time; 0: nothing sent yet */
+};
+
+/* Send one source to its end. After another one, that is a change of format. */
+void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &src, tx_platform &clk,
+                 totals &sum)
 {
+    const bool change = sum.ended_ns != 0;
     const auto rate = (uint64_t)o.rate_hz;
     const auto frames = (uint64_t)out.frames;
     const uint64_t max_packets = o.seconds > 0.0
-        ? (uint64_t)std::ceil(o.seconds * o.rate_hz / (double)frames) : 0;
-    uint64_t lead_in = (uint64_t)std::ceil(o.lead_in_s * o.rate_hz / (double)frames);
+        ? (uint64_t)std::ceil(std::max(0.0, o.seconds - sum.seconds) * o.rate_hz / (double)frames) : 0;
+    if (o.seconds > 0.0 && max_packets == 0) return;
+    const double lead_in_s = change ? std::max(o.lead_in_s, LEAD_IN_S) : o.lead_in_s;
+    uint64_t lead_in = (uint64_t)std::ceil(lead_in_s * o.rate_hz / (double)frames);
     static uint8_t payload[RTP_OUT_MAX_CH][RTP_OUT_MAX_FRAMES * 3];
+    memset(payload, 0, sizeof(payload));
 
     if (host_make_thread_realtime(samples_to_ns(frames, rate)) != 0)
         fprintf(stderr, "ravenna-tx: could not get real-time priority; packets may be late\n");
 
-    printf("ravenna-tx: waiting for PTP\n");
+    if (!change) printf("ravenna-tx: waiting for PTP\n");
     fflush(stdout);
+    while (change && !g_stop.load() && host_now_ns() - sum.ended_ns < PAUSE_NS) {
+        clk.poll();
+        usleep(1000);
+    }
     uint64_t t_wait = host_now_ns();
     while (!g_stop.load() && !(clk.track.locked && src.ready())) {
         clk.poll();
@@ -296,10 +317,12 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
         }
     }
     if (g_stop.load()) return;
-    printf("ravenna-tx: PTP locked, this machine's clock %+.2f ppm against it; sending\n",
-           -clk.track.rate * 1e6);
+    if (change) printf("ravenna-tx: now at %d Hz, %d samples per packet\n", o.rate_hz, out.frames);
+    else printf("ravenna-tx: PTP locked, this machine's clock %+.2f ppm against it; sending\n",
+                -clk.track.rate * 1e6);
     fflush(stdout);
 
+    uni.set_rate(o.rate_hz, out.frames);
     uni.set_clock(clk.track);
 
     uint64_t n = 0;            /* sample count since the PTP epoch */
@@ -359,11 +382,12 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
             worst_ns = 0;
         }
     }
-    if (uni.errors())
-        printf("ravenna-tx: %llu packets to --from receivers could not be sent\n", uni.errors());
-    printf("ravenna-tx: done: packets=%llu late=%llu restarts=%llu underruns=%llu send_errors=%llu%s%s\n",
-           packets, late, restarts, underruns, (unsigned long long)out.send_errors,
-           out.send_errors ? ", last: " : "", out.send_errors ? strerror(out.last_errno) : "");
+    sum.packets += packets;
+    sum.late += late;
+    sum.restarts += restarts;
+    sum.underruns += underruns;
+    sum.seconds += (double)(packets * frames) / o.rate_hz;
+    sum.ended_ns = host_now_ns();
 }
 
 std::string address(in_addr a)
@@ -392,6 +416,98 @@ in_addr interface_address(const std::string &iface)
     return a;
 }
 
+/* Tracks that follow each other without a gap. */
+using part = std::vector<track>;
+
+std::vector<part> split(const std::vector<track> &tracks)
+{
+    std::vector<part> v;
+    for (const track &t : tracks) {
+        if (v.empty() || !same_format(v.back()[0].info, t.info)) v.emplace_back();
+        v.back().push_back(t);
+    }
+    return v;
+}
+
+bool numbered(const std::string &layout)
+{
+    return !layout.empty() && layout.find_first_not_of("0123456789") == std::string::npos;
+}
+
+/* Which file channels go to which speaker, and the room correction. If `room`
+ * is empty, these files decide it. Ends the program if they cannot be played. */
+void make_plan(const options &o, const room_config &cfg, const part &tracks,
+               std::vector<std::string> &room, mix_plan &plan, std::unique_ptr<block_filter> &filter)
+{
+    const audio_info &info = tracks[0].info;
+    const std::string where = tracks[0].path + ": ";
+    if (packet_frames(info.rate_hz) == 0)
+        tx_die(where + "unsupported sample rate " + std::to_string(info.rate_hz));
+    std::vector<std::string> from = mask_speakers(info.mask, info.channels);
+    if (from.empty()) {
+        /* The file does not name its speakers. */
+        if (room.empty()) room = layout_speakers(std::to_string(info.channels));
+        if ((int)room.size() != info.channels)
+            tx_die(where + "has " + std::to_string(info.channels) + " channels and does not say which "
+                "speakers they are; --layout must have the same number");
+        from = room;
+        plan.notes.push_back("the file does not name its speakers; assuming the order of the streams");
+    } else if (room.empty()) {
+        room = in_stream_order(from);
+    } else if (numbered(o.layout)) {
+        from = layout_speakers(std::to_string(info.channels));    /* by position */
+    }
+    const bool correct = !cfg.correction.empty();
+    std::string err;
+    room_config folds = cfg;
+    if (correct) {                   /* the level is set with the filters */
+        folds.auto_headroom = false;
+        folds.headroom_db = 0.0;
+    }
+    auto notes = plan.notes;
+    if (!mix_make(folds, from, room, plan, err)) {
+        if (!o.room.empty()) tx_die(where + err);
+        tx_die(where + "has speakers that " + (o.layout.empty() ? "the first file" : "layout " + o.layout)
+               + " does not; use --room FILE to say where they should go (see rooms/example.conf)");
+    }
+    plan.notes.insert(plan.notes.begin(), notes.begin(), notes.end());
+    if (!correct) return;
+    filter = correct_make(cfg, tracks, plan.rows, room, plan.notes, err);
+    if (!filter) tx_die(err);
+}
+
+/* A part that is being read and played. */
+struct playing {
+    mix_plan plan;
+    std::unique_ptr<block_filter> filter;
+    std::unique_ptr<player> play;       /* after filter, so it goes first */
+    std::unique_ptr<mixer> mix;
+    int file_channels = 0;
+
+    void start(const part &tracks, bool loop)
+    {
+        const int speakers = (int)plan.rows.size();
+        file_channels = tracks[0].info.channels;
+        auto rows = plan.rows;
+        if (filter) {            /* the player's channels are the room's already */
+            file_channels = speakers;
+            for (int i = 0; i < speakers; i++) rows[(size_t)i] = {{i, 1.0}};
+        }
+        play = std::make_unique<player>(tracks, loop, filter.get());
+        mix = std::make_unique<mixer>(rows, file_channels);
+    }
+
+    void print() const
+    {
+        for (const auto &n : plan.notes) printf("ravenna-tx: %s\n", n.c_str());
+        if (plan.level_db != 0.0)
+            printf("ravenna-tx: every speaker %+.1f dB to make room for the mix\n", plan.level_db);
+        fflush(stdout);
+    }
+
+    uint64_t clipped() const { return (mix ? mix->clipped() : 0) + (filter ? filter->clipped() : 0); }
+};
+
 }  // namespace
 
 int tx_main(int argc, char **argv, tx_platform &pf)
@@ -404,64 +520,45 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         if (!room_load(o.room, cfg_room, err)) tx_die(err);
         if (o.layout.empty()) o.layout = cfg_room.layout;
     }
-    std::vector<track> tracks;
-    std::vector<std::string> room, from;
-    if (!o.paths.empty()) {
-        std::string err;
-        if (!find_tracks(o.paths, tracks, err)) tx_die(err);
-        o.rate_hz = tracks[0].info.rate_hz;
-        from = mask_speakers(tracks[0].info.mask, tracks[0].info.channels);
-    }
+    std::vector<std::string> room;
     if (!o.layout.empty()) {
         room = layout_speakers(o.layout);
         if (room.empty()) tx_die("unknown layout " + o.layout);
     }
-    mix_plan plan;
-    const bool correct = !cfg_room.correction.empty() && !tracks.empty();
-    if (correct) {
-        if (!o.layout.empty() && o.layout.find_first_not_of("0123456789") == std::string::npos)
+    std::vector<part> parts;
+    auto now = std::make_unique<playing>();
+    if (!o.paths.empty()) {
+        std::vector<track> tracks;
+        std::string err;
+        if (!find_tracks(o.paths, tracks, err)) tx_die(err);
+        if (!cfg_room.correction.empty() && numbered(o.layout))
             tx_die("room correction needs a layout with speaker names, not a channel count");
-    } else if (!cfg_room.correction.empty()) {
-        printf("ravenna-tx: the tone is sent without room correction\n");
-    }
-    if (!tracks.empty()) {
-        const int n = tracks[0].info.channels;
-        if (from.empty()) {
-            /* The file does not name its speakers. */
-            if (room.empty()) room = layout_speakers(std::to_string(n));
-            if ((int)room.size() != n)
-                tx_die("the file has " + std::to_string(n) + " channels and does not say which "
-                    "speakers they are; --layout must have the same number");
-            from = room;
-            printf("ravenna-tx: the file does not name its speakers; assuming the order below\n");
-        } else if (room.empty()) {
-            room = in_stream_order(from);
-        } else if (o.layout.find_first_not_of("0123456789") == std::string::npos) {
-            from = layout_speakers(std::to_string(n));    /* numbered streams: by position */
+        parts = split(tracks);
+        o.rate_hz = tracks[0].info.rate_hz;
+        make_plan(o, cfg_room, parts[0], room, now->plan, now->filter);
+
+        /* Whatever is wrong with later files should show now, not in the
+         * middle of the music. All files of one format are tried together. */
+        std::vector<part> formats;
+        for (size_t i = 1; i < parts.size(); i++) {
+            const auto it = std::find_if(formats.begin(), formats.end(), [&](const part &f) {
+                return same_format(f[0].info, parts[i][0].info);
+            });
+            if (it == formats.end()) formats.push_back(parts[i]);
+            else it->insert(it->end(), parts[i].begin(), parts[i].end());
         }
-        std::string err;
-        room_config folds = cfg_room;
-        if (correct) {                   /* the level is set with the filters */
-            folds.auto_headroom = false;
-            folds.headroom_db = 0.0;
+        for (const part &f : formats) {
+            playing trial;
+            make_plan(o, cfg_room, f, room, trial.plan, trial.filter);
         }
-        if (!mix_make(folds, from, room, plan, err))
-            tx_die(o.room.empty() ? "the album has speakers that layout " + o.layout
-                    + " does not; use --room FILE to say where they should go (see rooms/example.conf)"
-                    : err);
-    } else if (room.empty()) {
-        room = layout_speakers("9.1.6");
-    }
-    std::unique_ptr<block_filter> filter;
-    if (correct) {
-        std::string err;
-        filter = correct_make(cfg_room, tracks, plan.rows, room, plan.notes, err);
-        if (!filter) tx_die(err);
+    } else {
+        if (room.empty()) room = layout_speakers("9.1.6");
+        if (!cfg_room.correction.empty()) printf("ravenna-tx: the tone is sent without room correction\n");
+        if (packet_frames(o.rate_hz) == 0) tx_die("unsupported sample rate " + std::to_string(o.rate_hz));
+        if (o.tone_hz >= o.rate_hz / 2.0) tx_die("--tone is above half the sample rate");
     }
     const int channels = (int)room.size();
     const int frames = packet_frames(o.rate_hz);
-    if (frames == 0) tx_die("unsupported sample rate " + std::to_string(o.rate_hz));
-    if (tracks.empty() && o.tone_hz >= o.rate_hz / 2.0) tx_die("--tone is above half the sample rate");
 
     rtp_out_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -511,8 +608,8 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     for (size_t i = 0; i < session.streams.size(); i++) {
         const tx_stream &st = session.streams[i];
         printf("%-20s %s:%d", st.name.c_str(), address(st.group).c_str(), o.port);
-        if (!plan.rows.empty()) {
-            const auto &row = plan.rows[i];
+        if (!now->plan.rows.empty()) {
+            const auto &row = now->plan.rows[i];
             printf(row.empty() ? "  silent" : "  file channel");
             for (size_t k = 0; k < row.size(); k++)
                 printf("%s %d", k ? " +" : "", row[k].channel + 1);
@@ -522,22 +619,47 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     printf("ravenna-tx: %d x mono L24 at %d Hz, %d samples per packet, from %s (%s)\n",
            channels, o.rate_hz, frames, o.iface.c_str(), address(cfg.if_addr).c_str());
 
-    int file_channels = tracks.empty() ? 0 : tracks[0].info.channels;
-    auto rows = plan.rows;
-    if (filter) {            /* the player's channels are the room's already */
-        file_channels = channels;
-        for (int i = 0; i < channels; i++) rows[(size_t)i] = {{i, 1.0}};
+    if (parts.size() > 1)
+        printf("ravenna-tx: the rate or the channels change on the way, %zu in all\n", parts.size() - 1);
+    now->print();
+
+    totals sum;
+    uint64_t clipped = 0;
+    if (!parts.empty()) now->start(parts[0], o.loop && parts.size() == 1);
+    for (size_t i = 0; now; i++) {
+        if (i > 0) {
+            o.rate_hz = parts[i % parts.size()][0].info.rate_hz;
+            out.frames = packet_frames(o.rate_hz);
+            pf.rate_changed(o.rate_hz);
+            now->print();
+        }
+        source src(o, now->play.get(), now->mix.get(), now->file_channels);
+        std::atomic<bool> ended{false};
+        std::thread sender([&] {
+            send_stream(o, out, uni, src, pf, sum);
+            ended.store(true);
+        });
+        /* Get the next part ready while the last seconds of this one play. */
+        std::unique_ptr<playing> next;
+        if (i + 1 < parts.size() || (o.loop && parts.size() > 1)) {
+            while (!ended.load() && !now->play->loaded()) usleep(20000);
+            if (!g_stop.load()) {
+                const part &p = parts[(i + 1) % parts.size()];
+                next = std::make_unique<playing>();
+                make_plan(o, cfg_room, p, room, next->plan, next->filter);
+                next->start(p, false);
+            }
+        }
+        sender.join();
+        clipped += now->clipped();
+        const bool enough = o.seconds > 0.0 && sum.seconds >= o.seconds;
+        now = g_stop.load() || enough ? nullptr : std::move(next);
     }
-    std::unique_ptr<player> play;
-    if (!tracks.empty()) play = std::make_unique<player>(tracks, o.loop, filter.get());
-    for (const auto &n : plan.notes) printf("ravenna-tx: %s\n", n.c_str());
-    if (plan.level_db != 0.0)
-        printf("ravenna-tx: every speaker %+.1f dB to make room for the mix\n", plan.level_db);
-    mixer mix(rows, file_channels);
-    source src(o, play.get(), &mix, file_channels);
-    std::thread sender([&] { send_stream(o, out, uni, src, pf); });
-    sender.join();
-    const uint64_t clipped = mix.clipped() + (filter ? filter->clipped() : 0);
+    if (uni.errors())
+        printf("ravenna-tx: %llu packets to --from receivers could not be sent\n", uni.errors());
+    printf("ravenna-tx: done: packets=%llu late=%llu restarts=%llu underruns=%llu send_errors=%llu%s%s\n",
+           sum.packets, sum.late, sum.restarts, sum.underruns, (unsigned long long)out.send_errors,
+           out.send_errors ? ", last: " : "", out.send_errors ? strerror(out.last_errno) : "");
     if (clipped)
         printf("ravenna-tx: %llu samples clipped; raise headroom in the room file\n", (unsigned long long)clipped);
     rtp_out_close(&out);

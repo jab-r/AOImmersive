@@ -69,19 +69,41 @@ Use 25 ms or more with a USB DAC.
 
 In `make check` a simulated DAC of this kind is held within 12 µs, where one reading per packet gives up to 590 µs.
 
-Two things remain:
+One thing remains: the count is half a step old on average, so the DAC is heard a constant 0.5 ms or so off.
+DACs of one kind cancel; different ones need different link offsets.
 
-- The count is half a step old on average, so the DAC is heard a constant 0.5 ms or so off.
-  DACs of one kind cancel; different ones need different link offsets.
-- A receiver that is started while the stream is already playing begins 2 to 15 ms late on this DAC, and takes up to half a minute to slew into place.
-  Started before the stream, it begins within 0.6 ms.
-  A receiver that is left running takes the next album within 0.4 ms, and is within about 0.1 ms after two seconds.
+### The start
+
+A DAC does not start exactly when it is told to.
+This one is 0.3 to 0.6 ms late, and after a change between the 44.1 and 48 kHz families it runs on the wrong crystal for about 0.2 seconds, 9 % too fast or too slow, which puts it 20 ms out.
+
+So after every start the receiver waits until the DAC runs steadily, usually 0.3 seconds and up to 1.3 after a change of family, and then puts the whole error right in one step, by leaving out samples or putting in silence.
+From then on it only slews.
+`ravenna-tx` sends silence for that long, so the step is not heard.
+Where there is none, as when a receiver joins in the middle of a track or starts again after a dropout, it is a short skip.
+
+## When the sample rate changes
+
+Without `--rate` the receiver plays whatever rate the stream has, from 44.1 to 768 kHz, and follows when it changes.
+A multicast stream does not say what its rate is, so the receiver compares how fast the timestamps count with the arrival of the packets; 0.2 seconds are enough (`rate_find.c`).
+Until then it is silent, also after a pause at the same rate.
+With `--from` the sender says the rate.
+Then it opens the DAC anew.
+If the DAC does not do the rate, the receiver says so and stays silent until the next change.
+
+A sender that does not start with silence loses its first 0.2 seconds and more this way; give `--rate` for such a one.
+
+Measured on 2026-12-16 on the fitlet2 and the DAC above, 25 ms link offset, files of silence at 44.1, 96, 48, 192, 88.2, 384, 176.4, 352.8 and 44.1 kHz in a row: it followed every time without losing anything, and one second after the last step its phase error was at most 0.1 ms.
+The same held for albums one after the other and, four times out of four, for joining in the middle of a track.
+Changes of family took the longest, about 2 seconds in all.
+Nobody has listened to it yet.
 
 ## The correction is interpolation, not sample dropping
 
 The correction stage does what a DAC's oversampling filter does.
 It reconstructs the waveform between the input samples with a 128-tap Kaiser-windowed sinc filter and reads it off at instants that slide smoothly against the input grid.
 No sample is dropped or repeated, so the output has no step in it.
+The one exception is the single step after a start, above.
 
 The arithmetic is double precision.
 The result is requantised to 24 bits with TPDF dither.
@@ -322,7 +344,7 @@ Playout does not stop for want of a clock.
   Time runs on at the rate learned so far.
 - **The sender restarts.**
   The receiver keeps asking, looks the name up again, and joins in.
-  If the sample rate has changed it stops with exit code 3, to be started again.
+  If the sample rate has changed it goes on at the new one, unless `--rate` was given: then it stops with exit code 3.
 
 After a dropout the receiver skips ahead to the first audio that can still start on time.
 
@@ -392,7 +414,7 @@ With `--clock ptp` it uses only `CLOCK_TAI`: it plays anyway without alignment, 
 
 ```sh
 sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
-    --group 239.69.1.12 --channels 1 --rate 48000 \
+    --group 239.69.1.12 --channels 1 \
     --link-offset-ms 5
 ```
 
@@ -404,12 +426,13 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
 | `--clock` | `auto` (default): `CLOCK_TAI` while it agrees with the stream, else the stream's packets. `ptp`: only `CLOCK_TAI`. `sender`: the time asked from the sender, the default with `--from`. |
 | `--port` | UDP port, default 5004. |
-| `--channels`, `--rate` | Must match the stream. Defaults: 1 channel, 48000 Hz. Leave `--channels` out with several groups. |
+| `--channels` | Must match the stream. Default: 1. Leave it out with several groups. |
+| `--rate` | Play only this rate. Default: whatever the stream has, see "When the sample rate changes". With `--sync clock` the default is 48000, because the steered clock is set up for one rate. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. 25 or more for a USB DAC. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345`. `none` corrects nothing. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
 | `--latency-us` | ALSA buffer length. Default twice the link offset, and at least 10000. Must be at least the link offset. |
-| `--dop` | The stream is DSD carried as DoP. `--rate` is then the carrier rate: 176400 for DSD64, 352800 for DSD128, 705600 for DSD256. The DAC must accept DoP. |
+| `--dop` | The stream is DSD carried as DoP. The carrier rate is 176400 for DSD64, 352800 for DSD128, 705600 for DSD256. The DAC must accept DoP. |
 | `--rt-prio` | Run with real-time priority (1–99). Off by default. |
 
 Every ten seconds it reports the loop:
@@ -472,4 +495,5 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/test/dsd_bench.c` | The DSD measurements above, and the throughput figure. |
 | `receiver/test/si5345_test.c` | Clock-steering arithmetic and register traffic, against a simulated chip. |
 | `receiver/test/dsd_passthru_bench.c` | The rejected pass-through experiment described under "What was tried". Not part of `make check`. |
+| `receiver/src/rate_find.c` | Finds the stream's sample rate. Test: `receiver/test/rate_find_test.c`. |
 | `receiver/test/rtp_ts_test.c` | Timestamp arithmetic across rates and wrap boundaries. |

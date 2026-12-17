@@ -34,7 +34,7 @@ mac/build/ravenna-tx --help
 
 A PTPv2 grandmaster must be running on the same network; the Mac only follows.
 Sending starts about 15 seconds after the grandmaster is found, once the PTP clock has settled.
-One second of silence goes first, so that receivers are in sync before the audio starts (`--lead-in`).
+Two seconds of silence go first, so that receivers are in sync before the audio starts (`--lead-in`).
 Use a wired interface.
 Over Wi-Fi, PTP packets took up to 318 ms longer than the fastest one, 159 ms in the median, probably because the access point holds multicast back.
 The PTP follower needs under 2 ms and never locked.
@@ -45,7 +45,11 @@ A damaged packet in an Apple Lossless file, about 0.1 seconds at 44.1 kHz, becom
 M4A files with AAC, which is lossy, and copy-protected ones are refused too.
 AIFF files of more than three channels have no speaker names here; give a channel count as the layout, which copies by position.
 If a folder has the same track in several formats, it plays once, from the first of WAV, AIFF, FLAC and M4A.
-Several files, or a folder in name order, play without gaps; they must share one sample rate and channel layout.
+Several files, or a folder in name order, play without gaps while they share one sample rate and channel layout.
+Where either changes, the streams pause for 2.5 seconds and go on at the new rate; nothing is resampled.
+Half a second of that lets receivers play out, and two seconds of silence let them find the new rate and let their DACs settle.
+All files are checked before the first one plays, so a missing room correction for one of the rates shows at once.
+Receivers must follow the rate, as `ravenna-rx` does; others have to be set by hand.
 
 `--unicast` serves receivers on Wi-Fi, as in the Linux sender; see [`receiver.md`](receiver.md), "When the hardware falls short".
 A firewall such as Little Snitch must let `ravenna-tx` accept packets on UDP port 5104.
@@ -125,6 +129,8 @@ Loopback on one Mac (M1 Max, macOS 27), 2026-12-15, with the test grandmaster ru
 | 2 | 352.8 kHz, 24-bit (the DSD128 DoP rate) | 7,056,384 | 0 |
 
 - **Real music:** one whole track from each of 12 albums (7.1.4 WAV, 7.1 FLAC, 192 kHz quad FLAC) decoded to the same samples as ffmpeg, and so did the first 20 seconds of a 9.4 GB W64.
+- **Changes of rate, on Linux:** ten files at all eight rates from 44.1 to 384 kHz, nine of them after a change of rate: `ravenna-rx` followed every time and no sample was wrong or missing, by multicast and with `--unicast`.
+  Announcing the new rate from a Mac has not been tried.
 - **AIFF and Apple Lossless, on Linux:** one track from each of 60 albums and 499 more from the same library, at 44.1 to 192 kHz.
   542 came out with the same samples as ffmpeg; 9 were damaged, which ffmpeg reported too, 3 were AAC, and 5 could not be opened over the share.
   The Mac build with these formats has not been tried.

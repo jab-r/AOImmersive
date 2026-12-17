@@ -45,6 +45,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "audio-dump: %s\n", err.c_str());
         return 1;
     }
+    for (const auto &t : tracks) {
+        if (raw && !same_format(t.info, tracks[0].info)) {
+            fprintf(stderr, "audio-dump: %s: not the same format as the first file\n", t.path.c_str());
+            return 1;
+        }
+    }
     uint64_t left = raw ? (uint64_t)(atof(argv[2]) * tracks[0].info.rate_hz) : 0;
     if (left == 0) left = UINT64_MAX;
     mix_plan plan;

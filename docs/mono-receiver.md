@@ -49,7 +49,7 @@ In Tier 2 the same measurement steers the chip that generates the DAC's clock, s
 
 ```sh
 sudo ravenna-rx --iface eth0 --dac <alsa-device> \
-    --group 239.69.1.<N> --channels 1 --rate 48000 \
+    --group 239.69.1.<N> --channels 1 \
     --link-offset-ms 5
 ```
 

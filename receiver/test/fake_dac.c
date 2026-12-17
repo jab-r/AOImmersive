@@ -10,6 +10,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *                  "x NS" playout was cut off then
  *   FAKE_DAC_PPM   how fast the crystal runs
  *   FAKE_DAC_STEP_MS  it tells its position in steps this long
+ *   FAKE_DAC_OLD_MS   after it is opened it runs on for so long 8.8 % fast, on
+ *                  the crystal of the 48 kHz rates
  *   FAKE_TAI_AFTER_S, FAKE_TAI_PPM, FAKE_TAI_STEP_MS
  *                  that long after the start, CLOCK_TAI goes wrong */
 
@@ -30,12 +32,13 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 static struct {
     FILE    *out;
     double   rate;            /* true frames a second */
+    double   ahead;           /* frames it has played too many of at first */
     size_t   row;
     int64_t  size, written;
     uint64_t start_ns;
     snd_pcm_state_t state;
     double   sum, sum_t;      /* the pulse being heard */
-    int      quiet;
+    int      quiet, started;
 } d;
 
 static double env(const char *name)
@@ -69,7 +72,8 @@ int clock_gettime(clockid_t id, struct timespec *t)
 
 static int64_t played(void)
 {
-    return (int64_t)((double)(now_ns() - d.start_ns) * 1e-9 * d.rate);
+    const double s = (double)(now_ns() - d.start_ns) * 1e-9, old = env("FAKE_DAC_OLD_MS") * 1e-3;
+    return (int64_t)(s * d.rate + (s < old && d.ahead > 0.0 ? s * 0.088 * d.rate : d.ahead));
 }
 
 static void cut(void)
@@ -130,6 +134,8 @@ int snd_pcm_start(snd_pcm_t *pcm)
     (void)pcm;
     if (d.state != SND_PCM_STATE_PREPARED) return -EBADFD;
     d.start_ns = now_ns();
+    /* Only the first time. */
+    d.ahead = d.started++ ? 0.0 : env("FAKE_DAC_OLD_MS") * 1e-3 * 0.088 * d.rate;
     d.state = SND_PCM_STATE_RUNNING;
     /* The frames queued so far got their times before there were any. */
     if (d.sum != 0.0) d.sum_t += d.sum * (double)d.start_ns;
@@ -174,7 +180,7 @@ static void hear(const uint8_t *f)
 {
     const double v = (double)((int32_t)((uint32_t)f[0] << 8 | (uint32_t)f[1] << 16 | (uint32_t)f[2] << 24) >> 8);
     const double t = (d.state == SND_PCM_STATE_RUNNING ? (double)(d.start_ns % 1000000000000ull) : 0.0)
-                   + (double)d.written * 1e9 / d.rate;
+                   + ((double)d.written - d.ahead) * 1e9 / d.rate;
     if (v > THRESHOLD) {
         d.sum += v;
         d.sum_t += v * t;

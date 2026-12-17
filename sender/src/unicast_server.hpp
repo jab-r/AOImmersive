@@ -30,6 +30,9 @@ public:
                int frames, int payload_type, int dscp);
     void stop();
 
+    /* Between two send() calls: what follows has another rate. */
+    void set_rate(int rate_hz, int frames);
+
     /* From the sending thread: the clock, whenever it has changed, and one
      * packet time of audio, as for rtp_out_send(). */
     void set_clock(const ptp_track &t);
@@ -55,7 +58,8 @@ private:
 
     int fd_ = -1;
     in_addr first_group_{};
-    int channels_ = 0, rate_hz_ = 0, frames_ = 0;
+    int channels_ = 0, frames_ = 0;
+    std::atomic<int> rate_hz_{0};
     uint8_t payload_type_ = 0;
     uint64_t secret_ = 0;
     uint32_t epoch0_ = 0;

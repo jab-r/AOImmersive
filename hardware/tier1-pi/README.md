@@ -84,7 +84,7 @@ Confirm on your board with `ethtool -T eth0`: look for `hardware-transmit`, `har
 
 ```sh
 sudo ravenna-rx --iface eth0 --dac mono_dac \
-    --group 239.69.1.12 --channels 1 --rate 48000 \
+    --group 239.69.1.12 --channels 1 \
     --link-offset-ms 5
 ```
 
@@ -96,7 +96,7 @@ Use the same `--link-offset-ms` on every speaker.
 The receiver writes packed 24-bit samples (`S24_3LE`) in one channel.
 The HAT's device accepts only `S16_LE`, `S24_LE` and `S32_LE`, and two channels.
 `mono_dac` widens each sample to 32 bits, which is a lossless copy with eight zero low bits, and copies the channel to both outputs with a coefficient of 1, which is a plain copy.
-ALSA itself never resamples: the receiver opens it with soft-resampling disabled, so an unsupported rate fails at startup.
+ALSA itself never resamples: the receiver opens it with soft-resampling disabled, so a rate the DAC does not support stays silent, with a message in the log.
 
 ## Staying in phase
 
