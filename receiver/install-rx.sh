@@ -11,6 +11,7 @@ CONF=/etc/aoimmersive/ravenna-rx.conf
 OFF=/etc/aoimmersive/ravenna-rx.disabled
 LIB=/usr/local/lib/aoimmersive
 BIN=/usr/local/bin/ravenna-rx
+SYSCTL=/etc/sysctl.d/60-aoimmersive-rx.conf
 UNITS="aoimmersive-ptp aoimmersive-clock ravenna-rx"
 CLOCKS="systemd-timesyncd chrony ntp ntpsec"
 
@@ -58,7 +59,7 @@ if [ "${1:-}" = --remove ]; then
     if [ -e "$OFF" ]; then
         while read -r u; do systemctl enable --now "$u.service" || true; done < "$OFF"
     fi
-    rm -f "$CONF" "$OFF" "$BIN" "$LIB/set-tai-offset.py"
+    rm -f "$CONF" "$OFF" "$BIN" "$SYSCTL" "$LIB/set-tai-offset.py"
     rmdir "$LIB" /etc/aoimmersive 2>/dev/null || true
     echo "removed"
     exit 0
@@ -109,6 +110,9 @@ done
 
 install -d /etc/aoimmersive "$LIB" /usr/local/bin
 touch "$OFF"
+# The network, Wi-Fi above all, delivers in bursts; the default holds too little.
+printf '# Set by ravenna-rx'"'"'s install-rx.sh.\nnet.core.rmem_max = 8388608\n' > "$SYSCTL"
+sysctl -q -p "$SYSCTL" || echo "install-rx.sh: could not raise net.core.rmem_max" >&2
 clocks=$CLOCKS
 units=$UNITS
 if [ "$wired" -eq 0 ]; then

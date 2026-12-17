@@ -532,6 +532,9 @@ The settings are in `/etc/aoimmersive/ravenna-rx.conf`.
 `journalctl -fu ravenna-rx` shows the receiver's log.
 Run `install-rx.sh` without options after building a new version, and `install-rx.sh --remove` to undo everything.
 
+It also raises the system's limit for incoming packets that wait to be read (`net.core.rmem_max`) from 208 kB to 8 MB.
+Wi-Fi delivers in bursts, and with the usual limit DSD256 lost 1 % of its packets on arrival.
+
 Other services that set the clock are switched off, and `--remove` brings them back.
 If another program uses the DAC, such as HQPlayer's `networkaudiod`, add `--instead-of networkaudiod` in front.
 
