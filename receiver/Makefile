@@ -7,9 +7,9 @@ PREFIX  ?= /usr/local
 BUILD    := build
 INCLUDES := -Isrc
 CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c src/join.c \
-            src/rx_clock.c src/unicast.c
+            src/rx_clock.c src/unicast.c src/dac_pos.c
 HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/join.h \
-            src/rx_clock.h src/unicast.h
+            src/rx_clock.h src/unicast.h src/dac_pos.h
 
 .PHONY: all check check-stream install clean
 all: $(BUILD)/ravenna-rx
@@ -38,6 +38,9 @@ $(BUILD)/join-test: test/join_test.c src/join.c src/join.h | $(BUILD)
 $(BUILD)/clock-test: test/clock_test.c $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/clock_test.c src/rx_clock.c src/unicast.c src/rtp.c -o $@ -lm
 
+$(BUILD)/dac-pos-test: test/dac_pos_test.c $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/dac_pos_test.c src/dac_pos.c src/sync_servo.c -o $@ -lm
+
 $(BUILD)/phase-tool: test/phase_tool.c | $(BUILD)
 	$(CC) $(CFLAGS) test/phase_tool.c -o $@ -lm
 
@@ -56,10 +59,12 @@ check-stream: $(BUILD)/ravenna-rx $(BUILD)/stream-tool
 $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
-check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/clock-test
+check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/clock-test \
+       $(BUILD)/dac-pos-test
 	$(BUILD)/rtp-ts-test
 	$(BUILD)/join-test
 	$(BUILD)/clock-test
+	$(BUILD)/dac-pos-test
 	$(BUILD)/si5345-test
 	$(BUILD)/sync-bench
 	$(BUILD)/dsd-bench

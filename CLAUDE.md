@@ -8,7 +8,7 @@ AOImmersive (formerly AOEther-ravenna) is a companion to AOEther (sibling checko
 It holds:
 
 - `driver/` — configuration and a provisioning script that turn the upstream ALSA RAVENNA/AES67 kernel module plus `aes67-linux-daemon` into a mono-stream-per-channel broadcast sound card.
-- `receiver/` — `ravenna-rx`, the project's own Ravenna / AES67 receiver: PTP-timestamped start, then a continuous sync loop (per-packet phase measurement, servo, band-limited resampler). See `docs/receiver.md`.
+- `receiver/` — `ravenna-rx`, the project's own Ravenna / AES67 receiver: PTP-timestamped start, then a continuous sync loop (phase readings at random moments, servo, band-limited resampler). See `docs/receiver.md`.
 - `sender/` — `ravenna-tx`: the sender's shared code in `src/`, and the Linux front end in `linux/`, which reads a clock kept by `ptp4l`. See `docs/linux-sender.md`.
 - `mac/` — the macOS front end of `ravenna-tx`, built on RAVENNAKIT (PTP, announcements). See `docs/mac-sender.md`.
 - Room correction in `ravenna-tx` comes from the Convolver project (sibling checkout at `../Convolver`) and is optional: everything must build and pass without it (`make CONVOLVER=`). See `docs/room-correction.md`.

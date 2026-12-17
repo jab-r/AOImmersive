@@ -9,7 +9,7 @@ It is buildable today from off-the-shelf boards and this project's `ravenna-rx`.
 
 **What this tier does and does not do.**
 It starts every speaker in phase, to within one sample, and then keeps it there in software.
-Each board's audio oscillator free-runs, so the receiver measures the phase error on every packet and trims the playout rate by a few parts per million with a band-limited resampler.
+Each board's audio oscillator free-runs, so the receiver measures the phase error all the time and trims the playout rate by a few parts per million with a band-limited resampler.
 See "Staying in phase" below.
 For a design that holds phase without touching the samples, see [`../tier2-imx8mp/`](../tier2-imx8mp/).
 
@@ -113,7 +113,7 @@ Left alone, that would move the speakers apart at these rates:
 The receiver does not leave it alone.
 It runs a sync loop by default (`--sync resample`):
 
-- Every packet gives a reading of how far playout is from the packet's PTP timestamp.
+- About a thousand readings a second tell how far playout is from the packet's PTP timestamp.
 - A slow servo turns those readings into a rate trim, which settles at the board's own oscillator offset.
 - A band-limited interpolator applies the trim, the same kind of filter a DAC uses for oversampling, so nothing is dropped or repeated.
 
@@ -121,7 +121,7 @@ The interpolator's measured error is below the 24-bit noise floor, and in simula
 Those figures, and how to reproduce them, are in [`../../docs/receiver.md`](../../docs/receiver.md).
 They come from the algorithm, not from this hardware: lock time and residual error on a real board are still to be measured.
 
-Every ten seconds the receiver logs `sync err=… us trim=… ppm locked`.
+Every ten seconds the receiver logs `sync err=… us, varying by … us, trim=… ppm locked`.
 The `trim` value is that board's oscillator offset, which is a useful thing to know about each speaker.
 
 What the loop cannot see is a fixed delay inside the DAC.

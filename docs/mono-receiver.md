@@ -42,7 +42,7 @@ The receiver ties the first two together: it holds the first audio it gets and s
 Every receiver using the same link offset starts the same sample at the same PTP instant.
 
 The third clock is handled differently in each tier.
-In Tier 1 it is a free-running oscillator, different on every speaker, so the receiver keeps measuring the phase error on every packet and trims the playout rate with a band-limited resampler (`--sync resample`, the default).
+In Tier 1 it is a free-running oscillator, different on every speaker, so the receiver keeps measuring the phase error and trims the playout rate with a band-limited resampler (`--sync resample`, the default).
 In Tier 2 the same measurement steers the chip that generates the DAC's clock, so the clock itself follows the network and the samples are left untouched (`--sync clock`).
 
 ## Running a receiver
@@ -74,6 +74,6 @@ Established by reading sources and datasheets:
 Not established, and needing hardware:
 
 - That `ravenna-rx` builds on Linux and starts within one sample of the target instant.
-- How quickly the Tier 1 sync loop locks and how small its residual error is on a real DAC.
+- How quickly the Tier 1 sync loop locks and how small its residual error is on an I2S HAT; one USB DAC has been measured, see [`receiver.md`](receiver.md).
   It is tested as an algorithm and in simulation only.
 - Every analog and clock-quality property of Tier 2, and its clock steering on a real Si5345.
