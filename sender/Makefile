@@ -43,7 +43,7 @@ endif
 CORE  := $(addprefix $(BUILD)/,audio_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o mix.o player.o speakers.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
          $(CORRECT)
-TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test live-test)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test live-test find-card-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
@@ -61,6 +61,7 @@ $(BUILD)/audio-file-test: $(BUILD)/audio_file_test.o $(CORE)
 $(BUILD)/speakers-test: $(BUILD)/speakers_test.o $(CORE)
 $(BUILD)/mix-test: $(BUILD)/mix_test.o $(CORE)
 $(BUILD)/correct-test: $(BUILD)/$(CORRECT_TEST).o $(CORE)
+$(BUILD)/find-card-test: $(BUILD)/find_card_test.o $(BUILD)/find_card.o $(BUILD)/unicast_server.o $(BUILD)/host_time_linux.o $(CORE)
 $(BUILD)/live-test: $(BUILD)/live_test.o $(BUILD)/live.o $(BUILD)/host_time_linux.o $(CORE)
 $(BUILD)/audio-dump: $(BUILD)/audio_dump.o $(CORE)
 $(BUILD)/rtp-check: $(BUILD)/rtp_check.o
@@ -109,6 +110,7 @@ check: $(TESTS)
 	$(BUILD)/mix-test rooms/example.conf
 	$(BUILD)/correct-test
 	$(BUILD)/live-test
+	$(BUILD)/find-card-test
 
 # Real streams on this machine, every sample compared; no PTP needed.
 check-stream: $(BUILD)/ravenna-tx $(TOOLS)

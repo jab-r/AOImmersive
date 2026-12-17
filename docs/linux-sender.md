@@ -127,15 +127,16 @@ Programs play to a room by playing to its card, here `hw:office` or `hw:atmos`, 
 A name has up to 15 letters and digits.
 
 The script gives each card multicast groups of its own, 239.69.1.10 and up for `ravenna`, 239.69.2.10 and up for the next one, and so on, and with `--unicast` a port from 5104 up.
-It prints them at the end, for the receivers: `ravenna-rx --from sender.local:5105 --group 239.69.2.10,239.69.2.11`.
-`--group` and `--unicast-port` choose others.
+It prints the groups at the end, for wired receivers; `--group` chooses others.
+Receivers on Wi-Fi need only the name: `ravenna-rx --from sender.local --card office`.
 
 Adding or removing a card loads all of them anew, so stop the programs that play to them first; the script says which those are.
 Changing the options of one card leaves the other rooms playing.
 The settings are in `/etc/aoimmersive/ravenna-tx-NAME.conf`, the services are `ravenna-tx@NAME`, and `install-tx.sh --card NAME --remove` removes one room.
 
 Verified: the script's steps, in a container with stand-ins for systemd and the driver.
-Not yet verified: several cards playing at once.
+Two cards with their senders ran side by side on Ubuntu 24.04.
+Not yet verified: both playing at once.
 
 #### HQPlayer Embedded
 

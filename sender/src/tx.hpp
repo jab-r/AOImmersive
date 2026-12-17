@@ -54,6 +54,9 @@ public:
      * that instead of files; else null. */
     virtual live_source *input() { return nullptr; }
 
+    /* The sound card it listens to, or "". */
+    virtual std::string card() const { return ""; }
+
     /* The streams are about to go on at another rate. */
     virtual void rate_changed(int rate_hz) { (void)rate_hz; }
 

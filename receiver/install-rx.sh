@@ -27,11 +27,12 @@ usage: sudo $0 [--instead-of SERVICE]... IFACE RAVENNA-RX-OPTIONS...
 Examples:
   sudo $0 eth0 --dac plughw:CARD=Audio,DEV=0 \\
       --group 239.69.1.10,239.69.1.11 --link-offset-ms 25
-  sudo $0 --from sender.local --dac plughw:CARD=Audio,DEV=0 \\
-      --group 239.69.1.10,239.69.1.11 --one-dac
+  sudo $0 --from sender.local --card office \\
+      --dac plughw:CARD=Audio,DEV=0 --one-dac
 
 The second is for Wi-Fi: the receiver gets its own copy of the streams, and the
-time, from ravenna-tx --unicast on SENDER, and no PTP clock is installed.
+time, from ravenna-tx --unicast on SENDER, and no PTP clock is installed. --card
+is the name of a sound card there; leave it out if there is only one.
 
 --instead-of switches off a service that uses the same DAC, such as
 networkaudiod. Services that set the clock ($CLOCKS) are

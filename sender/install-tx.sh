@@ -343,9 +343,8 @@ for c in $(senders); do
         echo "$c: running; programs play to hw:$c. Its streams:"
         id=$(systemctl show -p InvocationID --value "ravenna-tx@$c.service")
         journalctl "_SYSTEMD_INVOCATION_ID=$id" -o cat --no-pager 2>/dev/null | grep -E ' [0-9.]+:[0-9]+$' | sed 's/^/    /' || true
-        port=$(sed -n 's/^TX_OPTIONS=.*--unicast-port[ =]\([0-9]*\).*/\1/p' "$DIR/ravenna-tx-$c.conf")
-        if [ -n "$port" ]; then echo "    for ravenna-rx --from, at port $port"
-        elif grep -q '^TX_OPTIONS=.*--unicast' "$DIR/ravenna-tx-$c.conf"; then echo "    for ravenna-rx --from, at the usual port"; fi
+        ! grep -q '^TX_OPTIONS=.*--unicast' "$DIR/ravenna-tx-$c.conf" \
+            || echo "    on Wi-Fi: ravenna-rx --from $(hostname) --card $c"
     else
         echo "$c: NOT running"
         systemctl --no-pager --lines=8 status "ravenna-tx@$c.service" || true

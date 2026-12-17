@@ -20,7 +20,12 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * source address cannot point the audio at somebody else.
  *
  * The audio is ordinary RTP (L24) from the same port, with all the channels
- * asked for interleaved in one stream, in the order asked. */
+ * asked for interleaved in one stream, in the order asked.
+ *
+ * A sender with several sound cards runs a ravenna-tx for each, at the ports
+ * from UNICAST_PORT up. "Find" asks one of them for the name of its card and
+ * the group of each speaker. The question is as long as the longest answer,
+ * so a forged source address gains nothing. */
 
 #include <netinet/in.h>
 #include <stddef.h>
@@ -32,6 +37,10 @@ extern "C" {
 
 #define UNICAST_PORT          5104
 #define UNICAST_MAX_CH        64
+#define UNICAST_PORTS         20               /* that a card can be at */
+#define UNICAST_NAME          16               /* of a card, with the final 0 */
+#define UNICAST_SPEAKER       8                /* likewise */
+#define UNICAST_MAX_CARD      (12 + UNICAST_NAME + (4 + UNICAST_SPEAKER) * UNICAST_MAX_CH)
 #define UNICAST_MAX_MSG       (24 + 4 * UNICAST_MAX_CH)
 #define UNICAST_ASK_NS        125000000ull     /* between requests */
 #define UNICAST_TIMEOUT_NS    3000000000ull    /* sender: no request, stop */
@@ -63,6 +72,14 @@ struct unicast_reply {
     uint64_t t2_ns, t3_ns; /* PTP time */
 };
 
+struct unicast_card {
+    uint32_t       seq;    /* copied from the question */
+    char           name[UNICAST_NAME];       /* "" if it sends files */
+    int            channels;
+    struct in_addr group[UNICAST_MAX_CH];
+    char           speaker[UNICAST_MAX_CH][UNICAST_SPEAKER];
+};
+
 /* Return the length of the message. */
 size_t unicast_put_request(uint8_t out[UNICAST_MAX_MSG], const struct unicast_request *r);
 size_t unicast_put_reply(uint8_t out[UNICAST_MAX_MSG], const struct unicast_reply *r);
@@ -70,6 +87,16 @@ size_t unicast_put_reply(uint8_t out[UNICAST_MAX_MSG], const struct unicast_repl
 /* Return 0, or -1 if it is not such a message. RTP never passes for one. */
 int unicast_get_request(const uint8_t *p, size_t len, struct unicast_request *r);
 int unicast_get_reply(const uint8_t *p, size_t len, struct unicast_reply *r);
+
+size_t unicast_put_find(uint8_t out[UNICAST_MAX_CARD], uint32_t seq);
+size_t unicast_put_card(uint8_t out[UNICAST_MAX_CARD], const struct unicast_card *c);
+int unicast_get_find(const uint8_t *p, size_t len, uint32_t *seq);
+int unicast_get_card(const uint8_t *p, size_t len, struct unicast_card *c);
+
+/* The groups of the speakers in "L,R", in that order, or of all if `speakers`
+ * is NULL. Returns how many, or -1 if the card does not have one of them. */
+int unicast_card_pick(const struct unicast_card *c, const char *speakers,
+                      struct in_addr group[UNICAST_MAX_CH]);
 
 #ifdef __cplusplus
 }
