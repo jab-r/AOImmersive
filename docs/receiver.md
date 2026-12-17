@@ -93,7 +93,7 @@ If the DAC does not do the rate, the receiver says so and stays silent until the
 
 A sender that does not start with silence loses its first 0.2 seconds and more this way; give `--rate` for such a one.
 
-Measured on 2026-12-16 on the fitlet2 and the DAC above, 25 ms link offset, files of silence at 44.1, 96, 48, 192, 88.2, 384, 176.4, 352.8 and 44.1 kHz in a row: it followed every time without losing anything, and one second after the last step its phase error was at most 0.1 ms.
+Measured on 2026-12-16 on the fitlet2 and the DAC above, 25 ms link offset, files of silence at 44.1, 96, 48, 192, 88.2, 384, 176.4, 352.8 and 44.1 kHz in a row: it followed every time without losing anything, and about one second after the last step its phase error was at most 0.15 ms.
 The same held for albums one after the other and, four times out of four, for joining in the middle of a track.
 Changes of family took the longest, about 2 seconds in all.
 Nobody has listened to it yet.
