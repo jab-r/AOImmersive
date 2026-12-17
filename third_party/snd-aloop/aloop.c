@@ -16,6 +16,7 @@
  */
 
 #include <linux/init.h>
+#include <linux/delay.h>
 #include <linux/jiffies.h>
 #include <linux/slab.h>
 #include <linux/time.h>
@@ -954,10 +955,10 @@ static const struct snd_pcm_hardware loopback_pcm_hardware =
 			 SNDRV_PCM_FMTBIT_DSD_U32_LE | SNDRV_PCM_FMTBIT_DSD_U32_BE),
 	.rates =	SNDRV_PCM_RATE_CONTINUOUS | SNDRV_PCM_RATE_8000_192000,
 	.rate_min =		8000,
-	.rate_max =		768000,
+	.rate_max =		3072000,
 	.channels_min =		1,
 	.channels_max =		32,
-	.buffer_bytes_max =	2 * 1024 * 1024,
+	.buffer_bytes_max =	8 * 1024 * 1024,
 	.period_bytes_min =	64,
 	/* note check overflow in frac_pos() using pcm_rate_shift before
 	   changing period_bytes_max value */
@@ -970,11 +971,13 @@ static const struct snd_pcm_hardware loopback_pcm_hardware =
 /* AOImmersive: what a card with one_way offers. */
 #define ONE_WAY_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_3LE | \
 			 SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE | \
-			 SNDRV_PCM_FMTBIT_FLOAT_LE)
+			 SNDRV_PCM_FMTBIT_FLOAT_LE | \
+			 SNDRV_PCM_FMTBIT_DSD_U16_LE | SNDRV_PCM_FMTBIT_DSD_U16_BE | \
+			 SNDRV_PCM_FMTBIT_DSD_U32_LE | SNDRV_PCM_FMTBIT_DSD_U32_BE)
 
 static const unsigned int one_way_rates[] = {
 	44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000,
-	705600, 768000,
+	705600, 768000, 1411200, 1536000, 2822400, 3072000,
 };
 
 static const struct snd_pcm_hw_constraint_list one_way_rate_list = {
@@ -1273,6 +1276,26 @@ static int loopback_open(struct snd_pcm_substream *substream)
 	struct loopback_cable *cable = NULL;
 	int err = 0;
 	int dev = get_cable_index(substream);
+
+	/* AOImmersive: when one program follows another, ravenna-tx needs a
+	 * few milliseconds to let go of the first, and until then the card
+	 * would only take the same format. */
+	if (loopback->one_way && substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		int i;
+
+		for (i = 0; i < 250; i++) {
+			bool busy;
+
+			mutex_lock(&loopback->cable_lock);
+			cable = loopback->cables[substream->number][dev];
+			busy = cable && cable->streams[SNDRV_PCM_STREAM_CAPTURE];
+			mutex_unlock(&loopback->cable_lock);
+			if (!busy)
+				break;
+			msleep(2);
+		}
+		cable = NULL;
+	}
 
 	mutex_lock(&loopback->cable_lock);
 	dpcm = kzalloc(sizeof(*dpcm), GFP_KERNEL);

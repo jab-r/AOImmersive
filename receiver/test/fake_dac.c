@@ -12,6 +12,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *   FAKE_DAC_STEP_MS  it tells its position in steps this long
  *   FAKE_DAC_OLD_MS   after it is opened it runs on for so long 8.8 % fast, on
  *                  the crystal of the 48 kHz rates
+ *   FAKE_DAC_RAW   file name; .0, .1 and so on get what is written from each
+ *                  opening to the next
+ *   FAKE_DAC_DSD   it also takes DSD_U32_BE, up to this many frames a second
+ *   FAKE_DAC_PCM   it takes PCM only up to this many frames a second
+ *   FAKE_DAC_BYTES its buffer holds no more than this
  *   FAKE_TAI_AFTER_S, FAKE_TAI_PPM, FAKE_TAI_STEP_MS
  *                  that long after the start, CLOCK_TAI goes wrong */
 
@@ -30,7 +35,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define QUIET     64          /* frames that end a pulse */
 
 static struct {
-    FILE    *out;
+    FILE    *out, *raw;
+    int      opened;
     double   rate;            /* true frames a second */
     double   ahead;           /* frames it has played too many of at first */
     size_t   row;
@@ -97,6 +103,11 @@ int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int
     d.out = fopen(getenv("FAKE_DAC_OUT"), "w");
     if (!d.out) return -errno;
     setvbuf(d.out, NULL, _IOLBF, 0);
+    if (getenv("FAKE_DAC_RAW")) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s.%d", getenv("FAKE_DAC_RAW"), d.opened++);
+        d.raw = fopen(path, "wb");
+    }
     *pcm = (snd_pcm_t *)&d;
     return 0;
 }
@@ -105,10 +116,14 @@ int snd_pcm_set_params(snd_pcm_t *pcm, snd_pcm_format_t format, snd_pcm_access_t
                        unsigned rate, int resample, unsigned latency_us)
 {
     (void)pcm; (void)access; (void)resample;
-    if (format != SND_PCM_FORMAT_S24_3LE) return -EINVAL;
+    const int dsd = format == SND_PCM_FORMAT_DSD_U32_BE && rate <= env("FAKE_DAC_DSD");
+    if (format != SND_PCM_FORMAT_S24_3LE && !dsd) return -EINVAL;
+    if (!dsd && env("FAKE_DAC_PCM") > 0.0 && rate > env("FAKE_DAC_PCM")) return -EINVAL;
     d.rate = rate * (1.0 + env("FAKE_DAC_PPM") * 1e-6);
-    d.row = channels * 3u;
+    d.row = channels * (dsd ? 4u : 3u);
     d.size = (int64_t)rate * latency_us / 1000000;
+    if (env("FAKE_DAC_BYTES") > 0.0 && d.size * (int64_t)d.row > (int64_t)env("FAKE_DAC_BYTES"))
+        d.size = (int64_t)env("FAKE_DAC_BYTES") / (int64_t)d.row;
     d.state = SND_PCM_STATE_PREPARED;
     return 0;
 }
@@ -119,6 +134,26 @@ int snd_pcm_get_params(snd_pcm_t *pcm, snd_pcm_uframes_t *size, snd_pcm_uframes_
     *size = (snd_pcm_uframes_t)d.size;
     *period = *size / 4;
     return 0;
+}
+
+/* For the DSD formats ravenna-rx asks what there is, and only then sets it. */
+static snd_pcm_format_t asked;
+int snd_pcm_hw_params_any(snd_pcm_t *p, snd_pcm_hw_params_t *h) { (void)p; (void)h; return 0; }
+int snd_pcm_hw_params_set_format(snd_pcm_t *p, snd_pcm_hw_params_t *h, snd_pcm_format_t f)
+{
+    (void)p; (void)h;
+    asked = f;
+    return f == SND_PCM_FORMAT_DSD_U32_BE && env("FAKE_DAC_DSD") > 0.0 ? 0 : -EINVAL;
+}
+int snd_pcm_hw_params_set_channels(snd_pcm_t *p, snd_pcm_hw_params_t *h, unsigned c)
+{
+    (void)p; (void)h; (void)c;
+    return 0;
+}
+int snd_pcm_hw_params_set_rate(snd_pcm_t *p, snd_pcm_hw_params_t *h, unsigned r, int dir)
+{
+    (void)p; (void)h; (void)dir;
+    return asked == SND_PCM_FORMAT_DSD_U32_BE && r <= env("FAKE_DAC_DSD") ? 0 : -EINVAL;
 }
 
 int snd_pcm_sw_params_current(snd_pcm_t *p, snd_pcm_sw_params_t *s) { (void)p; (void)s; return 0; }
@@ -196,6 +231,20 @@ static void hear(const uint8_t *f)
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames)
 {
     const uint8_t *p = buf;
+    if (d.raw) {                       /* all that fits at once, for high rates */
+        snd_pcm_uframes_t done = 0;
+        while (done < frames) {
+            const snd_pcm_sframes_t room = snd_pcm_avail(pcm);
+            if (room < 0) return room;
+            if (room == 0 && d.state != SND_PCM_STATE_RUNNING) return (snd_pcm_sframes_t)done;
+            if (room == 0) { usleep(500); continue; }
+            const size_t n = frames - done < (snd_pcm_uframes_t)room ? frames - done : (size_t)room;
+            fwrite(p + done * d.row, d.row, n, d.raw);
+            d.written += (int64_t)n;
+            done += n;
+        }
+        return (snd_pcm_sframes_t)frames;
+    }
     for (snd_pcm_uframes_t i = 0; i < frames; i++, p += d.row) {
         snd_pcm_sframes_t room;
         while ((room = snd_pcm_avail(pcm)) == 0) {
@@ -209,6 +258,19 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     return (snd_pcm_sframes_t)frames;
 }
 
+int snd_pcm_drain(snd_pcm_t *pcm)
+{
+    while (snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING) usleep(500);
+    d.state = SND_PCM_STATE_SETUP;
+    return 0;
+}
 int snd_pcm_drop(snd_pcm_t *pcm) { (void)pcm; cut(); d.state = SND_PCM_STATE_SETUP; return 0; }
 int snd_pcm_prepare(snd_pcm_t *pcm) { (void)pcm; d.written = 0; d.state = SND_PCM_STATE_PREPARED; return 0; }
-int snd_pcm_close(snd_pcm_t *pcm) { (void)pcm; fclose(d.out); return 0; }
+int snd_pcm_close(snd_pcm_t *pcm)
+{
+    (void)pcm;
+    fclose(d.out);
+    if (d.raw) fclose(d.raw);
+    d.raw = NULL;
+    return 0;
+}

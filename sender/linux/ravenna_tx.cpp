@@ -76,7 +76,7 @@ public:
     {
         return
             "  --input CARD       send what other programs play into this loopback sound\n"
-            "                     card (see loopback/install.sh); the layout is stereo\n"
+            "                     card (see install-tx.sh); the layout is stereo\n"
             "                     unless given\n"
             "  --ptp-clock C      the clock that ptp4l keeps on PTP time: a device such\n"
             "                     as /dev/ptp0, or `system` for the system clock's TAI\n"

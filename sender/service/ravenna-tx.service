@@ -2,7 +2,7 @@
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 # Sends what programs play into the sound card "ravenna". It starts again
 # whatever made it stop, and needs no rights but sound, priority and reading
-# the PTP clock, which install.sh gives the group audio.
+# the PTP clock, which install-tx.sh gives the group audio.
 [Unit]
 Description=AOImmersive Ravenna sender
 Wants=network-online.target sound.target

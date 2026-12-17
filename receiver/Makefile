@@ -44,6 +44,12 @@ $(BUILD)/dac-pos-test: test/dac_pos_test.c $(CORE) $(HDRS) | $(BUILD)
 $(BUILD)/rate-find-test: test/rate_find_test.c src/rate_find.c src/rate_find.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/rate_find_test.c src/rate_find.c -o $@ -lm
 
+$(BUILD)/dop-test: test/dop_test.c $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/dop_test.c src/dsd_sync.c src/asrc.c -o $@ -lm
+
+$(BUILD)/dop-tool: test/dop_tool.c | $(BUILD)
+	$(CC) $(CFLAGS) test/dop_tool.c -o $@
+
 $(BUILD)/phase-tool: test/phase_tool.c | $(BUILD)
 	$(CC) $(CFLAGS) test/phase_tool.c -o $@ -lm
 
@@ -63,12 +69,13 @@ $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
 check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/clock-test \
-       $(BUILD)/dac-pos-test $(BUILD)/rate-find-test
+       $(BUILD)/dac-pos-test $(BUILD)/rate-find-test $(BUILD)/dop-test
 	$(BUILD)/rtp-ts-test
 	$(BUILD)/join-test
 	$(BUILD)/clock-test
 	$(BUILD)/dac-pos-test
 	$(BUILD)/rate-find-test
+	$(BUILD)/dop-test
 	$(BUILD)/si5345-test
 	$(BUILD)/sync-bench
 	$(BUILD)/dsd-bench
