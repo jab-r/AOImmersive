@@ -577,7 +577,7 @@ int main(int argc, char **argv)
         { "rt-prio",        required_argument, 0, 1004 },
         { "dop",            no_argument,       0, 1005 },
         { "si5345",         required_argument, 0, 1006 },
-        { "imx-pll",        required_argument, 0, 1009 },
+        { "imx-pll",        required_argument, 0, 1011 },
         { "from",           required_argument, 0, 1007 },
         { "clock",          required_argument, 0, 1008 },
         { "one-dac",        no_argument,       0, 1009 },
@@ -621,7 +621,7 @@ int main(int argc, char **argv)
             }
             break;
         case 1006: si5345_spec = optarg; break;
-        case 1009: imx_pll_s = optarg; break;
+        case 1011: imx_pll_s = optarg; break;
         case 1003: latency_us = atoi(optarg); break;
         case 1004: rt_prio = atoi(optarg); break;
         case 1005: dop = 1; break;
