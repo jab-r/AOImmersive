@@ -139,7 +139,7 @@ Check every line against your module's device tree; it is not copy-paste.
 The loop that keeps this endpoint on PTP time is in `ravenna-rx` and is the same one Tier 1 uses; only its last stage differs.
 
 1. **Measurement.**
-   On every packet the receiver compares when the next sample will reach the DAC with when its timestamp says it should.
+   About a thousand times a second the receiver compares when the next sample will reach the DAC with when its timestamp says it should.
 2. **Control.**
    A slow servo turns the readings into a rate correction in parts per million.
 3. **Correction.**

@@ -10,8 +10,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * playout at the PTP instant given by the stream's RTP timestamps plus a
  * link offset, and then holds that phase for as long as the stream plays:
  *
- *   measure   each packet: when will the next sample reach the DAC, against
- *             when its timestamp says it should
+ *   measure   at random moments (dac_pos.h): when will the next sample
+ *             reach the DAC, against when its timestamp says it should
  *   filter    sync_servo.c: averaged readings through a PI loop
  *   correct   asrc.c: band-limited interpolation, trimming the rate by the
  *             few ppm the DAC's crystal is off
@@ -25,6 +25,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include "asrc.h"
 #include "clock_si5345.h"
+#include "dac_pos.h"
 #include "dsd_sync.h"
 #include "join.h"
 #include "rtp.h"
@@ -64,6 +65,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define SYNC_LOG_NS           10000000000ull
 #define SYNC_REPRIME_S        0.020           /* beyond this: restart playout */
 #define SYNC_CHUNK_FRAMES     64
+#define IN_FLIGHT_MAX         0.6             /* of the link offset; more blurs the readings */
 #define START_LEAD_MAX_NS     1500000000ll
 #define START_MARGIN_NS       2000000ll       /* time needed to get going */
 #define START_SKIP_NS         1000000000ull   /* look this long for a start */
@@ -610,13 +612,14 @@ int main(int argc, char **argv)
     }
     /* Playout is started by us at the presentation instant, not by ALSA
      * when the buffer fills. */
+    snd_pcm_uframes_t buf_frames = 0;
     {
-        snd_pcm_uframes_t buf_sz = 0, per_sz = 0;
+        snd_pcm_uframes_t per_sz = 0;
         snd_pcm_sw_params_t *sw;
         snd_pcm_sw_params_alloca(&sw);
-        if (snd_pcm_get_params(pcm, &buf_sz, &per_sz) != 0 ||
+        if (snd_pcm_get_params(pcm, &buf_frames, &per_sz) != 0 ||
             snd_pcm_sw_params_current(pcm, sw) != 0 ||
-            snd_pcm_sw_params_set_start_threshold(pcm, sw, buf_sz + 1) != 0 ||
+            snd_pcm_sw_params_set_start_threshold(pcm, sw, buf_frames + 1) != 0 ||
             snd_pcm_sw_params(pcm, sw) != 0) {
             fprintf(stderr, "ravenna-rx: could not disable ALSA autostart\n");
             return 1;
@@ -660,6 +663,13 @@ int main(int argc, char **argv)
     int clk_failed = 0;
     struct sync_servo servo;
     sync_servo_init(&servo, SYNC_MAX_PPM);
+    struct dac_pos pos;
+    dac_pos_init(&pos);
+    uint64_t read_ns = 0;                  /* next phase reading */
+    uint32_t next_ts = 0;                  /* timestamp of the next sample to be queued */
+    uint64_t wrote_ns = 0;                 /* when the last one was */
+    double err_sum = 0.0, err_sum2 = 0.0;  /* for the log: servo steps since the last line */
+    int err_n = 0;
 
     fprintf(stderr,
             "ravenna-rx: %s=%s group=%s port=%d dac=%s ch=%d rate=%d "
@@ -681,7 +691,7 @@ int main(int argc, char **argv)
     uint64_t sync_last_ns = 0, sync_log_ns = 0, realign_ns = 0;
     uint64_t seen = all, seen_log_ns = 0;
     unsigned clock_changes = 0;
-    int said_clock = 0, rc = 0;
+    int said_clock = 0, said_flight = 0, rc = 0;
     int64_t age_min_ns = INT64_MAX, age_max_ns = INT64_MIN;    /* since the last log line */
     uint64_t log_ns = mono_now_ns(), lost_logged = 0;
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
@@ -708,11 +718,101 @@ int main(int argc, char **argv)
                 wait_ns = left;
             }
         }
+        if (primed && aligned && !start_ns && !restart &&
+            mono_now_ns() - wrote_ns < (uint64_t)link_ns / 2) {
+            const int64_t left = (int64_t)(read_ns - mono_now_ns());
+            if (left < wait_ns) wait_ns = left > 0 ? left : 0;
+        }
         const struct timespec wait = { 0, (long)wait_ns };
         if (ppoll(&pfd, 1, &wait, NULL) < 0) {
             if (errno == EINTR) continue;
             perror("ppoll");
             break;
+        }
+
+        /* A phase reading: when the next sample handed to ALSA will reach
+         * the DAC (now + queued frames) against when its timestamp says it
+         * should (sampling instant + link offset). A late packet finds the
+         * queue shorter by the same amount, so arrival jitter cancels.
+         * Readings are not tied to the packets; dac_pos.h says why. But once
+         * the stream stops the queue runs dry and they mean nothing: they
+         * would spoil the learned rate for the next one. */
+        if (primed && aligned && !restart && mono_now_ns() >= read_ns &&
+            mono_now_ns() - wrote_ns < (uint64_t)link_ns / 2) {
+            snd_pcm_sframes_t dly = 0, avail = 0;
+            read_ns = dac_pos_next_ns(&pos, mono_now_ns());
+            if (snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING &&
+                snd_pcm_avail_delay(pcm, &avail, &dly) == 0 && dly >= 0) {
+                const uint64_t now_ns = play_now_ns(&clock);
+                const uint64_t ts_ns = rtp_ts_to_tai_ns(next_ts, rate_hz, now_ns);
+                const double queued = dac_pos_queued(&pos, dly, (long)buf_frames - avail);
+                const double err_s =
+                    (double)((int64_t)now_ns - (int64_t)ts_ns - link_ns) * 1e-9
+                    + (queued - path_offset(&path)) / (double)rate_hz;
+                sync_servo_add(&servo, err_s);
+
+                if (sync_last_ns == 0 || now_ns < sync_last_ns ||
+                    now_ns - sync_last_ns > 20 * SYNC_UPDATE_NS) {
+                    /* First reading, or the clock stepped. */
+                    sync_last_ns = now_ns;
+                    sync_log_ns = now_ns;
+                    err_sum = err_sum2 = 0.0;
+                    err_n = 0;
+                } else if (now_ns - sync_last_ns >= SYNC_UPDATE_NS) {
+                    const double dt_s = (double)(now_ns - sync_last_ns) * 1e-9;
+                    sync_last_ns = now_ns;
+                    const double ratio = sync_servo_update(&servo, dt_s);
+                    err_sum += servo.mean_err_s;
+                    err_sum2 += servo.mean_err_s * servo.mean_err_s;
+                    err_n++;
+                    path_set_ratio(&path, ratio);
+                    if (sync_clock) {
+                        /* Late means the DAC is slow: the same correction
+                         * the resampler would apply, applied to the clock. */
+                        const int cr = si5345_set_offset(&clk, servo.offset);
+                        if (cr < 0 && !clk_failed)
+                            fprintf(stderr, "ravenna-rx: Si5345 write failed; "
+                                            "the clock is no longer steered\n");
+                        clk_failed = cr < 0;
+                    }
+                    if (fabs(servo.mean_err_s) > SYNC_REPRIME_S) {
+                        fprintf(stderr,
+                                "ravenna-rx: phase error %+.2f ms is too far "
+                                "to slew; restarting on the timeline\n",
+                                servo.mean_err_s * 1e3);
+                        restart = 1;
+                    } else if (now_ns - sync_log_ns >= SYNC_LOG_NS) {
+                        sync_log_ns = now_ns;
+                        /* Over all of the last ten seconds, not just now. */
+                        const double mean = err_sum / err_n, rms = sqrt(err_sum2 / err_n);
+                        const double vary = sqrt(fmax(0.0, err_sum2 / err_n - mean * mean));
+                        if (correcting) {
+                            fprintf(stderr,
+                                    "ravenna-rx: sync err=%+.1f us, varying by %.1f us, "
+                                    "trim=%+.2f ppm %s\n",
+                                    mean * 1e6, vary * 1e6, servo.offset * 1e6,
+                                    servo.locked && rms < SYNC_SERVO_LOCK_ERR_S ? "locked"
+                                                                                : "acquiring");
+                        } else {
+                            fprintf(stderr,
+                                    "ravenna-rx: sync=none err=%+.1f us, varying by %.1f us "
+                                    "(uncorrected)\n", mean * 1e6, vary * 1e6);
+                        }
+                        err_sum = err_sum2 = 0.0;
+                        err_n = 0;
+                        /* A driver that takes all there is, as a USB one
+                         * does, has no steady amount in flight. */
+                        const double flight_ms = pos.in_flight * 1e3 / rate_hz;
+                        if (!said_flight && flight_ms > IN_FLIGHT_MAX * link_offset_ms) {
+                            said_flight = 1;
+                            fprintf(stderr,
+                                    "ravenna-rx: the DAC's driver holds %.1f of the %.1f ms "
+                                    "queued, which blurs the timing; a larger --link-offset-ms, "
+                                    "on every receiver, would help\n", flight_ms, link_offset_ms);
+                        }
+                    }
+                }
+            }
         }
 
         /* Take everything that has arrived before deciding what is missing,
@@ -821,67 +921,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "ravenna-rx: all channels are arriving\n");
         }
 
-        /* One phase reading per block: when the next sample handed to ALSA
-         * will reach the DAC (now + queued frames) against when its
-         * timestamp says it should (sampling instant + link offset). A late
-         * packet finds the queue shorter by the same amount, so arrival
-         * jitter cancels. */
-        if (primed && aligned && !restart) {
-            snd_pcm_sframes_t dly = 0;
-            if (snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING &&
-                snd_pcm_delay(pcm, &dly) == 0 && dly >= 0) {
-                const uint64_t now_ns = play_now_ns(&clock);
-                const uint64_t ts_ns = rtp_ts_to_tai_ns(ts, rate_hz, now_ns);
-                const double off = path_offset(&path);
-                const double err_s =
-                    (double)((int64_t)now_ns - (int64_t)ts_ns - link_ns) * 1e-9
-                    + ((double)dly - off) / (double)rate_hz;
-                sync_servo_add(&servo, err_s);
-
-                if (sync_last_ns == 0 || now_ns < sync_last_ns ||
-                    now_ns - sync_last_ns > 20 * SYNC_UPDATE_NS) {
-                    /* First reading, or the clock stepped. */
-                    sync_last_ns = now_ns;
-                    sync_log_ns = now_ns;
-                } else if (now_ns - sync_last_ns >= SYNC_UPDATE_NS) {
-                    const double dt_s = (double)(now_ns - sync_last_ns) * 1e-9;
-                    sync_last_ns = now_ns;
-                    const double ratio = sync_servo_update(&servo, dt_s);
-                    path_set_ratio(&path, ratio);
-                    if (sync_clock) {
-                        /* Late means the DAC is slow: the same correction
-                         * the resampler would apply, applied to the clock. */
-                        const int cr = si5345_set_offset(&clk, servo.offset);
-                        if (cr < 0 && !clk_failed)
-                            fprintf(stderr, "ravenna-rx: Si5345 write failed; "
-                                            "the clock is no longer steered\n");
-                        clk_failed = cr < 0;
-                    }
-                    if (fabs(servo.mean_err_s) > SYNC_REPRIME_S) {
-                        fprintf(stderr,
-                                "ravenna-rx: phase error %+.2f ms is too far "
-                                "to slew; restarting on the timeline\n",
-                                servo.mean_err_s * 1e3);
-                        restart = 1;
-                    } else if (now_ns - sync_log_ns >= SYNC_LOG_NS) {
-                        sync_log_ns = now_ns;
-                        if (correcting) {
-                            fprintf(stderr,
-                                    "ravenna-rx: sync err=%+.1f us "
-                                    "trim=%+.2f ppm %s\n",
-                                    servo.mean_err_s * 1e6,
-                                    servo.offset * 1e6,
-                                    servo.locked ? "locked" : "acquiring");
-                        } else {
-                            fprintf(stderr,
-                                    "ravenna-rx: sync=none err=%+.1f us "
-                                    "(uncorrected)\n",
-                                    servo.mean_err_s * 1e6);
-                        }
-                    }
-                }
-            }
-        } else if (primed && !aligned && !restart) {
+        if (primed && !aligned && !restart) {
             /* Started without a usable PTP time. Look again now and then;
              * once the clock makes sense, restart in phase. */
             const uint64_t now_ns = play_now_ns(&clock);
@@ -904,6 +944,7 @@ int main(int argc, char **argv)
             start_ns = 0;
             path_reset(&path);
             sync_servo_restart(&servo);
+            dac_pos_restart(&pos);
             restarts++;
             restart = 0;
         }
@@ -951,8 +992,12 @@ int main(int argc, char **argv)
             start_ns = 0;
             path_reset(&path);
             sync_servo_restart(&servo);
+            dac_pos_restart(&pos);
             continue;
         }
+
+        next_ts = ts + (uint32_t)frames;
+        wrote_ns = mono_now_ns();
 
         if (!primed && w > 0) {
             /* Hold the first audio in the prepared buffer until the instant

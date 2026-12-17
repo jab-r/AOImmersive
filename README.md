@@ -15,7 +15,7 @@ It holds three things:
    Each channel an application plays into it is multicast as its own mono AES67 / Ravenna stream.
    See [`docs/driver.md`](docs/driver.md).
 2. **A receiver, `ravenna-rx`.**
-   It joins one stream, starts playout at the PTP instant the stream's timestamps call for, and then keeps correcting, on every packet, so that a DAC running on its own crystal stays in phase.
+   It joins one stream, starts playout at the PTP instant the stream's timestamps call for, and then keeps correcting so that a DAC running on its own crystal stays in phase.
    The correction is band-limited interpolation, the kind a DAC's oversampling filter does; its measured error is below the 24-bit noise floor.
    DSD (as DoP) is handled too: passed through bit for bit where the DAC clock is PTP-steered, or decoded, interpolated and re-modulated where it is not.
    See [`docs/receiver.md`](docs/receiver.md).
@@ -29,7 +29,7 @@ The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7
 
 The sender with a network PTPv2 grandmaster has been compiled and run on Ubuntu 24.04 linux with a Mellanox/NVidia card and MacOS 27.2.1.
 Both halves have been compiled on Linux, in Debian and Ubuntu containers: the receiver, and the sender's kernel module through DKMS.
-The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`), but the receiver has not yet played through a real DAC.
+The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`), and on PTP time it has kept one real USB DAC in step, playing silence; nobody has listened to it yet.
 It has received streams over a wired network and over Wi-Fi into a pretend one.
 It is meant to keep playing on lesser hardware, with more delay and looser timing rather than dropouts; see "When the hardware falls short" in [`docs/receiver.md`](docs/receiver.md).
 The driver integration was written from the upstream sources and documentation at a pinned commit; [`docs/driver.md`](docs/driver.md) lists the on-target checks to run first.

@@ -11,7 +11,9 @@ The code is in [`../receiver/`](../receiver/).
 It is self-contained: it needs only libc and ALSA, and nothing from AOEther.
 
 **Status:** the PCM resampler, the DSD re-modulator and the servo are tested and measured as algorithms (below).
-The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04), but it has not yet been run with a real DAC, or on a clock that follows PTP.
+The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04).
+On one machine it has played through a real USB DAC on PTP time, silence only; see "What a DAC says about its position".
+Nobody has listened to it yet, and two real DACs have not been compared.
 It has played real streams over a wired network and over Wi-Fi into a pretend DAC that notes when each sample would be heard; see "When the hardware falls short".
 In a Debian 13 container it has received real RTP streams with ALSA recording instead of playing: one, two, three and eight mono streams came out with every sample in its place (`make check-stream`).
 
@@ -36,11 +38,44 @@ So `ravenna-rx` runs a closed loop the whole time:
 
 | Step | What happens |
 |---|---|
-| Measure | On every packet: when the next sample handed to ALSA will reach the DAC (the time now, plus the audio already queued), minus when its timestamp says it should (sampling instant plus the link offset). |
+| Measure | About a thousand times a second: when the next sample handed to ALSA will reach the DAC (the time now, plus the audio already queued), minus when its timestamp says it should (sampling instant plus the link offset). |
 | Filter | Readings are averaged over 100 ms and passed through a slow, critically damped servo. Its output settles at the DAC crystal's own offset. |
 | Correct | A band-limited interpolator trims the playout rate by that many parts per million. |
 
 Packet arrival jitter does not disturb the reading, because a late packet finds the queue shorter by the same amount.
+
+## What a DAC says about its position
+
+A USB DAC's driver counts what has been played in steps of 1 ms.
+Asked once per 1 ms packet, it is always caught at nearly the same point of its step, and that point creeps as the crystals drift.
+The answer is then wrong by up to a millisecond in a pattern that takes about half a minute to come round, and the loop would follow it.
+
+So the receiver asks at random moments, which turns the steps into noise, and it uses the steadier of the driver's two figures: the fill of ALSA's buffer, plus the long average of what the driver has already passed on to USB.
+The code is in `dac_pos.c`.
+
+Measured on 2026-12-16 with an iFi USB DAC (XMOS) on a fitlet2 (Celeron J3455, kernel 5.15), `ravenna-tx` several switches away, PTP, 48 kHz, stereo silence, three minutes each.
+These are the receiver's own readings, not a recording of the output.
+
+| Readings | `--link-offset-ms` | Phase error after the first 40 s | Rate trim |
+|---|---|---|---|
+| once per packet, as before | 25 | up to 430 µs, in single 100 ms readings | −53 to +130 ppm |
+| as now | 10 | never settled | |
+| as now | 25 | two runs: at most 33 µs averaged over 10 s, and 11 µs after the first minute; 100 ms readings vary by about 40 µs RMS | −21 to +23 ppm |
+
+**The link offset has to leave the driver something to spare.**
+This one keeps 9.6 ms in flight.
+With only 10 ms queued ALSA's buffer runs empty all the time and the figures are useless; the receiver says so in its log.
+Use 25 ms or more with a USB DAC.
+
+In `make check` a simulated DAC of this kind is held within 12 µs, where one reading per packet gives up to 590 µs.
+
+Two things remain:
+
+- The count is half a step old on average, so the DAC is heard a constant 0.5 ms or so off.
+  DACs of one kind cancel; different ones need different link offsets.
+- A receiver that is started while the stream is already playing begins 2 to 15 ms late on this DAC, and takes up to half a minute to slew into place.
+  Started before the stream, it begins within 0.6 ms.
+  A receiver that is left running takes the next album within 0.4 ms, and is within about 0.1 ms after two seconds.
 
 ## The correction is interpolation, not sample dropping
 
@@ -331,7 +366,23 @@ sudo ptp4l -i eth0 -s -m &
 sudo phc2sys -s eth0 -c CLOCK_REALTIME -w -m &
 ```
 
-`phc2sys -w` waits for `ptp4l` and also sets the kernel's TAI offset, which `CLOCK_TAI` depends on.
+`phc2sys -w` waits for `ptp4l`.
+Stop any other program that sets the clock first, such as `systemd-timesyncd` or `chrony`.
+
+`CLOCK_TAI` also depends on the kernel knowing that TAI is 37 s ahead of UTC.
+`phc2sys` 3.1.1 does not set this (seen on Linux Mint 21), so check, and set it after every boot if it says 0:
+
+```sh
+receiver/set-tai-offset.py show
+sudo receiver/set-tai-offset.py
+```
+
+With the wrong offset the receiver says that the system's clock is not on PTP time, and goes by the arrival of the packets.
+
+If `ptp4l` reports `timed out while polling for tx timestamp`, it loses the clock for about 20 s each time; `--tx_timestamp_timeout 50` should help, but has not been tried.
+Over several ordinary switches expect PTP itself to jitter by tens of microseconds.
+Switches that are boundary or transparent clocks avoid that.
+
 On a board without hardware timestamping add `-S` to `ptp4l` and expect alignment in the tens of microseconds instead of within a sample.
 
 If the clock is not on the sender's PTP time, `ravenna-rx` says so and takes the time from the stream's packets instead.
@@ -354,7 +405,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--clock` | `auto` (default): `CLOCK_TAI` while it agrees with the stream, else the stream's packets. `ptp`: only `CLOCK_TAI`. `sender`: the time asked from the sender, the default with `--from`. |
 | `--port` | UDP port, default 5004. |
 | `--channels`, `--rate` | Must match the stream. Defaults: 1 channel, 48000 Hz. Leave `--channels` out with several groups. |
-| `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. |
+| `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. 25 or more for a USB DAC. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345`. `none` corrects nothing. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
 | `--latency-us` | ALSA buffer length. Default twice the link offset, and at least 10000. Must be at least the link offset. |
@@ -364,11 +415,12 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 Every ten seconds it reports the loop:
 
 ```
-ravenna-rx: sync err=+0.8 us trim=-18.42 ppm locked
+ravenna-rx: sync err=+0.4 us, varying by 47.7 us, trim=+4.98 ppm locked
 ```
 
-`err` is the remaining phase error.
-`trim` is this DAC's crystal offset, as measured against PTP.
+`err` is the mean phase error of those ten seconds, and `varying by` the scatter of its 100 ms readings, most of it the DAC driver's.
+`trim` is the correction at that moment; on average it is this DAC's crystal offset, as measured against PTP.
+`locked` means that the readings of those ten seconds were within 100 µs RMS.
 Expect `acquiring` for the first half minute after a start.
 
 ## Behaviour worth knowing
@@ -399,7 +451,9 @@ Expect `acquiring` for the first half minute after a start.
 
 | File | Purpose |
 |---|---|
-| `receiver/src/ravenna_rx.c` | Options, ALSA, start at the presentation instant, the per-packet measurement. |
+| `receiver/src/ravenna_rx.c` | Options, ALSA, start at the presentation instant, the phase readings. |
+| `receiver/src/dac_pos.c` | How much audio is ahead of the DAC, from what its driver says. |
+| `receiver/set-tai-offset.py` | Sets the kernel's TAI offset. |
 | `receiver/src/join.c` | Places the packets of one or more streams by timestamp. |
 | `receiver/src/rx_socket.c` | The UDP socket and its multicast groups. |
 | `receiver/src/rx_clock.c` | The time playout follows: PTP, the sender, or the packets. |
@@ -412,6 +466,7 @@ Expect `acquiring` for the first half minute after a start.
 | `receiver/test/join_test.c` | Joining streams under loss, delay, reordering, dropouts and sender restarts. |
 | `receiver/test/stream_test.sh`, `stream_tool.c` | `make check-stream`: sends real streams and checks what the receiver hands to ALSA. Linux only. |
 | `receiver/test/clock_test.c` | The clock sources on simulated networks, with PTP failing and Wi-Fi delays. |
+| `receiver/test/dac_pos_test.c` | The loop against a simulated USB DAC that counts in steps. |
 | `receiver/test/fake_dac.c`, `phase_tool.c` | A pretend DAC with its own crystal, and the comparison of when two of them are heard. Used by `sender/test/phase_test.sh`. |
 | `receiver/test/sync_bench.c` | The PCM and servo measurements above. |
 | `receiver/test/dsd_bench.c` | The DSD measurements above, and the throughput figure. |

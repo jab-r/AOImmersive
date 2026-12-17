@@ -9,6 +9,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *   FAKE_DAC_OUT   file for the notes: "p NS" a pulse, on CLOCK_MONOTONIC;
  *                  "x NS" playout was cut off then
  *   FAKE_DAC_PPM   how fast the crystal runs
+ *   FAKE_DAC_STEP_MS  it tells its position in steps this long
  *   FAKE_TAI_AFTER_S, FAKE_TAI_PPM, FAKE_TAI_STEP_MS
  *                  that long after the start, CLOCK_TAI goes wrong */
 
@@ -143,6 +144,22 @@ int snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
     look();
     if (d.state == SND_PCM_STATE_XRUN) return -EPIPE;
     *delay = (snd_pcm_sframes_t)(d.written - (d.state == SND_PCM_STATE_RUNNING ? played() : 0));
+    return 0;
+}
+
+/* Counts in steps of FAKE_DAC_STEP_MS of its own clock, like a USB DAC, with
+ * 10 ms more in flight. Takes off the mean of the steps. */
+int snd_pcm_avail_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *avail, snd_pcm_sframes_t *delay)
+{
+    const int r = snd_pcm_delay(pcm, delay);
+    if (r < 0) return r;
+    const double step = env("FAKE_DAC_STEP_MS") * 1e-3 * d.rate;
+    int64_t flight = 0;
+    if (step > 0.0 && d.state == SND_PCM_STATE_RUNNING) {
+        *delay += (snd_pcm_sframes_t)(fmod((double)(now_ns() - d.start_ns) * 1e-9 * d.rate, step) - step / 2);
+        flight = (int64_t)(d.rate * 0.010);
+    }
+    *avail = (snd_pcm_sframes_t)(d.size - (*delay - flight));
     return 0;
 }
 
