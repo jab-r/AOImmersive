@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 # input_test.sh — aplay plays files of different rates into the loopback card
-# that ../loopback/install.sh sets up, ravenna-tx --input sends them, and
+# that ../install-tx.sh sets up, ravenna-tx --input sends them, and
 # ../receiver's ravenna-rx records them. Every sample is compared. Each file
 # begins with 0.3 seconds of silence, because ravenna-tx misses the first few
 # milliseconds that a program plays.
@@ -53,7 +53,7 @@ EOC
 i=0
 for r in "$@"; do
     "$tx/rtp-check" gen "$tmp/a.wav" "$channels" "$r" "$seconds" 24
-    sox -D "$tmp/a.wav" -b $((24 + i % 2 * 8)) "$tmp/in.$i.wav" pad 0.3 0.1
+    sox -D "$tmp/a.wav" -b $((24 + i % 2 * 8)) "$tmp/in.$i.wav" pad 0.3 0
     i=$((i + 1))
 done
 ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf:$tmp/asound.conf" \

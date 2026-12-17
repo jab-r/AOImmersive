@@ -12,6 +12,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * the streams there is more in the buffer than needed; then the input runs
  * slower until that is used up, which nobody hears. */
 
+#include "dop.hpp"
 #include "player.hpp"
 
 #include <atomic>
@@ -24,6 +25,7 @@ struct live_format {
     int rate_hz = 0;
     int channels = 0;
     std::string sample;        /* for people to read */
+    bool dsd = false;          /* as DoP; playing() cannot know */
 };
 
 /* Where the sound comes from. Only one thread at a time uses it. */
@@ -46,11 +48,15 @@ public:
 
     /* Run this many parts per million faster than the system's clock. */
     virtual void steer(double ppm) = 0;
+
+    /* Frames that were read to see what they are, for the next feed to
+     * begin with. The source is open while there are any. */
+    std::vector<uint8_t> held;
 };
 
 /* What programs play in one format. Where nobody plays, it is silence, so
  * that receivers stay in sync; END comes when a program plays in another
- * format. */
+ * format, or DSD after PCM or the other way round. */
 class live_feed : public feed {
 public:
     live_feed(live_source &src, live_format f, block_filter *filter = nullptr);
@@ -68,7 +74,7 @@ public:
 
 private:
     void run();
-    void take(const live_format &f);
+    bool take(const live_format &f);
     void put(const uint8_t *rows, uint64_t frames);
     void steer();
 

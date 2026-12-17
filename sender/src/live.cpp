@@ -13,6 +13,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 namespace {
 
 constexpr double BUFFER_S = 10.0;      /* holds the pause and lead-in at a change of rate */
+constexpr double BUFFER_MIN_S = 4.0;   /* where that would take too much memory */
+constexpr double BUFFER_BYTES = 128e6;
 constexpr double START_S = 0.2;        /* buffered before a program is heard, and kept */
 constexpr long CHUNK = 1024;
 constexpr int WAIT_MS = 100;
@@ -27,7 +29,7 @@ constexpr double SLOW_UNTIL_MS = 5.0;
 live_feed::live_feed(live_source &src, live_format f, block_filter *filter)
     : src_(src), f_(std::move(f)), filter_(filter), in_row_((size_t)f_.channels * 3),
       row_(filter ? (size_t)filter->outputs() * 3 : in_row_),
-      cap_((uint64_t)(BUFFER_S * f_.rate_hz)), start_((uint64_t)(START_S * f_.rate_hz)),
+      cap_((uint64_t)(std::clamp(BUFFER_BYTES / (double)row_ / f_.rate_hz, BUFFER_MIN_S, BUFFER_S) * f_.rate_hz)), start_((uint64_t)(START_S * f_.rate_hz)),
       buf_((size_t)cap_ * row_)
 {
     in_.resize(std::max((size_t)CHUNK, filter ? filter->block() : 0) * in_row_);
@@ -100,24 +102,45 @@ void live_feed::steer()
     src_.steer(slow_ ? SLOW_PPM : std::clamp(ppm, -STEER_MAX_PPM, STEER_MAX_PPM));
 }
 
-/* One program, from its start to its end. */
-void live_feed::take(const live_format &f)
+/* One program, from its start to its end. False if it turns out to be for
+ * another feed. */
+bool live_feed::take(const live_format &f)
 {
     std::string err;
     steer();
-    if (!src_.open(f, err)) {
+    if (src_.held.empty() && !src_.open(f, err)) {
         fprintf(stderr, "ravenna-tx: input: %s\n", err.c_str());
         std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_MS));
-        return;
+        return true;
     }
-    printf("ravenna-tx: input: a program plays, %s\n", f.sample.c_str());
+    printf("ravenna-tx: input: a program plays, %s%s\n", f.sample.c_str(), f_.dsd ? ", DSD as DoP" : "");
     fflush(stdout);
+    if (!src_.held.empty() && !filter_) {
+        put(src_.held.data(), src_.held.size() / in_row_);
+        src_.held.clear();
+    }
+    bool ours = true;
     const uint64_t lost = lost_.load();
     const size_t block = filter_ ? filter_->block() : 0;
     size_t held = 0;
     long got;
-    while (!stop_.load() && (got = src_.read(in_.data() + held * in_row_,
-                                             filter_ ? (long)(block - held) : CHUNK)) > 0) {
+    while (!stop_.load()) {
+        uint8_t *const to = in_.data() + held * in_row_;
+        const long room = filter_ ? (long)(block - held) : CHUNK;
+        if (!src_.held.empty()) {      /* with a filter, in pieces that fit */
+            got = std::min(room, (long)(src_.held.size() / in_row_));
+            const auto end = src_.held.begin() + got * (long)in_row_;
+            std::copy(src_.held.begin(), end, to);
+            src_.held.erase(src_.held.begin(), end);
+        } else {
+            if ((got = src_.read(to, room)) <= 0) break;
+            const content c = dop_look(to, got, f_.channels);
+            if (c != content::UNKNOWN && (c == content::DSD) != f_.dsd) {
+                src_.held.assign(to, to + (size_t)got * in_row_);
+                ours = false;
+                break;
+            }
+        }
         if (!filter_) put(in_.data(), (uint64_t)got);
         else if ((held += (size_t)got) == block) {
             filter_->run(in_.data(), out_.data());
@@ -126,7 +149,10 @@ void live_feed::take(const live_format &f)
         }
         steer();
     }
-    src_.close();
+    if (ours) {
+        src_.close();
+        src_.held.clear();
+    }
     /* What is left of the last block, and what the filter still has to say. */
     for (uint64_t left = filter_ ? held + filter_->tail() : 0; left > 0 && !stop_.load();) {
         memset(in_.data() + held * in_row_, 0, (block - held) * in_row_);
@@ -137,11 +163,12 @@ void live_feed::take(const live_format &f)
         left -= n;
     }
     ended_.store(written_.load(), std::memory_order_release);
-    printf("ravenna-tx: input: the program stopped\n");
+    printf("ravenna-tx: input: %s\n", ours ? "the program stopped" : "the program changes between PCM and DSD");
     if (lost_.load() != lost)
         printf("ravenna-tx: input: %llu frames lost, the buffer was full\n",
                (unsigned long long)(lost_.load() - lost));
     fflush(stdout);
+    return ours;
 }
 
 void live_feed::run()
@@ -150,10 +177,9 @@ void live_feed::run()
     while (!stop_.load()) {
         live_format f;
         if (!src_.playing(f, WAIT_MS)) continue;
-        if (f.rate_hz != f_.rate_hz || f.channels != f_.channels) {
+        if (f.rate_hz != f_.rate_hz || f.channels != f_.channels || !take(f)) {
             other_.store(true, std::memory_order_release);
             return;
         }
-        take(f);
     }
 }

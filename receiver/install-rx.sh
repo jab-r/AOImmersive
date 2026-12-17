@@ -1,7 +1,7 @@
 #!/bin/sh
 # Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
-# install.sh — run ravenna-rx and its PTP clock on this machine, now and at
+# install-rx.sh — run ravenna-rx and its PTP clock on this machine, now and at
 # every boot. Safe to run again: it installs the newest build, and keeps
 # /etc/aoimmersive/ravenna-rx.conf unless new options are given.
 
@@ -34,7 +34,7 @@ USAGE
 }
 
 die() {
-    echo "install.sh: $*" >&2
+    echo "install-rx.sh: $*" >&2
     exit 1
 }
 
@@ -68,7 +68,7 @@ done
 for tool in ptp4l phc2sys python3; do
     command -v "$tool" >/dev/null || die "$tool is missing: sudo apt install linuxptp python3"
 done
-[ -x "$here/../build/ravenna-rx" ] || die "build it first: make -C receiver"
+[ -x "$here/build/ravenna-rx" ] || die "build it first: make -C receiver"
 
 conf=
 if [ $# -gt 0 ]; then
@@ -80,7 +80,7 @@ if [ $# -gt 0 ]; then
     case "$*" in *[!A-Za-z0-9\ _.,:=/@%+-]*) die "an option has a character this script cannot store" ;; esac
     ptp="${PTP4L_OPTIONS---tx_timestamp_timeout 50}"
     case "$ptp" in *[!A-Za-z0-9\ _.,:=/-]*) die "PTP4L_OPTIONS has a character this script cannot store" ;; esac
-    conf=$(sed -e "s|@IFACE@|$iface|" -e "s|@RX_OPTIONS@|$*|" -e "s|@PTP4L_OPTIONS@|$ptp|" "$here/ravenna-rx.conf")
+    conf=$(sed -e "s|@IFACE@|$iface|" -e "s|@RX_OPTIONS@|$*|" -e "s|@PTP4L_OPTIONS@|$ptp|" "$here/service/ravenna-rx.conf")
 elif [ ! -e "$CONF" ]; then
     usage >&2
     exit 2
@@ -104,9 +104,9 @@ for u in $CLOCKS $others; do
 done
 [ -z "$conf" ] || printf '%s\n' "$conf" > "$CONF"
 chmod 0644 "$CONF"
-install -m 0755 "$here/../build/ravenna-rx" "$BIN"
-install -m 0755 "$here/../set-tai-offset.py" "$LIB/set-tai-offset.py"
-for u in $UNITS; do install -m 0644 "$here/$u.service" /etc/systemd/system/; done
+install -m 0755 "$here/build/ravenna-rx" "$BIN"
+install -m 0755 "$here/set-tai-offset.py" "$LIB/set-tai-offset.py"
+for u in $UNITS; do install -m 0644 "$here/service/$u.service" /etc/systemd/system/; done
 systemctl daemon-reload
 for u in $UNITS; do
     systemctl enable "$u.service"

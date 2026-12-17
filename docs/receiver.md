@@ -185,6 +185,43 @@ This is the same kind of processing HQPlayer and similar tools do, with a simple
 
 With `--dop --sync clock` the stream reaches the DAC bit for bit and the DAC's clock is steered instead (see "Steering the DAC clock").
 With `--dop --sync none` it is also bit for bit, but nothing is corrected, so a free-running DAC will drift.
+With `--one-dac` it is bit for bit too, and the drift is put right in silence; see the next section.
+
+Without `--dop` or `--one-dac`, a receiver that resamples recognises DoP and stays silent, because resampled DoP is noise.
+
+### One DAC, bit for bit (`--one-dac`)
+
+A single DAC, stereo or multichannel, has nobody to be in phase with.
+It can run at the speed of its own crystal, and no sample has to be changed:
+
+```sh
+sudo ravenna-rx --iface eth0 --dac plughw:CARD=Audio,DEV=0 --group 239.69.1.10,239.69.1.11 --one-dac
+```
+
+- **Buffer:** sound is played 500 ms after its timestamp (`--link-offset-ms`, at most 1000).
+  A DAC that is 10 ppm fast or slow uses up 36 ms of that in an hour.
+  USB DACs' drivers have room for 1 MB, which is less than that from DSD256 and 352.8 kHz on; the delay is then half of what there is, for example 93 ms at DSD512.
+  Should it ever come to 70 % of the buffer, playout restarts, which is heard.
+- **Drift** is put right in silence: zeros, PCM below −114 dB, DSD silence, or no packets at all, for 50 ms or more.
+  If the DAC is then more than 1 ms off, that much silence is left out or put in.
+  The log says so each time.
+- **PCM and DSD** are told apart by the DoP markers, also when one follows the other at the same rate.
+- **DSD** goes to the DAC in a DSD format of its own (`DSD_U32`, `DSD_U16` or `DSD_U8`), so it cannot be mistaken for PCM.
+  `plughw:` is taken as `hw:` for this, because ALSA's plugins do not know DSD.
+- **Rates:** whatever the DAC and the network take.
+  The stream's DoP needs about 8.5 Mbit/s for two channels of DSD64, and twice that for each step up.
+  The limit in the code is DSD2048.
+
+Several DACs, for example one for each speaker of a room, drift apart this way and need `--sync resample` or `--sync clock`.
+
+Raspberry Pi sound HATs such as HiFiBerry's take PCM only.
+For DSD, connect a USB DAC that the Linux kernel knows to have a DSD format; `cat /proc/asound/card*/stream0` lists it as `DSD_U32_BE` or similar while it is connected.
+
+`make -C sender check-receiver` sends PCM, DSD64, DSD256 and DSD512 to a pretend DAC, with a clock 1000 ppm off for the first two.
+On 2026-12-17 every bit arrived, and the drift was corrected only in the silences.
+The same day an iFi USB DAC on a Celeron J3455 played DSD silence at DSD64, DSD128 and DSD256 in its own DSD format, with the receiver using 20 to 30 % of one core.
+HQPlayer Embedded 6.1 has also played music to it as DSD256, and one listener heard nothing wrong.
+DSD512 has only been tested with the pretend DAC.
 
 ### Measured figures, DSD64
 
@@ -433,9 +470,11 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--rate` | Play only this rate. Default: whatever the stream has, see "When the sample rate changes". With `--sync clock` the default is 48000, because the steered clock is set up for one rate. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. 25 or more for a USB DAC. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345`. `none` corrects nothing. |
+| `--one-dac` | For a DAC that has no other to stay in phase with; see "One DAC, bit for bit". Goes without `--sync` and `--dop`; the link offset is then 500 by default. |
+| `--dsd` | With `--one-dac`: `native` (default) plays DSD in the DAC's own DSD format, and is silent if it has none. `dop` sends it as DoP; only for a DAC that is known to take it, others play noise. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
 | `--latency-us` | ALSA buffer length. Default twice the link offset, and at least 10000. Must be at least the link offset. |
-| `--dop` | The stream is DSD carried as DoP. The carrier rate is 176400 for DSD64, 352800 for DSD128, 705600 for DSD256. The DAC must accept DoP. |
+| `--dop` | The stream is DSD carried as DoP. The carrier rate is 176400 for DSD64, 352800 for DSD128, 705600 for DSD256 and so on. The DAC must accept DoP. |
 | `--rt-prio` | Run with real-time priority (1–99). Off by default. |
 
 Every ten seconds it reports the loop:
@@ -453,7 +492,7 @@ Expect `acquiring` for the first half minute after a start.
 
 ```sh
 make -C receiver
-sudo receiver/service/install.sh eth0 --dac plughw:CARD=Audio,DEV=0 \
+sudo receiver/install-rx.sh eth0 --dac plughw:CARD=Audio,DEV=0 \
     --group 239.69.1.10,239.69.1.11 --link-offset-ms 25
 ```
 
@@ -467,7 +506,7 @@ This installs three services that start at boot and start again two seconds afte
 
 The settings are in `/etc/aoimmersive/ravenna-rx.conf`.
 `journalctl -fu ravenna-rx` shows the receiver's log.
-Run `install.sh` without options after building a new version, and `install.sh --remove` to undo everything.
+Run `install-rx.sh` without options after building a new version, and `install-rx.sh --remove` to undo everything.
 
 Other services that set the clock are switched off, and `--remove` brings them back.
 If another program uses the DAC, such as HQPlayer's `networkaudiod`, add `--instead-of networkaudiod` in front.

@@ -69,6 +69,9 @@ $(TESTS) $(BUILD)/audio-dump:
 $(BUILD)/rtp-check:    # also used alone, on a receiving machine
 	$(CC) $(LDFLAGS) $^ -o $@ -lm
 
+$(BUILD)/card-play: test/card_play.c | $(BUILD)
+	$(C) $< -o $@ -lasound
+
 $(BUILD)/clock-shim.so: test/clock_shim.c test/test_clock.h | $(BUILD)
 	$(C) -shared -fPIC $< -o $@ -ldl -lm
 
@@ -117,11 +120,15 @@ check-receiver: $(BUILD)/ravenna-tx $(TOOLS)
 	$(MAKE) -C ../receiver
 	test/receiver_test.sh
 	test/rate_test.sh
+	$(MAKE) -C ../receiver build/fake-dac.so build/dop-tool
+	test/one_dac_test.sh
 
-# What aplay plays into the loopback card. Needs loopback/install.sh and sox.
-check-input: $(BUILD)/ravenna-tx $(TOOLS)
-	$(MAKE) -C ../receiver
+# What aplay plays into the loopback card. Needs the card of
+# install-tx.sh and sox; stop ravenna-tx and whatever else uses the card first.
+check-input: $(BUILD)/ravenna-tx $(BUILD)/card-play $(TOOLS)
+	$(MAKE) -C ../receiver all build/fake-dac.so build/dop-tool
 	test/input_test.sh
+	test/dsd_input_test.sh
 
 # Several receivers against each other, one behind a pretend Wi-Fi link. As root.
 check-phase: $(BUILD)/ravenna-tx

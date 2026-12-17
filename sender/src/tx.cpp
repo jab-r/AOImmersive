@@ -15,6 +15,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include "correct.hpp"
 #include "host_time.h"
+#include "dop.hpp"
 #include "live.hpp"
 #include "mix.hpp"
 #include "player.hpp"
@@ -183,7 +184,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'l': o.level_db = parse_double("--level", optarg, -144.0, 0.0); break;
         case 'y': o.layout = optarg; break;
         case 'R': o.room = optarg; break;
-        case 'r': o.rate_hz = (int)tx_parse_int("--rate", optarg, 44100, 768000); break;
+        case 'r': o.rate_hz = (int)tx_parse_int("--rate", optarg, 44100, 6144000); break;
         case 'g': o.group = optarg; break;
         case 'p': o.port = (int)tx_parse_int("--port", optarg, 1, 65535); break;
         case 'P': o.payload_type = (int)tx_parse_int("--payload-type", optarg, 96, 127); break;
@@ -215,13 +216,12 @@ options parse_args(int argc, char **argv, tx_platform &pf)
 
 /* Frames in a 1 ms packet, or 0 if the rate is not supported. 44.1 kHz
  * rates use the packet size of the matching 48 kHz rate, as AES67 does.
- * At 705.6 and 768 kHz that would not fit an Ethernet packet, so there it is
- * half as much. */
+ * From 705.6 kHz on that would not fit an Ethernet packet, so there it is
+ * less than 1 ms. The highest is DSD2048 as DoP. */
 int packet_frames(int rate_hz)
 {
-    for (int m = 1; m <= 8; m *= 2)
-        if (rate_hz == 48000 * m || rate_hz == 44100 * m) return 48 * m;
-    if (rate_hz == 768000 || rate_hz == 705600) return RTP_OUT_MAX_FRAMES;
+    for (int m = 1; m <= 128; m *= 2)
+        if (rate_hz == 48000 * m || rate_hz == 44100 * m) return std::min(48 * m, RTP_OUT_MAX_FRAMES);
     return 0;
 }
 
@@ -240,8 +240,8 @@ uint64_t ns_to_samples(uint64_t ns, uint64_t rate)
 /* One packet for every room speaker: from a feed, or a sine. */
 class source {
 public:
-    source(const options &o, feed *p, mixer *m, int file_channels)
-        : p_(p), mix_(m), rows_((size_t)file_channels * 3 * RTP_OUT_MAX_FRAMES)
+    source(const options &o, feed *p, mixer *m, int file_channels, bool dsd)
+        : p_(p), mix_(m), dsd_(dsd), rows_((size_t)file_channels * 3 * RTP_OUT_MAX_FRAMES)
     {
         step_ = 2.0 * M_PI * o.tone_hz / o.rate_hz;
         amp_ = std::pow(10.0, o.level_db / 20.0) * 8388607.0;
@@ -250,6 +250,9 @@ public:
     bool ready() const { return !p_ || p_->ready(); }
 
     void clock_rate(double ppm) { if (p_) p_->clock_rate(ppm); }
+
+    /* Whether packets are to be finished with dop_finish(). */
+    bool dsd() const { return dsd_; }
 
     feed::result fill(int channels, int frames, uint8_t (*out)[RTP_OUT_MAX_FRAMES * 3])
     {
@@ -279,6 +282,7 @@ public:
 private:
     feed *p_;
     mixer *mix_;
+    bool dsd_;
     std::vector<uint8_t> rows_;
     double step_ = 0.0, amp_ = 0.0, phase_ = 0.0;
 };
@@ -367,6 +371,8 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
             if (r == feed::END) break;
             if (r == feed::UNDERRUN) underruns++;   /* a packet of silence */
         }
+        if (src.dsd())
+            for (int ch = 0; ch < out.channels; ch++) dop_finish(payload[ch], out.frames);
         host_wait_until_ns(due);
         const int64_t lag = (int64_t)(host_now_ns() - due);
         if (lag > LATE_NS) late++;
@@ -503,6 +509,7 @@ struct playing {
     std::unique_ptr<mixer> mix;
     int file_channels = 0;
     int rate_hz = 0;
+    bool dsd = false;
 
     /* From `input` if there is one, else the files. */
     void start(const part &tracks, bool loop, live_source *input)
@@ -516,7 +523,7 @@ struct playing {
             for (int i = 0; i < speakers; i++) rows[(size_t)i] = {{i, 1.0}};
         }
         const audio_info &info = tracks[0].info;
-        if (input) live = std::make_unique<live_feed>(*input, live_format{info.rate_hz, info.channels, ""}, filter.get());
+        if (input) live = std::make_unique<live_feed>(*input, live_format{info.rate_hz, info.channels, "", dsd}, filter.get());
         else play = std::make_unique<player>(tracks, loop, filter.get());
         mix = std::make_unique<mixer>(rows, file_channels);
     }
@@ -549,6 +556,15 @@ uint32_t usual_mask(int channels)
     }
 }
 
+/* DSD must reach the receivers as it is. */
+bool untouched(const room_config &cfg, const mix_plan &plan)
+{
+    if (!cfg.correction.empty() || plan.level_db != 0.0) return false;
+    for (const auto &row : plan.rows)
+        if (row.size() > 1 || (row.size() == 1 && row[0].gain != 1.0)) return false;
+    return true;
+}
+
 /* Wait for a program to play something the room can play. */
 part wait_for_input(const options &o, const room_config &cfg, live_source &in,
                     std::vector<std::string> &room, playing &p)
@@ -563,8 +579,35 @@ part wait_for_input(const options &o, const room_config &cfg, live_source &in,
         t.info.mask = usual_mask(f.channels);
         const part one{t};
         std::string err;
+        if (in.held.empty()) {
+            if (!in.open(f, err)) {
+                if (err != told) fprintf(stderr, "ravenna-tx: input: %s\n", err.c_str());
+                told = err;
+                usleep(100000);
+                continue;
+            }
+            const size_t row = (size_t)f.channels * 3;
+            in.held.resize(1024 * row);
+            const long got = in.read(in.held.data(), 1024);
+            in.held.resize(got > 0 ? (size_t)got * row : 0);
+            if (got <= 0) {
+                in.close();
+                continue;
+            }
+        }
+        p.dsd = dop_look(in.held.data(), (long)(in.held.size() / ((size_t)f.channels * 3)), f.channels)
+              == content::DSD;
         p.plan = mix_plan();
-        if (make_plan(o, cfg, one, room, p.plan, p.filter, err)) return one;
+        /* Without the filters, which take long to load and cannot be used. */
+        room_config plain = cfg;
+        if (p.dsd) plain.correction.clear();
+        if (make_plan(o, plain, one, room, p.plan, p.filter, err)) {
+            if (!p.dsd || untouched(cfg, p.plan)) return one;
+            err = "a program plays DSD, which can only be sent as it is: without the room file's "
+                  "correction, folding and levels. Have the program do those, or send PCM";
+        }
+        in.close();
+        in.held.clear();
         if (err != told) fprintf(stderr, "ravenna-tx: %s\n", err.c_str());
         told = err;
         usleep(100000);
@@ -711,7 +754,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
             pf.rate_changed(o.rate_hz);
             now->print();
         }
-        source src(o, now->source(), now->mix.get(), now->file_channels);
+        source src(o, now->source(), now->mix.get(), now->file_channels, now->dsd);
         std::atomic<bool> ended{false};
         std::thread sender([&] {
             send_stream(o, out, uni, src, pf, sum);

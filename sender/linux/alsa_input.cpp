@@ -30,6 +30,17 @@ constexpr unsigned PERIOD_US = 5000;
 constexpr unsigned BUFFER_US = 200000;
 constexpr int NORMAL = 100000;             /* of the control "PCM Rate Shift 100000" */
 
+/* DoP frames in one frame of a DSD format, with 16 or 32 bits a sample; 0: a
+ * PCM format. */
+int dop_frames(snd_pcm_format_t f)
+{
+    switch (f) {
+    case SND_PCM_FORMAT_DSD_U16_LE: case SND_PCM_FORMAT_DSD_U16_BE: return 1;
+    case SND_PCM_FORMAT_DSD_U32_LE: case SND_PCM_FORMAT_DSD_U32_BE: return 2;
+    default: return 0;
+    }
+}
+
 /* Samples to 24 bits. What fits is copied bit for bit. Once a program has
  * sent something finer it is rounded, with TPDF dither, until it stops. */
 class to_l24 {
@@ -71,6 +82,24 @@ public:
         }
     }
 
+    /* DSD to DoP, the oldest bits first. */
+    void run_dsd(const uint8_t *in, uint8_t *out, size_t frames, size_t channels)
+    {
+        const bool le = fmt_ == SND_PCM_FORMAT_DSD_U16_LE || fmt_ == SND_PCM_FORMAT_DSD_U32_LE;
+        const size_t parts = (size_t)dop_frames(fmt_), bytes = parts * 2;
+        for (size_t i = 0; i < frames; i++) {
+            for (size_t k = 0; k < parts; k++) {
+                for (size_t c = 0; c < channels; c++, out += 3) {
+                    const uint8_t *p = in + (i * channels + c) * bytes;
+                    out[0] = marker_;
+                    out[1] = p[le ? bytes - 1 - 2 * k : 2 * k];
+                    out[2] = p[le ? bytes - 2 - 2 * k : 2 * k + 1];
+                }
+                marker_ ^= 0xFF;
+            }
+        }
+    }
+
     bool rounded() const { return fine_; }
 
 private:
@@ -91,6 +120,7 @@ private:
 
     snd_pcm_format_t fmt_;
     bool fine_ = false;
+    uint8_t marker_ = 0x05;
     uint32_t rng_ = 0x2545F491u;
 };
 
@@ -146,6 +176,8 @@ public:
         pcm_format_ = (snd_pcm_format_t)get(format_);
         f.sample = std::string(snd_pcm_format_name(pcm_format_)) + " at " + std::to_string(f.rate_hz) + " Hz, "
                  + std::to_string(f.channels) + (f.channels == 1 ? " channel" : " channels");
+        parts_ = std::max(dop_frames(pcm_format_), 1);
+        f.rate_hz *= parts_;
         return true;
     }
 
@@ -153,7 +185,9 @@ public:
     {
         switch (pcm_format_) {
         case SND_PCM_FORMAT_S16_LE: case SND_PCM_FORMAT_S24_3LE: case SND_PCM_FORMAT_S24_LE:
-        case SND_PCM_FORMAT_S32_LE: case SND_PCM_FORMAT_FLOAT_LE: break;
+        case SND_PCM_FORMAT_S32_LE: case SND_PCM_FORMAT_FLOAT_LE:
+        case SND_PCM_FORMAT_DSD_U16_LE: case SND_PCM_FORMAT_DSD_U16_BE:
+        case SND_PCM_FORMAT_DSD_U32_LE: case SND_PCM_FORMAT_DSD_U32_BE: break;
         default:
             err = std::string("a program plays ") + snd_pcm_format_name(pcm_format_) + ", which cannot be sent";
             return false;
@@ -172,7 +206,7 @@ public:
             || (e = snd_pcm_hw_params_set_access(pcm_, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0
             || (e = snd_pcm_hw_params_set_format(pcm_, hw, pcm_format_)) < 0
             || (e = snd_pcm_hw_params_set_channels(pcm_, hw, (unsigned)f.channels)) < 0
-            || (e = snd_pcm_hw_params_set_rate(pcm_, hw, (unsigned)f.rate_hz, 0)) < 0
+            || (e = snd_pcm_hw_params_set_rate(pcm_, hw, (unsigned)(f.rate_hz / parts_), 0)) < 0
             || (e = snd_pcm_hw_params_set_period_time_near(pcm_, hw, &period, nullptr)) < 0
             || (e = snd_pcm_hw_params_set_buffer_time_near(pcm_, hw, &buffer, nullptr)) < 0
             || (e = snd_pcm_hw_params(pcm_, hw)) < 0
@@ -186,13 +220,19 @@ public:
         channel_count_ = (size_t)f.channels;
         convert_ = to_l24(pcm_format_);
         told_ = false;
+        left_ = -1;
         return true;
     }
 
     long read(uint8_t *out, long max) override
     {
-        if (!get(active_)) return 0;
-        const auto n = std::min((snd_pcm_uframes_t)max, period_);
+        auto n = std::min((snd_pcm_uframes_t)(max / parts_), period_);
+        if (left_ >= 0 || !get(active_)) {
+            /* The program has stopped; its last few milliseconds are here. */
+            if (left_ < 0) left_ = std::max<snd_pcm_sframes_t>(snd_pcm_avail(pcm_), 0);
+            if (left_ == 0) return 0;
+            n = std::min(n, (snd_pcm_uframes_t)left_);
+        }
         raw_.resize(n * channel_count_ * bytes_);
         const snd_pcm_sframes_t got = snd_pcm_readi(pcm_, raw_.data(), n);
         if (got == -EPIPE) {
@@ -201,6 +241,11 @@ public:
             return read(out, max);
         }
         if (got <= 0) return -1;
+        if (left_ > 0) left_ -= got;
+        if (dop_frames(pcm_format_)) {
+            convert_.run_dsd(raw_.data(), out, (size_t)got, channel_count_);
+            return (long)got * parts_;
+        }
         convert_.run(raw_.data(), out, (size_t)got * channel_count_);
         if (convert_.rounded() && !told_) {
             told_ = true;
@@ -262,6 +307,8 @@ private:
                          *shift_ = nullptr;
     snd_pcm_format_t pcm_format_ = SND_PCM_FORMAT_UNKNOWN;
     snd_pcm_uframes_t period_ = 0;
+    snd_pcm_sframes_t left_ = -1;      /* to read after the program stopped */
+    int parts_ = 1;                    /* frames sent for one of the card's */
     size_t bytes_ = 0, channel_count_ = 0;
     std::vector<uint8_t> raw_;
     to_l24 convert_{SND_PCM_FORMAT_UNKNOWN};

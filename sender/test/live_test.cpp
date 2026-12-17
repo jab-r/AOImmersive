@@ -46,6 +46,8 @@ public:
         on_.store(true);
     }
     void wait_end() const { while (on_.load()) host_wait_until_ns(host_now_ns() + 1000000); }
+    /* From here on, DSD as DoP: the same numbers, in 16 bits. */
+    void dsd(bool on) { dsd_.store(on); }
     double steered() const { return ppm_.load(); }
 
     bool playing(live_format &f, int ms) override
@@ -75,8 +77,9 @@ public:
         t_ += (double)n * 1e9 / (rate_ * (1.0 + (error_ + ppm_.load()) * 1e-6));
         host_wait_until_ns((uint64_t)t_);
         for (long i = 0; i < n; i++) {
-            put24(out + i * 6, ++count_);
-            put24(out + i * 6 + 3, ~count_ & 0xffffff);
+            const uint32_t mark = ++count_ & 1 ? 0x050000 : 0xFA0000;
+            put24(out + i * 6, dsd_.load() ? mark | (count_ & 0xffff) : count_);
+            put24(out + i * 6 + 3, dsd_.load() ? mark | (~count_ & 0xffff) : ~count_ & 0xffffff);
         }
         left_.store(left - (uint64_t)n);
         return n;
@@ -89,7 +92,7 @@ private:
     std::atomic<double> ppm_{0.0};
     int rate_ = 0;
     std::atomic<uint64_t> left_{0};
-    std::atomic<bool> on_{false};
+    std::atomic<bool> on_{false}, dsd_{false};
     uint32_t count_ = 0;
 };
 
@@ -176,6 +179,51 @@ int main()
         check(v.underruns == 0 && v.wrong == 0, "  underruns and wrong frames", (double)(v.underruns + v.wrong));
         v.run(2.0);
         check(v.good == RATE * 14, "  frames that came out", (double)v.good);
+    }
+
+    /* DSD after PCM at the same rate ends the feed, and the next one gets
+     * what was read to find that out. */
+    {
+        pretend src4(0.0);
+        live_feed pcm(src4, {RATE, 2, ""});
+        taker v{pcm, RATE};
+        src4.play(RATE, RATE / 2);
+        v.run(0.2);
+        src4.wait_end();
+        src4.dsd(true);
+        src4.play(RATE, RATE);
+        r = feed::OK;
+        for (int i = 0; i < 1000 && r != feed::END; i++) r = v.one();
+        check(r == feed::END && v.good == RATE / 2 && v.wrong == 0, "DSD after PCM ends it, after frames", (double)v.good);
+        check(!src4.held.empty(), "  with frames left for the next feed", (double)(src4.held.size() / 6));
+        live_feed dsd(src4, {RATE, 2, "", true});
+        uint8_t b[48 * 6];
+        uint32_t want = RATE / 2 + 1;
+        uint64_t good = 0, wrong = 0, at = host_now_ns();
+        for (int i = 0; i < 2000; i++) {
+            host_wait_until_ns(at += 1000000);
+            if (dsd.read(b, 48) != feed::OK) continue;
+            for (int k = 0; k < 48; k++) {
+                const uint32_t x = get24(b + k * 6);
+                if (x == 0) continue;
+                if ((x & 0xffff) == (want & 0xffff) && (x >> 16 == 0x05 || x >> 16 == 0xFA)) good++;
+                else wrong++;
+                want++;
+            }
+        }
+        check(good == RATE && wrong == 0, "  which plays them all", (double)good);
+
+        /* Packets with a gap, finished as the sender does. */
+        uint8_t p[8 * 3], q[8 * 3];
+        for (int i = 0; i < 8; i++) put24(p + i * 3, (i & 1 ? 0x050000u : 0xFA0000u) | (uint32_t)(i + 1));
+        memset(p + 4 * 3, 0, 2 * 3);
+        memcpy(q, p, sizeof(q));
+        dop_finish(q, 8);
+        bool fine = true;
+        for (int i = 0; i < 8; i++)
+            fine = fine && get24(q + i * 3) == ((i & 1 ? 0xFA0000u : 0x050000u)
+                                                | (i == 4 || i == 5 ? 0x6969u : (uint32_t)(i + 1)));
+        check(fine, "a finished packet: markers in turn, DSD silence, DSD kept", fine);
     }
 
     /* An error that the PTP clock does not explain: only the buffer shows it. */

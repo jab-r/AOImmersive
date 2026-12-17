@@ -443,3 +443,54 @@ void dop_idle(struct dop_enc *e, size_t frames, uint8_t *pcm)
     for (size_t f = 0; f < frames; f++)
         dop_frame(e, idle, idle, pcm + f * (size_t)e->channels * 3);
 }
+
+enum dop_content dop_look(const uint8_t *pcm, size_t frames, int channels)
+{
+    if (frames < DOP_LOOK_FRAMES) return DOP_UNKNOWN;
+    int dsd = 0;
+    for (int c = 0; c < channels; c++) {
+        const uint8_t *p = pcm + c * 3;
+        uint8_t want = p[2];
+        int zero = 1, marked = want == 0x05 || want == 0xFA;
+        for (size_t i = 0; i < frames; i++, p += channels * 3) {
+            zero = zero && !(p[0] | p[1] | p[2]);
+            marked = marked && p[2] == want;
+            want ^= 0xFF;
+            if (!zero && !marked) return DOP_PCM;
+        }
+        dsd |= marked;
+    }
+    return dsd ? DOP_DSD : DOP_UNKNOWN;
+}
+
+void dop_clean(struct dop_enc *e, uint8_t *pcm, size_t frames)
+{
+    for (size_t i = 0; i < frames; i++) {
+        for (int c = 0; c < e->channels; c++, pcm += 3) {
+            if (pcm[2] != 0x05 && pcm[2] != 0xFA) pcm[0] = pcm[1] = 0x69;
+            pcm[2] = e->marker;
+        }
+        e->marker ^= 0xFF;
+    }
+}
+
+int dop_is_idle(const uint8_t *pcm, size_t frames, int channels)
+{
+    for (size_t i = 0; i < frames * (size_t)channels; i++, pcm += 3)
+        if ((pcm[2] == 0x05 || pcm[2] == 0xFA) && (pcm[0] != 0x69 || pcm[1] != 0x69)) return 0;
+    return 1;
+}
+
+size_t dop_to_native(const uint8_t *pcm, size_t frames, int channels, int bytes, int little,
+                     uint8_t *out)
+{
+    const size_t ch = (size_t)channels, b = (size_t)bytes;
+    const size_t n = frames * 2 / b;
+    for (size_t i = 0; i < n; i++)
+        for (size_t c = 0; c < ch; c++)
+            for (size_t k = 0; k < b; k++) {
+                const size_t at = i * b + (little ? b - 1 - k : k);    /* of the channel's bytes */
+                *out++ = pcm[(at / 2 * ch + c) * 3 + (at & 1 ? 0 : 1)];
+            }
+    return n;
+}

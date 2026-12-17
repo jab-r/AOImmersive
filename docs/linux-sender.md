@@ -85,20 +85,45 @@ The streams are not announced yet, because RAVENNAKIT's announcements work only 
 Programs that can play to a sound card, such as HQPlayer, can play to the streams:
 
 ```sh
-sudo sender/loopback/install.sh                                  # once
-sender/build/ravenna-tx --iface eth0 --layout stereo --input ravenna
+make -C sender
+sudo sender/install-tx.sh eth0 --layout stereo
 ```
 
-The first line adds a virtual sound card named `ravenna`, now and at every boot.
-It is Linux's own loopback card, `snd-aloop`.
-Kernels before 6.10 have one that stops at 192 kHz, so there DKMS builds the one of Linux 6.12, which goes to 768 kHz ([`third_party/snd-aloop`](../third_party/snd-aloop/README.md)).
-`install.sh --remove` undoes it.
-It cannot be used together with the kernel-module driver of [`driver.md`](driver.md), whose sound card has the same name.
+This adds a virtual sound card named `ravenna`, and a service that sends what is played into it, now and at every boot.
+The service starts again two seconds after it stops for any reason.
 
 Have the program play to `hw:ravenna`, device 0, with 24 bits.
 
-- **Rate:** the streams take the rate of the program, 44.1 to 768 kHz, and nothing is resampled.
-  At a change they pause as between files, and what the program plays then is heard 2.5 seconds late but complete.
+The settings are in `/etc/aoimmersive/ravenna-tx.conf`, and `journalctl -fu ravenna-tx` shows the log.
+Run `install-tx.sh` without options after building a new version; programs can go on using the card, unless its driver is new too.
+`install-tx.sh --remove` undoes everything.
+
+The service lets the group `audio` read the PTP clocks, as above.
+Give files, such as the one for `--room`, with their full path, and keep them outside home folders, which the service may not be able to read.
+`ptp4l` must run already; see "This machine as the grandmaster".
+
+To run the sender by hand instead, install only the card:
+
+```sh
+sudo sender/install-tx.sh --card-only
+sender/build/ravenna-tx --iface eth0 --layout stereo --input ravenna
+```
+
+The card is Linux's own loopback card, `snd-aloop`.
+Kernels before 6.10 have one that stops at 192 kHz, so there DKMS builds the one of Linux 6.12, which here goes to 3072 kHz and takes DSD ([`third_party/snd-aloop`](../third_party/snd-aloop/README.md)).
+It cannot be used together with the kernel-module driver of [`driver.md`](driver.md), whose sound card has the same name.
+
+#### HQPlayer Embedded
+
+In the configuration, choose the backend ALSA, the device "ravenna: Streams" and 24 DAC bits.
+Set the output mode to PCM, or to SDM for a receiver with `--one-dac`; see "DSD" below.
+If the card is not in the list, restart HQPlayer: `sudo systemctl restart hqplayerd`.
+On kernels from 6.10 on the card comes from the kernel, and HQPlayer shows two entries "Loopback: Loopback PCM"; take the first.
+
+HQPlayer Embedded 5.13 on Ubuntu 24.04 has played a 96 kHz track this way, upsampled to 384 kHz, through `ravenna-rx` and a USB DAC.
+
+- **Rate:** the streams take the rate of the program, 44.1 kHz to 3072 kHz, and nothing is resampled.
+  At a change, also between PCM and DSD, they pause as between files, and what the program plays then is heard 2.5 seconds late but complete.
 - **Clock:** a program plays at the speed of the sound card, and `ravenna-tx` keeps the card at the speed of PTP.
   So the program follows the speakers, and no sample is dropped or repeated.
 - **Delay:** about 0.2 seconds.
@@ -109,9 +134,22 @@ Have the program play to `hw:ravenna`, device 0, with 24 bits.
 - **Samples** of up to 24 bits arrive bit for bit, if no room file changes them.
   Finer ones, 32-bit or floating point, are rounded with dither; the log says so.
 - **Speakers:** sound cards do not name their channels, so the order is that of a WAV file with 1, 2, 4, 6, 8 or 12 channels; other numbers are copied by position.
-- **DSD** is not sent.
 
-`make -C sender check-input` plays noise at all ten rates into the card and compares every sample that a receiver gets.
+`make -C sender check-input` plays noise at all ten PCM rates into the card and compares every sample that a receiver gets.
+It does the same with DSD, as DoP and in a DSD format, up to DSD1024.
+
+#### DSD
+
+A program can play DSD to the card, as DoP or in one of ALSA's DSD formats.
+The streams carry it as DoP, bit for bit, at any rate up to DSD2048.
+
+- **Receivers** must be `ravenna-rx --one-dac`, or run with `--dop`; see [`receiver.md`](receiver.md).
+  Others, also other makers', may play DoP as noise.
+- **Nothing can be changed on the way.**
+  A room file with correction, folding or levels refuses DSD, and the log says so.
+  Have the program do the correction before it makes the DSD: HQPlayer has its own room correction for that.
+- **Between programs** the streams carry DSD silence, so that the DAC stays in DSD mode.
+- **DSD files** (DSF, DFF) cannot be given to `ravenna-tx` itself.
 
 ### Receivers on Wi-Fi
 

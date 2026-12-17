@@ -6,14 +6,14 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include <math.h>
 
-#define MAX_RATE  768000
+#define MAX_RATE  6144000              /* DSD2048 as DoP */
 #define TOLERANCE 0.015
 #define SLACK_S   0.1                  /* packets may come this much early or late */
 #define GIVE_UP_S 3.0
 
 static int nearest(double rate)
 {
-    for (int m = 1; m <= 16; m *= 2) {
+    for (int m = 1; m <= 128; m *= 2) {
         if (fabs(rate / (44100.0 * m) - 1.0) < TOLERANCE) return 44100 * m;
         if (fabs(rate / (48000.0 * m) - 1.0) < TOLERANCE) return 48000 * m;
     }
