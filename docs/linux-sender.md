@@ -4,7 +4,7 @@ ALL RIGHTS RESERVED
 -->
 # The Linux sender
 
-`ravenna-tx` for Linux sends WAV, W64 or FLAC files or a test tone as mono Ravenna / AES67 streams, one multicast group per speaker.
+`ravenna-tx` for Linux sends WAV, W64, AIFF, FLAC or Apple Lossless (M4A) files or a test tone as mono Ravenna / AES67 streams, one multicast group per speaker.
 It is the Mac sender with a different clock: reading files, matching speakers, room files, the fold-down and the packets are the same code in `sender/src`, described in [`mac-sender.md`](mac-sender.md).
 Only what differs on Linux is described here.
 

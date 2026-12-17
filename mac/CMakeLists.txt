@@ -19,13 +19,22 @@ set(WARN -Wall -Wextra -Wpedantic)
 set(RX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../receiver/src)
 set(TX ${CMAKE_CURRENT_SOURCE_DIR}/../sender)   # shared with the Linux sender
 
-add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${TX}/src/audio_file.c ${TX}/src/rtp_out.c
+add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${TX}/src/audio_file.c ${TX}/src/m4a.cpp ${TX}/src/rtp_out.c
     ${TX}/src/player.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp ${TX}/src/unicast_server.cpp
     ${TX}/src/correct.cpp
     src/host_time_mac.c ${RX_SRC}/rtp.c)
 target_include_directories(txcore PUBLIC ${TX}/src ${RX_SRC})
 target_compile_options(txcore PRIVATE ${WARN})
 target_link_libraries(txcore PUBLIC FLAC::FLAC)
+
+# Apple's decoder, as it came: without our warnings.
+set(ALAC ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/alac)
+add_library(alac STATIC ${ALAC}/ALACDecoder.cpp ${ALAC}/ALACBitUtilities.c ${ALAC}/EndianPortable.c
+    ${ALAC}/ag_dec.c ${ALAC}/dp_dec.c ${ALAC}/matrix_dec.c)
+target_include_directories(alac SYSTEM PUBLIC ${ALAC})
+target_compile_options(alac PRIVATE -w)
+target_compile_definitions(alac PRIVATE TARGET_RT_LITTLE_ENDIAN=1)
+target_link_libraries(txcore PRIVATE alac)
 
 # Room correction, if the Convolver project is checked out beside this one.
 set(CONVOLVER ${CMAKE_CURRENT_SOURCE_DIR}/../../Convolver CACHE PATH "Convolver checkout")

@@ -3,10 +3,11 @@
 Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
-/* Read WAV, W64 and FLAC files as 24-bit samples without changing a value.
+/* Read WAV, W64, AIFF, FLAC and Apple Lossless (M4A) files as 24-bit samples
+ * without changing a value.
  *
- * Accepted: 16-bit and 24-bit PCM in WAV or Sony Wave64, and FLAC of up to
- * 24 bits. Floating point and 32-bit files are refused, because they cannot
+ * Accepted: 16-bit and 24-bit PCM in WAV or Sony Wave64, 16-bit to 24-bit PCM
+ * in AIFF or AIFF-C, and FLAC and Apple Lossless of up to 24 bits. Floating point and 32-bit files are refused, because they cannot
  * be sent as L24 without changing sample values. */
 
 #include <stddef.h>
@@ -34,6 +35,9 @@ struct audio_file *audio_open(const char *path, struct audio_info *info,
  * file's channel order. Returns the number read, 0 at the end, -1 on a read
  * or decoding error. */
 long audio_read(struct audio_file *f, uint8_t *out, long frames);
+
+/* Damaged pieces that were replaced by silence so far (M4A only). */
+uint64_t audio_damaged(const struct audio_file *f);
 
 void audio_close(struct audio_file *f);
 
