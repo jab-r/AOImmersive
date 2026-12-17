@@ -15,7 +15,7 @@ No receiver has followed that clock yet.
 ## Build
 
 ```sh
-sudo apt install g++ make libflac-dev
+sudo apt install g++ make libflac-dev libasound2-dev   # the last one for --input
 make -C sender
 ```
 
@@ -79,6 +79,39 @@ Room correction filters are set up in the room file: see [`room-correction.md`](
 
 The streams are not announced yet, because RAVENNAKIT's announcements work only on macOS and Windows.
 `ravenna-rx` does not need them: give it the groups that `ravenna-tx` prints.
+
+### Sending what other programs play
+
+Programs that can play to a sound card, such as HQPlayer, can play to the streams:
+
+```sh
+sudo sender/loopback/install.sh                                  # once
+sender/build/ravenna-tx --iface eth0 --layout stereo --input ravenna
+```
+
+The first line adds a virtual sound card named `ravenna`, now and at every boot.
+It is Linux's own loopback card, `snd-aloop`.
+Kernels before 6.10 have one that stops at 192 kHz, so there DKMS builds the one of Linux 6.12, which goes to 768 kHz ([`third_party/snd-aloop`](../third_party/snd-aloop/README.md)).
+`install.sh --remove` undoes it.
+It cannot be used together with the kernel-module driver of [`driver.md`](driver.md), whose sound card has the same name.
+
+Have the program play to `hw:ravenna`, device 0, with 24 bits.
+
+- **Rate:** the streams take the rate of the program, 44.1 to 768 kHz, and nothing is resampled.
+  At a change they pause as between files, and what the program plays then is heard 2.5 seconds late but complete.
+- **Clock:** a program plays at the speed of the sound card, and `ravenna-tx` keeps the card at the speed of PTP.
+  So the program follows the speakers, and no sample is dropped or repeated.
+- **Delay:** about 0.2 seconds.
+  The pause at a change of rate adds to it, but the sound card then runs 15 % slower until the delay is back to normal, which takes about 15 seconds.
+  The streams keep their speed, so this cannot be heard; only the time that the program displays runs slower.
+- **Between programs** the streams go on with silence, so that receivers stay in sync.
+- **Start:** the first few milliseconds that a program plays are lost, before `ravenna-tx` has opened the card.
+- **Samples** of up to 24 bits arrive bit for bit, if no room file changes them.
+  Finer ones, 32-bit or floating point, are rounded with dither; the log says so.
+- **Speakers:** sound cards do not name their channels, so the order is that of a WAV file with 1, 2, 4, 6, 8 or 12 channels; other numbers are copied by position.
+- **DSD** is not sent.
+
+`make -C sender check-input` plays noise at all ten rates into the card and compares every sample that a receiver gets.
 
 ### Receivers on Wi-Fi
 

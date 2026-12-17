@@ -29,7 +29,7 @@ The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7
 
 The sender with a network PTPv2 grandmaster has been compiled and run on Ubuntu 24.04 linux with a Mellanox/NVidia card and MacOS 27.2.1.
 Both halves have been compiled on Linux, in Debian and Ubuntu containers: the receiver, and the sender's kernel module through DKMS.
-The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`), and on PTP time it has kept one real USB DAC in step, playing silence; nobody has listened to it yet.
+The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`), and on PTP time it has kept one real USB DAC in step, with music too; two real DACs have not been compared.
 It has received streams over a wired network and over Wi-Fi into a pretend one.
 It is meant to keep playing on lesser hardware, with more delay and looser timing rather than dropouts; see "When the hardware falls short" in [`docs/receiver.md`](docs/receiver.md).
 The driver integration was written from the upstream sources and documentation at a pinned commit; [`docs/driver.md`](docs/driver.md) lists the on-target checks to run first.

@@ -39,7 +39,8 @@ Use a wired interface.
 Over Wi-Fi, PTP packets took up to 318 ms longer than the fastest one, 159 ms in the median, probably because the access point holds multicast back.
 The PTP follower needs under 2 ms and never locked.
 
-Files can be 16-bit or 24-bit WAV or W64, 16-bit to 24-bit AIFF or AIFF-C, or FLAC or Apple Lossless (M4A) of up to 24 bits, at 44.1 or 48 kHz and their multiples up to 384 kHz.
+Files can be 16-bit or 24-bit WAV or W64, 16-bit to 24-bit AIFF or AIFF-C, or FLAC or Apple Lossless (M4A) of up to 24 bits, at 44.1 or 48 kHz and their multiples up to 768 kHz.
+At 705.6 and 768 kHz a packet holds half a millisecond instead of one, because more does not fit an Ethernet packet.
 Other sample formats are refused, because they cannot be sent as 24-bit without changing sample values.
 A damaged packet in an Apple Lossless file, about 0.1 seconds at 44.1 kHz, becomes silence and is reported at the end of the track.
 M4A files with AAC, which is lossy, and copy-protected ones are refused too.

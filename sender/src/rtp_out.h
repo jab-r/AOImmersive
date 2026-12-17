@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define RTP_OUT_MAX_CH      64
-#define RTP_OUT_MAX_FRAMES  384   /* 1 ms at 384 kHz */
+#define RTP_OUT_MAX_FRAMES  384   /* 1 ms at 384 kHz; twice that is too big for a packet */
 
 struct rtp_out {
     int                fd;

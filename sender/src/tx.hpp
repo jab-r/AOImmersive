@@ -7,6 +7,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * of files and speakers, and the sending loop. A platform supplies PTP time
  * and, if it can, announces the streams. */
 
+#include "live.hpp"
 #include "ptp_track.h"
 
 #include <getopt.h>
@@ -40,10 +41,18 @@ public:
      * help text, and what to do with one. */
     virtual std::vector<option> options() const = 0;
     virtual const char *options_help() const = 0;
+
+    /* Another way to call the program, for the top of the help. */
+    virtual const char *usage_line() const { return ""; }
+
     virtual void set_option(const std::string &name, const char *value) = 0;
 
     /* Start following PTP and announce the streams; tx_die() on failure. */
     virtual void start(const tx_session &s) = 0;
+
+    /* Where to take the sound of other programs, if an option asked for
+     * that instead of files; else null. */
+    virtual live_source *input() { return nullptr; }
 
     /* The streams are about to go on at another rate. */
     virtual void rate_changed(int rate_hz) { (void)rate_hz; }

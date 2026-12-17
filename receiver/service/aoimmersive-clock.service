@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# Keeps the system clock on the network card's, and so on PTP time.
+[Unit]
+Description=System clock from PTP for ravenna-rx
+Documentation=man:phc2sys(8)
+Wants=aoimmersive-ptp.service
+After=aoimmersive-ptp.service
+# These would pull the same clock another way.
+Conflicts=systemd-timesyncd.service chrony.service ntp.service ntpsec.service timemaster.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/aoimmersive/ravenna-rx.conf
+ExecStartPre=/usr/local/lib/aoimmersive/set-tai-offset.py ${TAI_OFFSET}
+ExecStart=/usr/sbin/phc2sys -s ${IFACE} -c CLOCK_REALTIME -w -m
+Restart=always
+RestartSec=2
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=40
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
