@@ -39,7 +39,7 @@ run() {
         --group 239.69.250.1,239.69.250.2 2> "$tmp/rx.log" &
     pid=$!
     sleep 0.5
-    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback \
+    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5199 \
         "$tmp/a.wav" > "$tmp/tx.log" 2>&1 || true
     sleep 1.5
     kill "$pid"
@@ -96,6 +96,20 @@ is pcm $((2 * rate)) 3
 echo "DSD into a DAC that has none"
 run 176400 iiidi 0 0
 if [ "$(cat "$tmp"/raw.* | tr -d '\000' | wc -c)" -eq 0 ]; then echo "  silent: ok"; else echo "  silent: FAIL"; bad; fi
+
+
+# The same for a receiver that asks for its own copy, as on Wi-Fi.
+from=$(ip -4 -o addr show dev "$iface" | awk '{ sub(/\/.*/, "", $4); print $4; exit }')
+echo "With --from: PCM at 96000 Hz, the DAC's clock off by 1000 ppm"
+run 96000 zpzpzpz 1000 0 --from "$from:5199"
+is pcm 0 0
+corrected 2
+FAKE_DAC_PCM=768000
+export FAKE_DAC_PCM
+echo "With --from: DSD512, native, on a DAC that takes no PCM at that rate"
+run 1411200 iiidi 0 705600 --from "$from:5199"
+is native 0 1
+unset FAKE_DAC_PCM
 
 if [ "$rc" -eq 0 ]; then echo "one-dac-test: ALL PASS"; else echo "one-dac-test: FAIL"; fi
 exit "$rc"

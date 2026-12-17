@@ -1232,7 +1232,7 @@ int main(int argc, char **argv)
             }
         }
         if (from.host && follow) {
-            if (from.rate_hz != rate_hz) open_rate = from.rate_hz;
+            if (from.rate_hz != rate_hz || (!pcm && want_dsd != refused_dsd)) open_rate = from.rate_hz;
             else if (pcm && from.replies != replies0) rate_ok = 1;
         }
         if (open_rate) continue;

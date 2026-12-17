@@ -389,6 +389,8 @@ Eight times a second the receiver asks again, and each answer brings the sender'
 Waiting for a turn on the air makes some answers slow, so each is trusted according to how quick it was.
 What cannot be seen is a delay that is always longer one way than the other; the log's "within" is the most that could come to, half of the quickest round trip.
 
+DSD and the higher PCM rates need a good 5 GHz connection: two channels take about 10 Mbit/s as DSD64, 20 at 384 kHz, 36 as DSD256 and 71 as DSD512.
+
 `--from` works over a wire as well, for a box without PTP or a switch that mishandles multicast.
 It needs this project's `ravenna-tx`; other makers' senders do not know it.
 Anyone on the network can ask, up to 16 receivers.
@@ -534,6 +536,17 @@ Other services that set the clock are switched off, and `--remove` brings them b
 If another program uses the DAC, such as HQPlayer's `networkaudiod`, add `--instead-of networkaudiod` in front.
 
 It needs a network card with a PTP hardware clock.
+
+A box on Wi-Fi, or one without such a card, gets everything from the sender instead:
+
+```sh
+sudo receiver/install-rx.sh --from sender.local --dac plughw:CARD=Audio,DEV=0 \
+    --group 239.69.1.10,239.69.1.11 --one-dac
+```
+
+Only `ravenna-rx` is installed then, and the box keeps its usual clock service.
+The sender must run with `--unicast`, for example `sudo sender/install-tx.sh eth0 --layout stereo --unicast`.
+`--one-dac` is for a box with the only DAC in its room; see "One DAC, bit for bit".
 
 ## Behaviour worth knowing
 

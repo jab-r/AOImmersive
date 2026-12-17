@@ -19,12 +19,18 @@ here=$(cd "$(dirname "$0")" && pwd)
 usage() {
     cat <<USAGE
 usage: sudo $0 [--instead-of SERVICE]... IFACE RAVENNA-RX-OPTIONS...
+       sudo $0 [--instead-of SERVICE]... --from SENDER RAVENNA-RX-OPTIONS...
        sudo $0            install a new build, with the settings as they are
        sudo $0 --remove   undo all of it
 
-Example:
+Examples:
   sudo $0 eth0 --dac plughw:CARD=Audio,DEV=0 \\
       --group 239.69.1.10,239.69.1.11 --link-offset-ms 25
+  sudo $0 --from sender.local --dac plughw:CARD=Audio,DEV=0 \\
+      --group 239.69.1.10,239.69.1.11 --one-dac
+
+The second is for Wi-Fi: the receiver gets its own copy of the streams, and the
+time, from ravenna-tx --unicast on SENDER, and no PTP clock is installed.
 
 --instead-of switches off a service that uses the same DAC, such as
 networkaudiod. Services that set the clock ($CLOCKS) are
@@ -65,25 +71,34 @@ while [ "${1:-}" = --instead-of ]; do
     shift 2
 done
 
-for tool in ptp4l phc2sys python3; do
-    command -v "$tool" >/dev/null || die "$tool is missing: sudo apt install linuxptp python3"
-done
+# Without an interface in the settings the receiver asks the sender for all.
+if [ $# -gt 0 ]; then
+    [ "$1" = --from ] && wired=0 || wired=1
+else
+    [ -e "$CONF" ] || { usage >&2; exit 2; }
+    grep -q '^IFACE=.' "$CONF" && wired=1 || wired=0
+fi
+if [ "$wired" -eq 1 ]; then
+    for tool in ptp4l phc2sys python3; do
+        command -v "$tool" >/dev/null || die "$tool is missing: sudo apt install linuxptp python3"
+    done
+fi
 [ -x "$here/build/ravenna-rx" ] || die "build it first: make -C receiver"
 
 conf=
 if [ $# -gt 0 ]; then
-    iface=$1
-    shift
-    [ -e "/sys/class/net/$iface" ] || die "no interface $iface"
+    iface=
+    if [ "$wired" -eq 1 ]; then
+        iface=$1
+        shift
+        [ -e "/sys/class/net/$iface" ] || die "no interface $iface"
+    fi
     [ $# -gt 0 ] || { usage >&2; exit 2; }
     # They end up in a settings file and are split at spaces.
     case "$*" in *[!A-Za-z0-9\ _.,:=/@%+-]*) die "an option has a character this script cannot store" ;; esac
     ptp="${PTP4L_OPTIONS---tx_timestamp_timeout 50}"
     case "$ptp" in *[!A-Za-z0-9\ _.,:=/-]*) die "PTP4L_OPTIONS has a character this script cannot store" ;; esac
     conf=$(sed -e "s|@IFACE@|$iface|" -e "s|@RX_OPTIONS@|$*|" -e "s|@PTP4L_OPTIONS@|$ptp|" "$here/service/ravenna-rx.conf")
-elif [ ! -e "$CONF" ]; then
-    usage >&2
-    exit 2
 fi
 
 # By hand, or by an older set-up; two of them would fight over the clock.
@@ -94,7 +109,22 @@ done
 
 install -d /etc/aoimmersive "$LIB" /usr/local/bin
 touch "$OFF"
-for u in $CLOCKS $others; do
+clocks=$CLOCKS
+units=$UNITS
+if [ "$wired" -eq 0 ]; then
+    clocks=
+    units=ravenna-rx
+    # From an earlier set-up with PTP; this machine keeps its usual clock.
+    for u in aoimmersive-ptp aoimmersive-clock; do
+        systemctl disable "$u.service" 2>/dev/null || true
+        rm -f "/etc/systemd/system/$u.service"
+    done
+    for u in $CLOCKS; do
+        ! grep -qx "$u" "$OFF" || systemctl enable --now "$u.service" || true
+    done
+    for u in $CLOCKS; do sed -i "/^$u\$/d" "$OFF"; done
+fi
+for u in $clocks $others; do
     if systemctl is-enabled --quiet "$u.service" 2>/dev/null; then
         systemctl disable --now "$u.service"
         grep -qx "$u" "$OFF" || echo "$u" >> "$OFF"
@@ -106,16 +136,17 @@ done
 chmod 0644 "$CONF"
 install -m 0755 "$here/build/ravenna-rx" "$BIN"
 install -m 0755 "$here/set-tai-offset.py" "$LIB/set-tai-offset.py"
-for u in $UNITS; do install -m 0644 "$here/service/$u.service" /etc/systemd/system/; done
+for u in $units; do install -m 0644 "$here/service/$u.service" /etc/systemd/system/; done
+[ "$wired" -eq 1 ] || sed -i 's/ --iface ${IFACE}//' /etc/systemd/system/ravenna-rx.service
 systemctl daemon-reload
-for u in $UNITS; do
+for u in $units; do
     systemctl enable "$u.service"
     systemctl restart "$u.service"
 done
 
 sleep 3
 rc=0
-for u in $UNITS; do
+for u in $units; do
     if systemctl is-active --quiet "$u.service"; then echo "$u: running"
     else echo "$u: NOT running"; systemctl --no-pager --lines=8 status "$u.service" || true; rc=1; fi
 done
