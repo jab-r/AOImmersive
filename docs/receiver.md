@@ -12,8 +12,8 @@ It is self-contained: it needs only libc and ALSA, and nothing from AOEther.
 
 **Status:** the PCM resampler, the DSD re-modulator and the servo are tested and measured as algorithms (below).
 The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04).
-On one machine it has played through a real USB DAC on PTP time, silence only; see "What a DAC says about its position".
-Nobody has listened to it yet, and two real DACs have not been compared.
+On one machine it has played through a real USB DAC on PTP time, silence and music; see "What a DAC says about its position".
+One listener has heard it, on one stereo DAC; two real DACs have not been compared.
 It has played real streams over a wired network and over Wi-Fi into a pretend DAC that notes when each sample would be heard; see "When the hardware falls short".
 In a Debian 13 container it has received real RTP streams with ALSA recording instead of playing: one, two, three and eight mono streams came out with every sample in its place (`make check-stream`).
 
@@ -96,7 +96,10 @@ A sender that does not start with silence loses its first 0.2 seconds and more t
 Measured on 2026-12-16 on the fitlet2 and the DAC above, 25 ms link offset, files of silence at 44.1, 96, 48, 192, 88.2, 384, 176.4, 352.8 and 44.1 kHz in a row: it followed every time without losing anything, and about one second after the last step its phase error was at most 0.15 ms.
 The same held for albums one after the other and, four times out of four, for joining in the middle of a track.
 Changes of family took the longest, about 2 seconds in all.
-Nobody has listened to it yet.
+Pieces of music at 44.1, 96, 192 and 44.1 kHz in a row played without clicks at the changes, to one listener, who heard one brief dropout elsewhere: 0.12 seconds of packets were missing.
+
+At higher rates the resampler needs more of the processor.
+Measured on 2026-12-17 on the fitlet2 (Celeron J3455), one stereo DAC that really ran at each rate, share of one of its four cores: 21 % at 44.1 kHz, 33 % at 192 kHz, 51 % at 384 kHz and 75 % at 768 kHz.
 
 ## The correction is interpolation, not sample dropping
 
@@ -401,7 +404,7 @@ sudo receiver/set-tai-offset.py
 
 With the wrong offset the receiver says that the system's clock is not on PTP time, and goes by the arrival of the packets.
 
-If `ptp4l` reports `timed out while polling for tx timestamp`, it loses the clock for about 20 s each time; `--tx_timestamp_timeout 50` should help, but has not been tried.
+If `ptp4l` reports `timed out while polling for tx timestamp`, it loses the clock for about 20 s each time; `--tx_timestamp_timeout 50` gives the network card more time to answer.
 Over several ordinary switches expect PTP itself to jitter by tens of microseconds.
 Switches that are boundary or transparent clocks avoid that.
 
