@@ -36,6 +36,7 @@ correction: filters
 `correction` is a `.cfg` file or a folder of them, beside the room file.
 The one for the album's sample rate is used, and it must have one input and one output for every speaker of the room.
 If there is none for that rate the album is refused, because filters are never resampled.
+A playlist with several rates needs a filter for each, which is checked before anything plays.
 
 ### Which channel is which
 

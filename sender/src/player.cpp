@@ -50,6 +50,11 @@ bool by_name(const std::string &a, const std::string &b)
 
 }  // namespace
 
+bool same_format(const audio_info &x, const audio_info &y)
+{
+    return x.rate_hz == y.rate_hz && x.channels == y.channels && x.mask == y.mask;
+}
+
 bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out, std::string &err)
 {
     std::vector<std::string> files;
@@ -85,13 +90,6 @@ bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out,
             return false;
         }
         audio_close(a);
-        if (!out.empty()) {
-            const audio_info &x = out[0].info, &y = t.info;
-            if (x.rate_hz != y.rate_hz || x.channels != y.channels || x.mask != y.mask) {
-                err = f + ": sample rate or channels differ from " + out[0].path;
-                return false;
-            }
-        }
         out.push_back(t);
     }
     return true;

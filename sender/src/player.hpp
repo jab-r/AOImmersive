@@ -23,9 +23,13 @@ struct track {
 /* Expand files and folders into a list of tracks. A folder gives its WAV,
  * AIFF, FLAC and M4A files in name order, each track once if it is there in
  * several formats; W64 files there are usually the whole album in one piece,
- * so they are used only if there is nothing else. Every track must have the same rate, channel count and speaker mask as the first.
+ * so they are used only if there is nothing else.
  * Returns false with a reason in `err`. */
 bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out, std::string &err);
+
+/* Whether they can follow each other without a gap: the same rate, channel
+ * count and speaker mask. */
+bool same_format(const audio_info &x, const audio_info &y);
 
 /* Something done to the samples on their way into the buffer. */
 class block_filter {
@@ -41,7 +45,7 @@ public:
 
 class player {
 public:
-    /* With a filter, which must outlive the player, read() gives its outputs
+    /* All tracks must have the same format. With a filter, which must outlive the player, read() gives its outputs
      * instead of the file's channels. */
     player(std::vector<track> tracks, bool loop, block_filter *filter = nullptr);
     ~player();
@@ -50,6 +54,9 @@ public:
 
     /* True once there is enough buffered to start. */
     bool ready() const;
+
+    /* True once everything has been read from the files. Not with `loop`. */
+    bool loaded() const { return done_.load(); }
 
     enum result { OK, UNDERRUN, END };
 

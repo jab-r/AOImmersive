@@ -28,6 +28,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "dac_pos.h"
 #include "dsd_sync.h"
 #include "join.h"
+#include "rate_find.h"
 #include "rtp.h"
 #include "rx_clock.h"
 #include "rx_socket.h"
@@ -64,6 +65,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define SYNC_UPDATE_NS        100000000ull    /* servo step: 100 ms */
 #define SYNC_LOG_NS           10000000000ull
 #define SYNC_REPRIME_S        0.020           /* beyond this: restart playout */
+#define SETTLE_DRIFT_S        0.0002          /* the DAC is steady when steps differ less than this, */
+#define SETTLE_STEPS          2               /* ... so many times in a row */
+#define SETTLE_MAX_STEPS      30
+#define JUMP_MIN_S            0.0002          /* less is left to the servo */
+#define JUMPS_MAX             3
 #define SYNC_CHUNK_FRAMES     64
 #define IN_FLIGHT_MAX         0.6             /* of the link offset; more blurs the readings */
 #define START_LEAD_MAX_NS     1500000000ll
@@ -73,6 +79,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define REALIGN_RETRY_NS      5000000000ull
 #define STREAM_LOG_NS         1000000000ull
 #define ASK_AGAIN_NS          10000000000ull
+#define RATE_FIND_NS          200000000ull    /* before playing; the sender starts with silence */
+#define RATE_CHECK_NS         2000000000ull   /* while playing */
 #define POLL_MAX_NS           200000000ll
 #define BLOCK_FRAMES          1024
 
@@ -141,7 +149,9 @@ static void usage(const char *prog)
         "  --port N             UDP port (default %d)\n"
         "  --channels N         channels in the stream, 1..%d (default %d). Not\n"
         "                       needed with several groups\n"
-        "  --rate HZ            sample rate (default %d)\n"
+        "  --rate HZ            play only this sample rate. Default: whatever the\n"
+        "                       stream has, also when it changes (with --sync clock:\n"
+        "                       %d)\n"
         "  --link-offset-ms N   playout delay after the RTP timestamp,\n"
         "                       0.25..1000 (default %.1f, or %.0f with --from).\n"
         "                       Same on every receiver that should be in phase\n"
@@ -197,6 +207,51 @@ struct out_path {
     struct dsd_sync *dsd;
     struct dop_enc   enc;      /* DoP framing for what we generate */
 };
+
+static int dop_rate(int rate_hz)
+{
+    return rate_hz == 176400 || rate_hz == 352800 || rate_hz == 705600;
+}
+
+/* Open the DAC for S24_3LE at the stream's rate; ALSA's own resampler stays
+ * off. Returns 0, or -1 with a message and *pcm NULL. `refused` is set if
+ * only this rate or channel count is the trouble. */
+static int open_dac(const char *dac, int channels, int rate_hz, int latency_us, snd_pcm_t **pcm,
+                    snd_pcm_uframes_t *buf_frames, int *refused)
+{
+    *refused = 0;
+    int err = snd_pcm_open(pcm, dac, SND_PCM_STREAM_PLAYBACK, 0);
+    if (err < 0) {
+        fprintf(stderr, "ravenna-rx: snd_pcm_open(%s): %s\n", dac, snd_strerror(err));
+        *pcm = NULL;
+        return -1;
+    }
+    err = snd_pcm_set_params(*pcm, SND_PCM_FORMAT_S24_3LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                             (unsigned)channels, (unsigned)rate_hz, 0, (unsigned)latency_us);
+    if (err < 0) {
+        fprintf(stderr,
+                "ravenna-rx: %s does not accept %d ch S24_3LE at %d Hz: %s\n"
+                "  (see hardware/tier1-pi/asound.conf for a DAC that only "
+                "takes stereo or 32-bit)\n",
+                dac, channels, rate_hz, snd_strerror(err));
+        *refused = 1;
+    } else {
+        /* Playout is started by us at the presentation instant, not by ALSA
+         * when the buffer fills. */
+        snd_pcm_uframes_t per_sz = 0;
+        snd_pcm_sw_params_t *sw;
+        snd_pcm_sw_params_alloca(&sw);
+        if (snd_pcm_get_params(*pcm, buf_frames, &per_sz) == 0 &&
+            snd_pcm_sw_params_current(*pcm, sw) == 0 &&
+            snd_pcm_sw_params_set_start_threshold(*pcm, sw, *buf_frames + 1) == 0 &&
+            snd_pcm_sw_params(*pcm, sw) == 0)
+            return 0;
+        fprintf(stderr, "ravenna-rx: could not disable ALSA autostart\n");
+    }
+    snd_pcm_close(*pcm);
+    *pcm = NULL;
+    return -1;
+}
 
 /* Where the next frame handed to ALSA sits on the input timeline, in input
  * frames relative to the next input frame: the group delay of whatever
@@ -302,6 +357,7 @@ struct asking {
     uint64_t               next_ns;      /* next request */
     uint64_t               heard_ns;     /* last reply, or last time we looked the name up */
     int                    rate_hz;      /* the sender's; 0: not heard from */
+    unsigned               replies;
     int                    status;       /* last told to the user; -1: nothing */
 };
 
@@ -330,6 +386,7 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     a->req.cookie = r.cookie;
     a->heard_ns = at_ns;
     a->rate_hz = (int)r.rate_hz;
+    a->replies++;
     if ((int)r.status != a->status) {
         a->status = (int)r.status;
         fprintf(stderr, "ravenna-rx: %s %s\n", a->host, say[r.status]);
@@ -485,7 +542,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: --rate must be 8000..768000\n");
         return 2;
     }
-    if (dop && !from.host && rate_hz != 176400 && rate_hz != 352800 && rate_hz != 705600) {
+    /* A steered clock is set up for one rate. */
+    const int follow = !rate_given && !sync_clock;
+    if (dop && !from.host && !follow && !dop_rate(rate_hz)) {
         fprintf(stderr,
                 "ravenna-rx: --dop needs --rate 176400 (DSD64), 352800 "
                 "(DSD128) or 705600 (DSD256)\n");
@@ -582,7 +641,7 @@ int main(int argc, char **argv)
         }
         rate_hz = from.rate_hz;
         clock.rate_hz = rate_hz;
-        if (dop && rate_hz != 176400 && rate_hz != 352800 && rate_hz != 705600) {
+        if (dop && !dop_rate(rate_hz)) {
             fprintf(stderr, "ravenna-rx: %s sends at %d Hz, which cannot be DoP\n", from.host, rate_hz);
             return 1;
         }
@@ -590,40 +649,18 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* ALSA: S24_3LE at the stream's rate; ALSA's own resampler stays off. */
+    /* The DAC is opened in the main loop, once the rate is known. If it is
+     * not there at all, say so now. */
     snd_pcm_t *pcm = NULL;
-    int err = snd_pcm_open(&pcm, dac, SND_PCM_STREAM_PLAYBACK, 0);
-    if (err < 0) {
-        fprintf(stderr, "ravenna-rx: snd_pcm_open(%s): %s\n", dac,
-                snd_strerror(err));
-        return 1;
-    }
-    err = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S24_3LE,
-                             SND_PCM_ACCESS_RW_INTERLEAVED,
-                             (unsigned)channels, (unsigned)rate_hz,
-                             0, (unsigned)latency_us);
-    if (err < 0) {
-        fprintf(stderr,
-                "ravenna-rx: %s does not accept %d ch S24_3LE at %d Hz: %s\n"
-                "  (see hardware/tier1-pi/asound.conf for a DAC that only "
-                "takes stereo or 32-bit)\n",
-                dac, channels, rate_hz, snd_strerror(err));
-        return 1;
-    }
-    /* Playout is started by us at the presentation instant, not by ALSA
-     * when the buffer fills. */
     snd_pcm_uframes_t buf_frames = 0;
-    {
-        snd_pcm_uframes_t per_sz = 0;
-        snd_pcm_sw_params_t *sw;
-        snd_pcm_sw_params_alloca(&sw);
-        if (snd_pcm_get_params(pcm, &buf_frames, &per_sz) != 0 ||
-            snd_pcm_sw_params_current(pcm, sw) != 0 ||
-            snd_pcm_sw_params_set_start_threshold(pcm, sw, buf_frames + 1) != 0 ||
-            snd_pcm_sw_params(pcm, sw) != 0) {
-            fprintf(stderr, "ravenna-rx: could not disable ALSA autostart\n");
+    if (follow && !from.host) {
+        const int err = snd_pcm_open(&pcm, dac, SND_PCM_STREAM_PLAYBACK, 0);
+        if (err < 0) {
+            fprintf(stderr, "ravenna-rx: snd_pcm_open(%s): %s\n", dac, snd_strerror(err));
             return 1;
         }
+        snd_pcm_close(pcm);
+        pcm = NULL;
     }
 
     if (rt_prio > 0) {
@@ -636,7 +673,6 @@ int main(int argc, char **argv)
 
     struct out_path path;
     memset(&path, 0, sizeof(path));
-    path.pcm = pcm;
     path.channels = channels;
     path.dop = dop;
     dop_enc_init(&path.enc, channels);
@@ -652,8 +688,8 @@ int main(int argc, char **argv)
     /* A stream that stops is waited for once, for half the link offset
      * (50 ms at most). The rest of the queued audio covers the network and
      * the write to ALSA. */
-    struct join *join = join_create(streams, channels / streams, rate_hz,
-                                    (uint64_t)(link_offset_ms * 0.5e6), (uint64_t)link_ns);
+    const uint64_t hold_ns = (uint64_t)(link_offset_ms * 0.5e6);
+    struct join *join = join_create(streams, channels / streams, rate_hz, hold_ns, (uint64_t)link_ns);
     uint8_t *block = malloc((size_t)BLOCK_FRAMES * (size_t)channels * 3);
     if (!join || !block) {
         fprintf(stderr, "ravenna-rx: out of memory\n");
@@ -670,12 +706,22 @@ int main(int argc, char **argv)
     uint64_t wrote_ns = 0;                 /* when the last one was */
     double err_sum = 0.0, err_sum2 = 0.0;  /* for the log: servo steps since the last line */
     int err_n = 0;
+    /* A DAC may start on the crystal of the last rate and change over later,
+     * and it may start late. So once it runs steadily, the error is put right
+     * in one step; from then on the servo holds it. */
+    int settling = 0, steps = 0, steady = 0, jumps = 0;
+    double settle_sum = 0.0, settle_prev = 0.0;
+    int settle_n = 0;
+    uint64_t settle_ns = 0;
+    int64_t jump = 0;                      /* frames to leave out, or less than 0: silence to put in */
 
+    char rate_s[16] = "auto";
+    if (!follow || from.host) snprintf(rate_s, sizeof(rate_s), "%d", rate_hz);
     fprintf(stderr,
-            "ravenna-rx: %s=%s group=%s port=%d dac=%s ch=%d rate=%d "
+            "ravenna-rx: %s=%s group=%s port=%d dac=%s ch=%d rate=%s "
             "link_offset_ms=%.2f latency_us=%d format=%s sync=%s\n",
             from.host ? "from" : "iface", from.host ? from.host : iface, group_s ? group_s : "(unicast)", port, dac, channels,
-            rate_hz, link_offset_ms, latency_us,
+            rate_s, link_offset_ms, latency_us,
             dop ? "DoP" : "PCM",
             sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
                            : dop ? "resample (DSD re-modulated)" : "resample");
@@ -697,7 +743,70 @@ int main(int argc, char **argv)
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
     uint64_t rx = 0, dropped = 0, lost_frames = 0, underruns = 0, restarts = 0;
 
+    int open_rate = follow && !from.host ? 0 : rate_hz;    /* open the DAC at this one; 0: do not */
+    int rate_ok = 0;           /* the DAC is open at the stream's rate; until then, silence */
+    int refused_hz = 0;        /* the DAC does not do this one */
+    int said_rate = 0;
+    unsigned replies0 = 0;     /* before the last jump */
+    struct rate_find *finds = calloc((size_t)streams, sizeof(*finds));
+    if (!finds) {
+        fprintf(stderr, "ravenna-rx: out of memory\n");
+        return 1;
+    }
+
     while (!g_stop) {
+        if (open_rate) {
+            int refused = 0;
+            if (pcm) {
+                snd_pcm_drop(pcm);
+                snd_pcm_close(pcm);
+                pcm = NULL;
+            }
+            rate_hz = open_rate;
+            open_rate = 0;
+            if (follow) fprintf(stderr, "ravenna-rx: the stream is at %d Hz\n", rate_hz);
+            if (follow && dop && !dop_rate(rate_hz)) {
+                fprintf(stderr, "ravenna-rx: that cannot be DoP\n");
+                refused = 1;
+            } else if (open_dac(dac, channels, rate_hz, latency_us, &pcm, &buf_frames, &refused) < 0 &&
+                       !(follow && refused)) {
+                rc = 1;
+                break;
+            }
+            join_destroy(join);
+            join = join_create(streams, channels / streams, rate_hz, hold_ns, (uint64_t)link_ns);
+            if (!join) {
+                fprintf(stderr, "ravenna-rx: out of memory\n");
+                rc = 1;
+                break;
+            }
+            refused_hz = refused ? rate_hz : 0;
+            rate_ok = !refused;
+            if (refused) fprintf(stderr, "ravenna-rx: silent until the stream is at another rate\n");
+            path.pcm = pcm;
+            path_reset(&path);
+            sync_servo_restart(&servo);
+            dac_pos_init(&pos);
+            clock.rate_hz = rate_hz;
+            rx_clock_stream_jumped(&clock);
+            memset(finds, 0, sizeof(*finds) * (size_t)streams);
+            primed = aligned = restart = said_flight = 0;
+            jump = 0;
+            start_ns = 0;
+            sync_last_ns = 0;
+            skip_ns = 0;
+            lost_logged = lost_frames;
+            age_min_ns = INT64_MAX;
+            age_max_ns = INT64_MIN;
+            /* What came in meanwhile has gaps, and starting with it would
+             * mean starting late. */
+            struct in_addr to;
+            uint64_t at_ns;
+            ssize_t n;
+            while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at_ns)) >= 0)
+                if (from.host) heard(&from, &clock, buf, (size_t)n, at_ns);
+        }
+
         struct pollfd pfd = { .fd = sk.fd, .events = POLLIN };
         int64_t wait_ns = join_wait_ns(join, mono_now_ns());
         if (wait_ns < 0 || wait_ns > POLL_MAX_NS) wait_ns = POLL_MAX_NS;
@@ -737,7 +846,7 @@ int main(int argc, char **argv)
          * Readings are not tied to the packets; dac_pos.h says why. But once
          * the stream stops the queue runs dry and they mean nothing: they
          * would spoil the learned rate for the next one. */
-        if (primed && aligned && !restart && mono_now_ns() >= read_ns &&
+        if (primed && aligned && !restart && !jump && mono_now_ns() >= read_ns &&
             mono_now_ns() - wrote_ns < (uint64_t)link_ns / 2) {
             snd_pcm_sframes_t dly = 0, avail = 0;
             read_ns = dac_pos_next_ns(&pos, mono_now_ns());
@@ -749,9 +858,41 @@ int main(int argc, char **argv)
                 const double err_s =
                     (double)((int64_t)now_ns - (int64_t)ts_ns - link_ns) * 1e-9
                     + (queued - path_offset(&path)) / (double)rate_hz;
-                sync_servo_add(&servo, err_s);
+                if (settling) {
+                    if (!settle_ns) settle_ns = now_ns;
+                    settle_sum += err_s;
+                    settle_n++;
+                    if (now_ns - settle_ns >= SYNC_UPDATE_NS) {
+                        const double mean = settle_sum / settle_n;
+                        steady = steps > 0 && fabs(mean - settle_prev) < SETTLE_DRIFT_S ? steady + 1 : 0;
+                        settle_prev = mean;
+                        settle_sum = 0.0;
+                        settle_n = 0;
+                        settle_ns = now_ns;
+                        steps++;
+                        if (steady >= SETTLE_STEPS || steps >= SETTLE_MAX_STEPS) {
+                            /* A queue that ran low had less in flight than
+                             * there will be, so learn that anew, and look
+                             * again after a step. */
+                            dac_pos_init(&pos);
+                            settling = steady && fabs(mean) > JUMP_MIN_S && jumps < JUMPS_MAX;
+                            steps = steady = 0;
+                            if (settling) {
+                                jumps++;
+                                /* An even number keeps DoP's markers in turn. */
+                                jump = 2 * llround(mean * rate_hz / 2.0);
+                                fprintf(stderr, "ravenna-rx: the DAC is %.2f ms %s; putting it right in one step\n",
+                                        fabs(mean) * 1e3, mean > 0.0 ? "late" : "early");
+                            }
+                        }
+                    }
+                } else {
+                    sync_servo_add(&servo, err_s);
+                }
 
-                if (sync_last_ns == 0 || now_ns < sync_last_ns ||
+                if (settling || jump) {
+                    sync_last_ns = 0;
+                } else if (sync_last_ns == 0 || now_ns < sync_last_ns ||
                     now_ns - sync_last_ns > 20 * SYNC_UPDATE_NS) {
                     /* First reading, or the clock stepped. */
                     sync_last_ns = now_ns;
@@ -836,8 +977,8 @@ int main(int argc, char **argv)
             }
             rtp_swap24_inplace(payload, bytes / 3);
             rx++;
-            rx_clock_packet(&clock, pkt_ts, at_ns);
-            if (rx_clock_ready(&clock)) {
+            if (rate_ok) rx_clock_packet(&clock, pkt_ts, at_ns);
+            if (rate_ok && rx_clock_ready(&clock)) {
                 const uint64_t t = rx_clock_at(&clock, at_ns);
                 const int64_t age = (int64_t)(t - rtp_ts_to_tai_ns(pkt_ts, rate_hz, t));
                 if (age < age_min_ns) age_min_ns = age;
@@ -846,17 +987,36 @@ int main(int argc, char **argv)
             /* A group given twice feeds two channels. */
             for (int i = 0; i < streams; i++) {
                 if (streams > 1 && sk.group[i].s_addr != to.s_addr) continue;
+                const int found = from.host ? 0 : rate_find_add(&finds[i], pkt_ts, at_ns,
+                                                                rate_ok ? RATE_CHECK_NS : RATE_FIND_NS);
+                if (found && !follow && found != rate_hz && !said_rate) {
+                    said_rate = 1;
+                    fprintf(stderr, "ravenna-rx: the stream is at %d Hz, not --rate %d\n", found, rate_hz);
+                }
+                if (found && follow && found == rate_hz && pcm) rate_ok = 1;
+                else if (found && follow && found != refused_hz) open_rate = found;
                 const enum join_result r = join_push(join, i, pkt_ts, payload,
                                                      bytes / part, mono_now_ns());
                 if (r == JOIN_DROPPED) dropped++;
                 if (r == JOIN_RESTARTED) {
-                    fprintf(stderr, "ravenna-rx: the stream's timestamps "
-                                    "jumped; restarting\n");
+                    if (rate_ok)
+                        fprintf(stderr, "ravenna-rx: the stream's timestamps "
+                                        "jumped; restarting\n");
                     restart = 1;
                     rx_clock_stream_jumped(&clock);
+                    if (follow) {          /* it may have another rate now */
+                        rate_ok = 0;
+                        replies0 = from.replies;
+                        memset(finds, 0, sizeof(*finds) * (size_t)streams);
+                    }
                 }
             }
         }
+        if (from.host && follow) {
+            if (from.rate_hz != rate_hz) open_rate = from.rate_hz;
+            else if (pcm && from.replies != replies0) rate_ok = 1;
+        }
+        if (open_rate) continue;
         if (from.host && from.rate_hz != rate_hz) {
             fprintf(stderr, "ravenna-rx: %s now sends at %d Hz; stopping, start me again\n",
                     from.host, from.rate_hz);
@@ -900,7 +1060,7 @@ int main(int argc, char **argv)
         uint64_t present;
         const size_t frames = join_pop(join, looked_ns, block, BLOCK_FRAMES,
                                        &ts, &present);
-        if (frames == 0) continue;
+        if (frames == 0 || !rate_ok) continue;
         if (!rx_clock_ready(&clock)) continue;    /* a moment at the start */
         if (present != all) {
             lost_frames += frames;
@@ -945,6 +1105,7 @@ int main(int argc, char **argv)
             path_reset(&path);
             sync_servo_restart(&servo);
             dac_pos_restart(&pos);
+            jump = 0;
             restarts++;
             restart = 0;
         }
@@ -964,6 +1125,13 @@ int main(int argc, char **argv)
             skip_ns = 0;
         }
 
+        size_t skip = 0;
+        if (primed && jump > 0) {
+            skip = jump < (int64_t)frames ? (size_t)jump : frames;
+            jump -= (int64_t)skip;
+            if (skip == frames) continue;
+        }
+
         /* Where the first frame of this write sits on the input timeline,
          * relative to this block's first sample: the resampler's group
          * delay, or zero without it. */
@@ -975,7 +1143,12 @@ int main(int argc, char **argv)
             start_ns = 0;
         }
 
-        snd_pcm_sframes_t w = play(&path, present ? block : NULL, frames);
+        snd_pcm_sframes_t w = 0;
+        if (primed && jump < 0) {
+            w = play(&path, NULL, (size_t)-jump);
+            jump = 0;
+        }
+        if (w >= 0) w = play(&path, present ? block + skip * row : NULL, frames - skip);
         if (w < 0) {
             if (w == -EPIPE) {
                 underruns++;
@@ -993,6 +1166,7 @@ int main(int argc, char **argv)
             path_reset(&path);
             sync_servo_restart(&servo);
             dac_pos_restart(&pos);
+            jump = 0;
             continue;
         }
 
@@ -1025,6 +1199,10 @@ int main(int argc, char **argv)
             }
             primed = 1;
             sync_last_ns = 0;
+            settling = correcting && aligned;
+            steps = steady = jumps = settle_n = 0;
+            settle_sum = 0.0;
+            settle_ns = 0;
         }
     }
 
@@ -1040,9 +1218,12 @@ int main(int argc, char **argv)
             (unsigned long long)underruns,
             (unsigned long long)restarts, servo.offset * 1e6);
 
-    snd_pcm_drop(pcm);
-    snd_pcm_close(pcm);
+    if (pcm) {
+        snd_pcm_drop(pcm);
+        snd_pcm_close(pcm);
+    }
     close(sk.fd);
+    free(finds);
     join_destroy(join);
     free(block);
     asrc_destroy(path.asrc);

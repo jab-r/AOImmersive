@@ -74,6 +74,13 @@ void unicast_server::stop()
     fd_ = -1;
 }
 
+void unicast_server::set_rate(int rate_hz, int frames)
+{
+    const std::lock_guard<std::mutex> g(lock_);
+    frames_ = frames;
+    rate_hz_ = rate_hz;
+}
+
 void unicast_server::set_clock(const ptp_track &t)
 {
     const std::lock_guard<std::mutex> g(clock_lock_);
@@ -135,7 +142,7 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
     unicast_reply r{};
     r.seq = q.seq;
     r.cookie = cookie_for(from);
-    r.rate_hz = (uint32_t)rate_hz_;
+    r.rate_hz = (uint32_t)rate_hz_.load();
     r.t1_ns = q.t1_ns;
     r.status = UNICAST_OK;
     ptp_track clock;

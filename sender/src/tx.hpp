@@ -45,6 +45,9 @@ public:
     /* Start following PTP and announce the streams; tx_die() on failure. */
     virtual void start(const tx_session &s) = 0;
 
+    /* The streams are about to go on at another rate. */
+    virtual void rate_changed(int rate_hz) { (void)rate_hz; }
+
     /* Called from the sending thread at least once per packet; must not
      * block. Feeds `track` when there is a new reading, and then sets
      * last_reading_ns. Returns true if the mapping jumped. */

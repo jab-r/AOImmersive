@@ -82,7 +82,19 @@ public:
             sc.ttl = (uint8_t)s.ttl;
             sc.enabled = true;
             sc.destinations.push_back({rav::rank::primary, {group, (uint16_t)s.port}, true});
-            if (const auto r = node_->create_sender(sc).get(); !r) tx_die(st.name + ": " + r.error());
+            const auto r = node_->create_sender(sc).get();
+            if (!r) tx_die(st.name + ": " + r.error());
+            announced_.emplace_back(*r, sc);
+        }
+    }
+
+    void rate_changed(int rate_hz) override
+    {
+        for (auto &[id, sc] : announced_) {
+            sc.audio_format.sample_rate = (uint32_t)rate_hz;
+            if (const auto r = node_->update_sender_configuration(id, sc).get(); !r)
+                fprintf(stderr, "ravenna-tx: %s: still announced at the old rate: %s\n",
+                        sc.session_name.c_str(), r.error().c_str());
         }
     }
 
@@ -112,6 +124,7 @@ private:
     bool heard_ = false;
     double last_shift_ = 0.0;
     rav::ptp::Instance::Subscriber sub_;
+    std::vector<std::pair<rav::Id, rav::RavennaSender::Configuration>> announced_;
     std::unique_ptr<rav::RavennaNode> node_;    /* after sub_, so it goes first */
 };
 
