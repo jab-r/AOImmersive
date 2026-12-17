@@ -667,6 +667,7 @@ int main(int argc, char **argv)
     dac_pos_init(&pos);
     uint64_t read_ns = 0;                  /* next phase reading */
     uint32_t next_ts = 0;                  /* timestamp of the next sample to be queued */
+    uint64_t wrote_ns = 0;                 /* when the last one was */
     double err_sum = 0.0, err_sum2 = 0.0;  /* for the log: servo steps since the last line */
     int err_n = 0;
 
@@ -717,7 +718,8 @@ int main(int argc, char **argv)
                 wait_ns = left;
             }
         }
-        if (primed && aligned && !start_ns && !restart) {
+        if (primed && aligned && !start_ns && !restart &&
+            mono_now_ns() - wrote_ns < (uint64_t)link_ns / 2) {
             const int64_t left = (int64_t)(read_ns - mono_now_ns());
             if (left < wait_ns) wait_ns = left > 0 ? left : 0;
         }
@@ -732,8 +734,11 @@ int main(int argc, char **argv)
          * the DAC (now + queued frames) against when its timestamp says it
          * should (sampling instant + link offset). A late packet finds the
          * queue shorter by the same amount, so arrival jitter cancels.
-         * Readings are not tied to the packets; dac_pos.h says why. */
-        if (primed && aligned && !restart && mono_now_ns() >= read_ns) {
+         * Readings are not tied to the packets; dac_pos.h says why. But once
+         * the stream stops the queue runs dry and they mean nothing: they
+         * would spoil the learned rate for the next one. */
+        if (primed && aligned && !restart && mono_now_ns() >= read_ns &&
+            mono_now_ns() - wrote_ns < (uint64_t)link_ns / 2) {
             snd_pcm_sframes_t dly = 0, avail = 0;
             read_ns = dac_pos_next_ns(&pos, mono_now_ns());
             if (snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING &&
@@ -992,6 +997,7 @@ int main(int argc, char **argv)
         }
 
         next_ts = ts + (uint32_t)frames;
+        wrote_ns = mono_now_ns();
 
         if (!primed && w > 0) {
             /* Hold the first audio in the prepared buffer until the instant

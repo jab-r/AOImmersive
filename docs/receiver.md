@@ -75,6 +75,7 @@ Two things remain:
   DACs of one kind cancel; different ones need different link offsets.
 - A receiver that is started while the stream is already playing begins 2 to 15 ms late on this DAC, and takes up to half a minute to slew into place.
   Started before the stream, it begins within 0.6 ms.
+  A receiver that is left running takes the next album within 0.4 ms, and is within about 0.1 ms after two seconds.
 
 ## The correction is interpolation, not sample dropping
 
