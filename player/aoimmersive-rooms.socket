@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# Where the web player asks for a room to be made. Only its account can.
+[Unit]
+Description=AOImmersive: requests for a new room
+
+[Socket]
+ListenStream=/run/aoimmersive-rooms.sock
+SocketUser=@USER@
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target
