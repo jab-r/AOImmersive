@@ -4,6 +4,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "rx_socket.h"
 
+#include "rtp.h"
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <net/if.h>
@@ -49,6 +51,20 @@ int rx_groups_parse(struct rx_socket *s, const char *list)
         if (p[n] == 0) return 0;
         p += n + 1;
     }
+}
+
+int rx_copies_parse(struct rx_socket *s, const char *list)
+{
+    if (!list) {
+        for (int i = 0; i < s->groups; i++)
+            s->group2[i].s_addr = htonl(rtp_copy_group(ntohl(s->group[i].s_addr)));
+    } else {
+        struct rx_socket two;
+        if (rx_groups_parse(&two, list) < 0 || two.groups != s->groups) return -1;
+        memcpy(s->group2, two.group, sizeof(s->group2));
+    }
+    s->copies = 1;
+    return 0;
 }
 
 /* Have the kernel note when each packet arrives, so that it does not matter
@@ -100,13 +116,36 @@ int rx_socket_open_from(struct rx_socket *s, const char *host, int port, char *w
     return 0;
 }
 
-int rx_socket_open(struct rx_socket *s, const char *iface, int port)
+/* 0, or -1 with errno. */
+static int join_group(int fd, struct in_addr group, unsigned ifindex)
+{
+    struct ip_mreqn mreq;
+    memset(&mreq, 0, sizeof(mreq));
+    mreq.imr_multiaddr = group;
+    mreq.imr_ifindex = (int)ifindex;
+    return setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+}
+
+static int listed(const struct in_addr *list, int n, struct in_addr a)
+{
+    for (int i = 0; i < n; i++)
+        if (list[i].s_addr == a.s_addr) return 1;
+    return 0;
+}
+
+int rx_socket_open(struct rx_socket *s, const char *iface, const char *iface2, int port)
 {
     const unsigned ifindex = if_nametoindex(iface);
     if (ifindex == 0) {
         fprintf(stderr, "ravenna-rx: no such interface: %s\n", iface);
         return -1;
     }
+    s->ifindex2 = 0;
+    if (iface2 && (s->ifindex2 = if_nametoindex(iface2)) == 0) {
+        fprintf(stderr, "ravenna-rx: no such interface: %s\n", iface2);
+        return -1;
+    }
+    if (s->ifindex2 == ifindex) s->ifindex2 = 0;
     s->fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (s->fd < 0) {
         perror("socket");
@@ -134,14 +173,8 @@ int rx_socket_open(struct rx_socket *s, const char *iface, int port)
         return -1;
     }
     for (int i = 0; i < s->groups; i++) {
-        int again = 0;
-        for (int k = 0; k < i; k++) again |= s->group[k].s_addr == s->group[i].s_addr;
-        if (again) continue;
-        struct ip_mreqn mreq;
-        memset(&mreq, 0, sizeof(mreq));
-        mreq.imr_multiaddr = s->group[i];
-        mreq.imr_ifindex = (int)ifindex;
-        if (setsockopt(s->fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
+        if (listed(s->group, i, s->group[i])) continue;
+        if (join_group(s->fd, s->group[i], ifindex) < 0) {
             perror("setsockopt(IP_ADD_MEMBERSHIP)");
             if (i >= 20)
                 fprintf(stderr, "  (more than 20 groups need a higher "
@@ -149,6 +182,28 @@ int rx_socket_open(struct rx_socket *s, const char *iface, int port)
             return -1;
         }
     }
+    if (!s->copies) return 0;
+    /* The streams play without their copies, so what cannot be joined here
+     * is only counted. */
+    int failed = 0, why = 0;
+    for (int i = 0; i < s->groups; i++) {
+        const int again = listed(s->group, s->groups, s->group2[i]) || listed(s->group2, i, s->group2[i]);
+        if (!again && join_group(s->fd, s->group2[i], ifindex) < 0) {
+            failed++;
+            why = errno;
+        }
+        if (!s->ifindex2) continue;
+        if (!listed(s->group, i, s->group[i]) && join_group(s->fd, s->group[i], s->ifindex2) < 0) {
+            failed++;
+            why = errno;
+        }
+        if (!again && join_group(s->fd, s->group2[i], s->ifindex2) < 0) {
+            failed++;
+            why = errno;
+        }
+    }
+    s->unjoined = failed;
+    s->unjoined_errno = why;
     return 0;
 }
 
@@ -160,7 +215,7 @@ static int64_t clock_ns(clockid_t id)
 }
 
 ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_addr *to,
-                       uint64_t *at_ns)
+                       uint64_t *at_ns, int *second)
 {
     union {
         struct cmsghdr align;
@@ -175,6 +230,7 @@ ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_
     m.msg_controllen = sizeof(ctl.buf);
     const ssize_t n = recvmsg(s->fd, &m, MSG_DONTWAIT);
     to->s_addr = 0;
+    *second = 0;
     if (n < 0) return n;
     const int64_t mono = clock_ns(CLOCK_MONOTONIC_RAW);
     *at_ns = (uint64_t)mono;
@@ -183,6 +239,10 @@ ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_
             struct in_pktinfo pi;
             memcpy(&pi, CMSG_DATA(c), sizeof(pi));
             *to = pi.ipi_addr;
+            if (s->copies)
+                *second = (s->ifindex2 && (unsigned)pi.ipi_ifindex == s->ifindex2)
+                       || (listed(s->group2, s->groups, pi.ipi_addr)
+                           && !listed(s->group, s->groups, pi.ipi_addr));
         }
         if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMPNS) {
             /* On CLOCK_REALTIME; what counts is how long ago it was. */

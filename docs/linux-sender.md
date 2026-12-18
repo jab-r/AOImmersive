@@ -182,6 +182,32 @@ The streams carry it as DoP, bit for bit, at any rate up to DSD2048.
 The multicast streams go out as before.
 See [`receiver.md`](receiver.md), "When the hardware falls short".
 
+### Every packet twice
+
+`--redundant` sends every packet a second time, as SMPTE ST 2022-7 has it: the copy has the same RTP header and payload and goes to another group.
+A receiver that knows of both plays whichever arrives, so a packet is missed only if both copies are lost.
+
+```sh
+sudo sender/build/ravenna-tx --iface eth0 --iface2 eth1 --layout stereo --input ravenna
+```
+
+- **Where the copies go.**
+  To the group whose second number is one higher: with `--group 239.69.1.10` the copy of the first channel goes to `239.70.1.10`.
+  `ravenna-rx` looks there without being told; see [`receiver.md`](receiver.md), "Two copies of every stream".
+  `--group2 ADDR` puts them elsewhere.
+- **Two networks.**
+  `--iface2 IF` sends the copies from a second interface, which is what protects against a cable, a port or a switch that fails.
+  From one interface the two copies take the same way, and only what is lost by chance in one of them is covered.
+- **With a sound card of `install-tx.sh`**, add the options to `TX_OPTIONS` in the card's settings file.
+- **Twice the load** on the network, 4.6 Mbit/s for stereo at 48 kHz.
+- **The clock is not doubled:** PTP runs on the network of `--iface`.
+- **Not announced.**
+  On the Mac the streams are announced as before, without their copies.
+  Receivers of other makers have to be given the addresses of both.
+
+Sent to a `ravenna-rx` on the same machine, the copies alone carried every sample of a file (`REDUNDANT=only`, below).
+A second interface has not been tried.
+
 ## Measured
 
 ### On real machines
@@ -216,7 +242,8 @@ In Ubuntu 22.04 and Debian 13 containers (arm64, Docker Desktop on a Mac), 2026-
 ```sh
 make -C sender check             # no network needed
 sudo make -C sender check-stream    # 16 streams sent and checked on this machine
-sudo make -C sender check-receiver  # ravenna-tx into ravenna-rx; needs libasound2-dev; FROM=1 for --unicast
+sudo make -C sender check-receiver  # ravenna-tx into ravenna-rx; needs libasound2-dev; FROM=1 for --unicast,
+                                    # REDUNDANT=1 for --redundant, REDUNDANT=only to play from the copies alone
 sudo make -C sender check-phase     # three receivers against each other, one behind a pretend Wi-Fi link
 ```
 

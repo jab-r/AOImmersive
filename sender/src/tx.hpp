@@ -20,6 +20,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 struct tx_stream {
     std::string name;
     in_addr group;
+    in_addr group2;     /* of its copy, if tx_session::copies */
 };
 
 struct tx_session {
@@ -29,6 +30,8 @@ struct tx_session {
     int port;
     int payload_type;
     int ttl;
+    bool copies = false;               /* every packet is sent twice (SMPTE ST 2022-7) */
+    in_addr if_addr2{};                /* where the copies are sent from */
     std::vector<tx_stream> streams;    /* one mono stream per speaker */
 };
 

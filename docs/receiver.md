@@ -347,6 +347,63 @@ What this leaves:
 - No published method for a parts-per-million rate trim in the 1-bit domain was found.
 - The way to keep every original bit is to steer the DAC's clock instead (`--sync clock`).
 
+## Two copies of every stream (ST 2022-7)
+
+A stream has nothing in it to repair a lost packet, and a lost packet is a gap: about a millisecond of silence, which in DSD is a click.
+SMPTE ST 2022-7, "seamless protection switching", is the standard answer: the sender sends every packet twice, the copies take different ways, and the receiver plays whichever arrives.
+A packet is then missed only if both copies are lost.
+
+`ravenna-tx --redundant` makes the copies; see [`linux-sender.md`](linux-sender.md).
+`ravenna-rx` needs no option for them:
+
+```sh
+ravenna-rx --iface eth0 --dac hw:0 --group 239.69.1.10,239.69.1.11
+```
+
+- **Finding the copies.**
+  The standard only says that the copies have the same RTP header and payload; where they are sent, and how a receiver learns of them, it leaves to a description of the stream, which the Linux sender does not publish yet.
+  So the receiver listens where this project's sender puts them, in the group whose second number is one higher (`239.70.1.10` for `239.69.1.10`), and takes what arrives there as a copy once it has seen it carry the SSRC of the stream itself.
+  Another stream that happens to be at that address is left alone.
+- **Copies elsewhere**, as another maker's sender may have them, are named with `--group2`, one for each of `--group`.
+  They are then taken at once, so that a receiver can also start while the first way is down.
+- **A second network.**
+  `--iface2 IF` listens for the streams and their copies on a second interface as well.
+  Copies that come in on `--iface` need no second interface.
+- **How far apart.**
+  The newest audio is kept back for a moment, so that a copy that takes longer can still fill a gap: 10 ms, which is class A of the standard, or a quarter of the link offset if that is less.
+  At the default link offset of 5 ms that is 1.25 ms, enough for two ways through one building.
+  `--skew-ms N` asks for more, up to half the link offset: `--link-offset-ms 100 --skew-ms 50` is class B.
+  Nothing is played later for it; the audio only waits less long in the DAC's buffer.
+- **What the log says.**
+  When copies first arrive; every 10 s how many packets each way lost, if any did; when one way stops and when it is back; and at the end the counts of both.
+- **`--single`** does not look for copies.
+
+What is not there:
+
+- **The clock is not doubled.**
+  The receiver's time comes from PTP on one network.
+  If that network fails, the audio goes on from the other, and the DAC drifts from the other receivers until PTP is back.
+- **`--from`** has no copies: a receiver on Wi-Fi gets one stream.
+- **Announcements.**
+  A receiver of another maker learns of copies from the stream's description (SDP), and will not find these without being told their addresses.
+
+### Measured
+
+2026-12-18, Xeon W-2245, Ubuntu 24.04, sender and receiver on one machine, 6 s of two mono streams at 48 kHz, every sample compared:
+
+| Case | Result |
+|---|---|
+| One way loses 1 % of a stream, the other 3 % of both, never the same packet | nothing missing; 60 and 360 packets counted as lost |
+| The same, the receiver run with `--single` | 2880 samples missing, the 1 % |
+| Copies 8 ms later | nothing missing |
+| Copies 30 ms later | 2880 samples missing; none with `--skew-ms 40` |
+| A stream stops for 2 s, its copy does not | nothing missing |
+| Another stream at the copies' address | not played |
+| Only the copies arrive, at `--group2` | nothing missing |
+
+`make -C receiver check-stream` repeats this.
+Two interfaces and two real networks have not been tried, and neither has a DSD stream with copies; the copies are merged before anything looks at what the samples are.
+
 ## When the hardware falls short
 
 Less than ideal hardware should cost delay and some precision, not dropouts.
@@ -585,7 +642,7 @@ So test a link for longer than that before relying on it.
 - IPv4 only.
 - One DAC per process, and the stream addresses are given by hand.
   It does not yet listen for SAP announcements or pick a stream by name.
-- No AES67 stream redundancy (ST 2022-7).
+- Copies of the streams (ST 2022-7) are found by their address, not from an announcement.
 
 ## Files
 
@@ -595,6 +652,7 @@ So test a link for longer than that before relying on it.
 | `receiver/src/dac_pos.c` | How much audio is ahead of the DAC, from what its driver says. |
 | `receiver/set-tai-offset.py` | Sets the kernel's TAI offset. |
 | `receiver/src/join.c` | Places the packets of one or more streams by timestamp. |
+| `receiver/src/copies.c` | Tells a copy of a stream (ST 2022-7) from another stream, and counts what each way loses. |
 | `receiver/src/rx_socket.c` | The UDP socket and its multicast groups. |
 | `receiver/src/rx_clock.c` | The time playout follows: PTP, the sender, or the packets. |
 | `receiver/src/find_card.c` | `--card`: finds a sound card of the sender by its name. |

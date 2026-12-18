@@ -240,6 +240,42 @@ int main(void)
           && s.frames > 59990 * PKT && (double)heard > 0.97 * (double)sent);
     join_destroy(s.j);
 
+    /* Two copies of every packet (SMPTE ST 2022-7): the first way loses
+     * every 10th, and the copies come 8 ms later. Run 0 keeps nothing back,
+     * run 1 keeps 10 ms. */
+    for (int run = 0; run < 2; run++) {
+        s = begin(2);
+        if (run) join_set_window(s.j, 10 * PKT, 20 * MS);
+        long copies = 0;
+        long behind = 0;
+        for (uint32_t k = 0; k < 1008; k++) {
+            t = s.sent_ns = (k + 1) * MS;
+            for (int c = 0; c < 2 && k < 1000; c++)
+                if (k % 10 != 5) send(&s, c, k * PKT, PKT, t);
+            for (int c = 0; c < 2 && k >= 8; c++) {
+                uint8_t p[PKT * 3];
+                for (uint32_t i = 0; i < PKT; i++) {
+                    const uint32_t v = value(c, (k - 8) * PKT + i);
+                    p[i * 3] = (uint8_t)v; p[i * 3 + 1] = (uint8_t)(v >> 8); p[i * 3 + 2] = (uint8_t)(v >> 16);
+                }
+                copies += join_push(s.j, c, (k - 8) * PKT, p, PKT, t + 1000) == JOIN_COPY;
+            }
+            drain(&s, t + 1000);
+            if (k == 500) behind = 501 * PKT - s.frames;
+        }
+        drain(&s, t + 30 * MS);
+        if (!run) {
+            check("nothing kept back: a copy that comes 8 ms later is too late",
+                  clean(&s, 48000) && s.missing[0] == 100 * PKT && s.missing[1] == 100 * PKT && copies == 0);
+        } else {
+            check("10 ms kept back: it fills the gap", clean(&s, 48000) && s.missing[0] + s.missing[1] == 0);
+            check("the other copies are known as such", copies == 2 * 900);
+            check("just 10 ms are kept back", behind == 10 * PKT);
+            check("what is kept back is let go when the streams stop", s.frames == 48000);
+        }
+        join_destroy(s.j);
+    }
+
     /* DoP: the silent channel carries markers, so the DAC stays in DSD. */
     uint8_t d[4 * 3 * 3] = { 0 };
     int ok = 1;
