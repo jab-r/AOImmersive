@@ -71,7 +71,7 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
  * next to nothing. Returns 0, or -1 if it cannot. */
 int announce_start(const struct endpoint *e);
 void announce_text(const struct endpoint *e);
-void announce_packet(uint64_t mono_ns);        /* one arrived */
+void announce_packet(uint64_t mono_ns);        /* one arrived, by CLOCK_MONOTONIC_RAW */
 void announce_state(int rate_hz, uint64_t missing_ms, const char *clock);
 void announce_stop(void);
 

@@ -480,6 +480,8 @@ The answer also says where the sender is, so neither its address, which can chan
 - It does not cross routers. A sender on another network needs `--from` with its name or address.
 - A sender answers only those on the network of its `--iface`.
 - A room's name should be on one sender only; with two, whichever answers first is played.
+- A room's name has letters and digits only and begins with a letter, 15 at most, as `install-tx.sh` makes its sound card of it; the web player makes rooms with small letters and digits only.
+  Capitals and small letters are taken as the same when it is looked for.
 - A sender of files has no card; `ravenna-tx --card NAME` gives it a room's name to be found by.
 - A firewall on the sender has to let UDP port 5100 in, besides the ports from 5104 that `--from` needs.
 
@@ -557,6 +559,13 @@ receiver/build/ravenna-rx --iface en0 --group 239.69.1.10,239.69.1.11 \
 `--dac` is the name of an output device as Audio MIDI Setup shows it, its UID, or `default`.
 A name that does not exist gets the list of those that do.
 
+A room is found by its name there too, and the Mac's receivers are listed with the others; see "A room by its name" and "Seeing the receivers":
+
+```sh
+receiver/build/ravenna-rx --room office --dac default --speakers L,R
+receiver/build/ravenna-endpoints        # the receivers on this network
+```
+
 What is different there:
 
 - **No PTP.**
@@ -573,6 +582,12 @@ What is different there:
   DoP is PCM as far as CoreAudio knows, so `--one-dac` plays DSD only with `--dsd dop`.
 - **No `--sync clock`**, and `--rt-prio` asks for the highest priority an ordinary program gets instead of a fixed one.
 - When several programs listen on one port, macOS hands each of them every group; `ravenna-rx` leaves out what it did not ask for.
+- **A device that combines several outputs** (a Multi-Output Device of Audio MIDI Setup) plays only into those of its devices that are there.
+  A DAC that has since been attached in another USB mode has another name and is not one of them: the receiver then plays, and says nothing is wrong, and the DAC stays silent.
+  Tick the DAC again in Audio MIDI Setup, or give the DAC itself to `--dac`.
+- **A firewall such as Little Snitch** has to let `ravenna-rx` send to the whole network at UDP port 5100, and a sender on the Mac take what is asked there.
+  It also holds back the packets of a program it has not seen before: for the first seconds after each build nothing is found and nothing is said, without an error.
+  Start the program again.
 
 Verified on one MacBook Pro (M1 Max, macOS 27.2), 2026-12-18, with the sender of [`mac-sender.md`](mac-sender.md) and its test grandmaster, 20 ppm off the Mac's clock, on the same machine, playing into the BlackHole loopback device:
 
@@ -591,6 +606,25 @@ Then into a USB DAC with headphones (iFi GO link 2 Max, which reports 1.0 ms bet
 | A 440 Hz tone, 45 s | heard; `sync err=+6.4 us, varying by 2.9 us, trim=+17.90 ppm locked` after 30 s |
 | A 44.1 kHz file, 10 s | the DAC changed rate and played |
 | A 7.1.4 track folded to stereo by the sender, all 7 min 43 s | heard by one listener, who found nothing wrong; nothing lost, no underruns, no restarts; after the first 20 s the ten-second reports were within 30 us at worst, varying by 11 us at most, and near 1 us at the end; no sample of the fold clipped at 4 dB of headroom |
+
+Finding a room by its name, the same day, with a `ravenna-tx --unicast --card testroom` on the same Mac and a Linux sender with two rooms on another machine of the same network:
+
+| What | Result |
+|---|---|
+| `--room testroom`, without `--iface` | found among the three rooms at once, and played with the sender's time, 10 s without a lost packet |
+| `--room testroom --speakers R,L` | the two streams in that order |
+| `--iface en0 --room testroom` | found, and its multicast streams played by their arrival |
+| `ravenna-endpoints` | the Mac's receiver with its room, speakers, rate and clock, beside a Linux receiver on another machine |
+| `find-card-test` of the sender, built for macOS | passes |
+| A room that no sender has | the receiver went on asking, named the rooms there are, and said to the network that it waits |
+
+Then a room on another machine: `jonsmacbook`, made on an Ubuntu sender on the same network while the Mac's receiver waited for it, on Wi-Fi.
+The receiver found it when it appeared and played it into the USB DAC, heard by one listener; packets came 0.6 to 57 ms after their timestamps, of the 100 ms allowed.
+It was listened to for a few minutes only.
+Into a combined device whose DAC entry was of the DAC's other USB mode it played without a sound, as described above.
+
+On macOS a receiver said `"receiving":false` while packets arrived, because the two clocks it compared are not the same one there; they are now.
+The web player of [`player.md`](player.md), which shows the rooms and makes them, was not run on a Mac: it plays into the sound cards of the Linux sender.
 
 Not verified: whether the delay a driver reports is right, which takes a second DAC or a recording to tell; DoP; more than two channels; a run longer than eight minutes; a sender on another machine.
 The first run with multicast groups stopped taking packets after two seconds without saying why.
