@@ -110,7 +110,7 @@ $(BUILD)/%.o: %.cpp | $(BUILD)
 	$(CPP) -c $< -o $@
 
 # No network needed.
-check: $(TESTS)
+check: $(TESTS) all
 	$(BUILD)/ptp-track-test
 	$(BUILD)/audio-file-test
 	$(BUILD)/speakers-test
@@ -118,6 +118,11 @@ check: $(TESTS)
 	$(BUILD)/correct-test
 	$(BUILD)/live-test
 	$(BUILD)/find-card-test
+	@# Every option a card's service starts it with is taken, up to looking for the card.
+	@if [ -x $(BUILD)/ravenna-tx ] && $(BUILD)/ravenna-tx --help 2>&1 | grep -q -e '--input'; then \
+	    $(BUILD)/ravenna-tx --iface lo --input no-such-card --layout stereo --unicast 2>&1 \
+	        | grep -q 'no sound card no-such-card' \
+	        && echo "options-test: ALL PASS" || { echo "options-test: FAIL: ravenna-tx does not take a card's options"; exit 1; }; fi
 
 # Real streams on this machine, every sample compared; no PTP needed.
 check-stream: $(BUILD)/ravenna-tx $(TOOLS)

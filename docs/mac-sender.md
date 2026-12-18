@@ -96,6 +96,8 @@ Ltr: Lrs -3 | Lss -3 | L -3
   With the example rules a 7.1.4 album drops 4.7 dB in a 7.1 room, 8.7 dB in 5.1 and 13.1 dB in stereo.
   Real music needs far less: in two minutes of one track from each of seven 7.1.4 albums, nothing exceeded full scale in 7.1 or 5.1, and stereo needed 0.9 dB.
   `headroom: 3` is therefore a reasonable choice if automatic is too quiet; clipped samples are counted and reported at the end.
+  With `--level-file FILE`, the automatic headroom is replaced by the number of dB in that file, read as it changes, and then nothing clips: where a peak would, the level is turned down by as much, until a second of silence.
+  The web player sets it that way on Linux; see [`player.md`](player.md).
 - An Atmos decoder that renders the original to the room's layout can do better than any fold-down, because it still has the objects' positions.
 
 ### Room correction

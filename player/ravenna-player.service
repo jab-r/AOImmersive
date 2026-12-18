@@ -14,6 +14,10 @@ ExecStart=/usr/local/bin/ravenna-player @/etc/aoimmersive/ravenna-player.conf
 User=@USER@
 SupplementaryGroups=audio
 CacheDirectory=aoimmersive-player
+# Where it says to the senders how much headroom a mix gets.
+RuntimeDirectory=aoimmersive
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 Restart=always
 RestartSec=2
 NoNewPrivileges=yes

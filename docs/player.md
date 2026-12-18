@@ -88,6 +88,18 @@ Each card is shown with the layout of its sender and the receivers that have bee
 A receiver belongs to the card that its own options name, so the choice is among cards, not among single receivers.
 The music goes on in the other room from the same place, and the choice is kept for the next start.
 
+**Mix headroom** beside it sets how loud a file with more speakers than the room plays.
+Such a file is mixed into the speakers there are, and the room's sender turns the sum down so that it cannot clip.
+The automatic amount is what every channel at full scale at once would need, 13.1 dB for 7.1.4 in stereo, which music does not come near: fifteen 7.1.4 tracks from as many albums needed between none and 3.9 dB.
+So the player asks for 3 dB until another is chosen: 9, 6, 3 or 0 dB, or automatic.
+
+- Less headroom is louder by as much, and nothing can clip with any of them: where a peak would, the sender turns the level down by just as much from that sample on, and leaves it there until a second of silence.
+  With 0 dB that happened in ten of the fifteen tracks, by 3.9 dB at most; with 3 dB in three of them, by under 1 dB.
+  The sender says so: `journalctl -u ravenna-tx@CARD`.
+- It is kept for each room, and holds for whatever plays into its card, not only what this page plays.
+- It changes nothing for a file that fits the room, which stays a plain copy, nor for a room whose room file sets `headroom` to a number or has a correction.
+- The player says it to each sender in a file, `/run/aoimmersive/level-CARD`, so the setting is there only when the player runs as a service on the sender's machine.
+
 Title, artist, album and track number come from the tags of FLAC and Apple Lossless files.
 Other files have their name for a title, a number at its start for a track number, and their folder for an album.
 The picture of an album is an image file in its folder, `cover`, `folder`, `front` or `album` before any other, or else the picture inside its first FLAC or Apple Lossless file.
@@ -169,6 +181,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `POST /api/pause`, `stop`, `next`, `previous` | | |
 | `POST /api/seek` | `seconds` | |
 | `POST /api/card` | `name` | play into another card, from the same place |
+| `POST /api/level` | `db` | the headroom of a mix into the card that plays: 9, 6, 3, 0, or `null` for the automatic one |
 | `POST /api/move` | `id`, `to` | put a track of the queue at another place |
 | `POST /api/remove` | `id` | |
 | `POST /api/clear` | | empty the queue |

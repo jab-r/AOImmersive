@@ -74,6 +74,44 @@ std::atomic<bool> g_stop{false};
 
 void on_signal(int) { g_stop.store(true); }
 
+/* How much of a fold's automatic headroom is given back; see mix.hpp. */
+fold_level g_level;
+#define LEVEL_DIR "/run/aoimmersive"
+
+
+/* The headroom that the user wants is the number in a file, which the web
+ * player writes; without the file, or with anything else in it, it is the
+ * automatic one. Looked at four times a second. */
+void follow_level(const std::string &path)
+{
+    double said = 0.0;
+    while (!g_stop.load()) {
+        double db = NAN;
+        if (FILE *f = fopen(path.c_str(), "r")) {
+            char line[32];
+            char *end = nullptr;
+            if (fgets(line, sizeof(line), f)) {
+                db = strtod(line, &end);
+                if (end == line || !(db >= 0.0 && db <= 40.0)) db = NAN;
+            }
+            fclose(f);
+        }
+        const double was = g_level.headroom_db.exchange(db);
+        if (!(was == db || (std::isnan(was) && std::isnan(db)))) {
+            if (std::isnan(db)) printf("ravenna-tx: a mix gets the headroom that cannot clip again\n");
+            else printf("ravenna-tx: a mix gets %.1f dB of headroom, and more where it would clip (%s)\n", db, path.c_str());
+            fflush(stdout);
+        }
+        const double lowered = g_level.lowered_db.load();
+        if (lowered > said + 0.5) {
+            printf("ravenna-tx: the mix was turned down by %.1f dB, where it would have clipped\n", lowered);
+            fflush(stdout);
+        }
+        if (lowered > said || lowered == 0.0) said = lowered;
+        usleep(250000);
+    }
+}
+
 struct options {
     std::string iface;
     std::vector<std::string> paths;
@@ -92,6 +130,7 @@ struct options {
     bool loopback = false;
     int unicast_port = 0;    /* 0: off */
     std::string card;        /* that receivers find it by */
+    std::string level_file;  /* where the headroom of a mix is said; see follow_level() */
     bool redundant = false;
     std::string iface2, group2;
     double seconds = 0.0;
@@ -135,6 +174,10 @@ void usage(FILE *f, const tx_platform &pf)
         "  --unicast-port N   the UDP port they ask at (default %d; implies --unicast)\n"
         "  --card NAME        what such receivers find this sender by, with --card NAME\n"
         "                     (default: the sound card of --input)\n"
+        "  --level-file FILE  a file with the dB of headroom that a mix gets in place\n"
+        "                     of the automatic one, read as it changes; where a peak\n"
+        "                     would clip, the level is turned down by as much\n"
+        "                     (default with --input: " LEVEL_DIR "/level-CARD)\n"
         "  --redundant        send every packet twice (SMPTE ST 2022-7): a receiver\n"
         "                     takes whichever copy arrives, so a packet is missed\n"
         "                     only if both are lost. The copies go to --group2\n"
@@ -178,6 +221,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"unicast", no_argument, nullptr, 'u'},
         {"unicast-port", required_argument, nullptr, 'U'},
         {"card", required_argument, nullptr, 'N'},
+        {"level-file", required_argument, nullptr, 900},
         {"redundant", no_argument, nullptr, 'd'},
         {"iface2", required_argument, nullptr, 'j'},
         {"group2", required_argument, nullptr, 'G'},
@@ -213,6 +257,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'b': o.loopback = true; break;
         case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
         case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
+        case 900: o.level_file = optarg; break;
         case 'N':
             o.card = optarg;
             if (o.card.empty() || o.card.size() >= UNICAST_NAME
@@ -552,7 +597,7 @@ struct playing {
         const audio_info &info = tracks[0].info;
         if (input) live = std::make_unique<live_feed>(*input, live_format{info.rate_hz, info.channels, "", dsd}, filter.get());
         else play = std::make_unique<player>(tracks, loop, filter.get());
-        mix = std::make_unique<mixer>(rows, file_channels);
+        mix = std::make_unique<mixer>(rows, file_channels, filter ? 0.0 : plan.spare_db, &g_level);
     }
 
     feed *source() const { return live ? static_cast<feed *>(live.get()) : play.get(); }
@@ -732,6 +777,9 @@ int tx_main(int argc, char **argv, tx_platform &pf)
 
     rtp_out out;
     if (rtp_out_open(&out, &cfg) != 0) tx_die(std::string("RTP socket: ") + strerror(errno));
+
+    if (o.level_file.empty() && !pf.card().empty()) o.level_file = std::string(LEVEL_DIR "/level-") + pf.card();
+    if (!o.level_file.empty()) std::thread(follow_level, o.level_file).detach();
 
     unicast_server uni;
     uni.describe(o.card.empty() ? pf.card() : o.card, room);

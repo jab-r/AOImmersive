@@ -91,6 +91,9 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); }
 #error, #warning { color: var(--bad); margin: 0 auto 6px; max-width: 900px; }
 .to { max-width: 900px; margin: 6px auto 0; display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
+.to { flex-wrap: wrap; }
+#lift { display: flex; align-items: center; gap: 8px; margin-left: 10px; }
+#lift[hidden] { display: none; }
 .to select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; max-width: 100%; }
 .bar { max-width: 900px; margin: 0 auto; display: flex; align-items: center; gap: 12px; }
 .bar img, .bar .blank { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; background: var(--bg); flex: none; }
@@ -144,6 +147,16 @@ footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8
     <div class="to" id="to" hidden>
         <label for="card">Plays to</label>
         <select id="card"></select>
+        <span id="lift" hidden title="When a file has more speakers than the room, they are mixed into the ones there are, and turned down so that the sum cannot clip. Less headroom is louder; where a peak would clip, the sender turns it down by as much.">
+            <label for="level">Mix headroom</label>
+            <select id="level">
+                <option value="safe">automatic: quietest</option>
+                <option value="9">9 dB</option>
+                <option value="6">6 dB</option>
+                <option value="3">3 dB</option>
+                <option value="0">0 dB: loudest</option>
+            </select>
+        </span>
     </div>
 </footer>
 <script>
@@ -420,6 +433,8 @@ function take(said) {
     }
     if (document.activeElement !== $('card')) $('card').value = said.card;
     $('to').hidden = !cards.length;
+    $('lift').hidden = !(said.level && said.level.can);
+    if (said.level && document.activeElement !== $('level')) $('level').value = said.level.db === null ? 'safe' : String(said.level.db);
     if (was.scanning !== said.scanning) {
         $('rescan').disabled = !!said.scanning;
         $('rescan').textContent = said.scanning ? 'Reading…' : 'Rescan';
@@ -474,6 +489,11 @@ window.addEventListener('hashchange', route);
 $('toggle').onclick = () => ask(state.state === 'playing' ? 'pause' : 'play');
 $('previous').onclick = () => ask('previous');
 $('next').onclick = () => ask('next');
+$('level').onchange = () => {
+    const v = $('level').value;
+    ask('level', { db: v === 'safe' ? null : Number(v) });
+    $('level').blur();
+};
 $('card').onchange = () => { ask('card', { name: $('card').value }); $('card').blur(); };
 $('place').oninput = () => { seeking = true; $('at').textContent = clock($('place').value); };
 $('place').onchange = () => { seeking = false; ask('seek', { seconds: Number($('place').value) }); };

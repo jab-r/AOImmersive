@@ -112,6 +112,22 @@ def main():
     check('a name that cannot be a sound card', not next(x for x in r['rooms'] if x['name'] == 'bad_name')['can_be_made'])
     check('the layout that fits', rp.fitting_layout([]) == 'stereo' and rp.fitting_layout(['C']) == '5.1'
           and rp.fitting_layout(['Lw']) == '9.1.6' and rp.fitting_layout(['Ltm', 'L']) == '7.1.6')
+    # The headroom of a mix, said to each card's sender in a file.
+    rp.LEVEL_DIR = os.path.join(tmp, 'run')
+    os.mkdir(rp.LEVEL_DIR)
+    lv = rp.Levels(os.path.join(tmp, 'keep', 'levels'))
+    lv.tell(['den', 'attic'])
+
+    def told(card):
+        with open(os.path.join(rp.LEVEL_DIR, 'level-' + card)) as f:
+            return f.read()
+    check('a sender is told 3 dB of headroom until another is chosen', told('den') == '3\n' and told('attic') == '3\n' and lv.can())
+    lv.set('den', 0.0, ['den', 'attic'])
+    lv.set('attic', None, ['den', 'attic'])
+    check('and what was chosen for its card: a number, or nothing for the automatic one',
+          told('den') == '0\n' and told('attic') == '' and lv.of('den') == 0.0 and lv.of('attic') is None)
+    again = rp.Levels(os.path.join(tmp, 'keep', 'levels'))
+    check('which is remembered', again.of('den') == 0.0 and again.of('attic') is None and again.of('new') == 3.0)
     check('the layouts are those of the sender', rp.LAYOUTS['7.1.6'][8:] == ['Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
           and rp.LAYOUTS['7.1.4'][8:] == ['Ltf', 'Rtf', 'Ltr', 'Rtr'] and len(rp.LAYOUTS['9.1.6']) == 16)
 
@@ -235,6 +251,9 @@ def main():
               post('room', {'name': 'nobody', 'layout': 'stereo'})[0] == 404
               and post('room', {'name': 'x; rm -rf /', 'layout': 'stereo'})[0] == 400
               and post('room', {'name': 'testkitchen', 'layout': '--help'})[0] == 400 and len(asked) == n)
+
+        check('no level without a card to set it for', post('level', {'db': 3})[0] == 400
+              and post('level', {'db': 'loud'})[0] == 400 and get('/api/state')[1]['level']['can'] is False)
 
         code, s = post('rescan')
         check('rescan reads the folders again', code == 200 and 'scanning' in s)
