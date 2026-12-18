@@ -18,6 +18,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <random>
 #include <thread>
 
+#include <unistd.h>    // mkdtemp, on macOS
+
 namespace fs = std::filesystem;
 
 static int fails;
