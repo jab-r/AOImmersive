@@ -6,7 +6,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * Ravenna / AES67 streams, one multicast group per speaker.
  *
  * Each packet is sent at the PTP time in its own timestamp, with the sample
- * values untouched unless a room file asks for a fold-down or a correction.
+ * values untouched unless the room lacks a speaker of the file, whose sound is
+ * then folded into others, or a room file asks for a correction.
  * Nothing is resampled: the PTP clock decides how fast the file is read, and
  * when the next file has another rate, the streams pause and change to it.
  * Instead of files it can send what other programs play (live.hpp). */
@@ -118,7 +119,7 @@ void usage(FILE *f, const tx_platform &pf)
         "  --room FILE        a room file: the layout, and where to send the sound of\n"
         "                     speakers the room lacks (see rooms/example.conf), and\n"
         "                     room correction filters.\n"
-        "                     Without one, an album that does not fit is refused\n"
+        "                     Without one, the rules of the example are used\n"
         "  --rate HZ          tone sample rate (default 48000)\n"
         "  --group ADDR       multicast group of the first channel; the rest follow\n"
         "                     (default 239.69.1.10)\n"
@@ -506,9 +507,7 @@ bool make_plan(const options &o, const room_config &cfg, const part &tracks,
     }
     auto notes = plan.notes;
     if (!mix_make(folds, from, room, plan, err)) {
-        if (!o.room.empty()) err = where + err;
-        else err = where + "has speakers that " + (o.layout.empty() ? "the first file" : "layout " + o.layout)
-                + " does not; use --room FILE to say where they should go (see rooms/example.conf)";
+        err = where + err;
         return false;
     }
     plan.notes.insert(plan.notes.begin(), notes.begin(), notes.end());

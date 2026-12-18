@@ -95,6 +95,8 @@ The layout is stereo unless `--layout` says otherwise.
 
 Have the program play to `hw:ravenna`, device 0, with 24 bits.
 
+For files that such programs do not take, or a machine without one, [`player.md`](player.md) has a web page that chooses files and plays them into the card.
+
 The settings are in `/etc/aoimmersive/ravenna-tx-ravenna.conf`, and `journalctl -fu ravenna-tx@ravenna` shows the log.
 Run `install-tx.sh` without options after building a new version; programs can go on using the card, unless its driver is new too.
 `install-tx.sh --remove` undoes everything.
@@ -171,7 +173,7 @@ The streams carry it as DoP, bit for bit, at any rate up to DSD2048.
 - **Receivers** must be `ravenna-rx --one-dac`, or run with `--dop`; see [`receiver.md`](receiver.md).
   Others, also other makers', may play DoP as noise.
 - **Nothing can be changed on the way.**
-  A room file with correction, folding or levels refuses DSD, and the log says so.
+  Correction, folding and levels refuse DSD, and the log says so; folding is what happens to a speaker the room lacks, with or without a room file.
   Have the program do the correction before it makes the DSD: HQPlayer has its own room correction for that.
 - **Between programs** the streams carry DSD silence, so that the DAC stays in DSD mode.
 - **DSD files** (DSF, DFF) cannot be given to `ravenna-tx` itself.
@@ -245,6 +247,7 @@ sudo make -C sender check-stream    # 16 streams sent and checked on this machin
 sudo make -C sender check-receiver  # ravenna-tx into ravenna-rx; needs libasound2-dev; FROM=1 for --unicast,
                                     # REDUNDANT=1 for --redundant, REDUNDANT=only to play from the copies alone
 sudo make -C sender check-phase     # three receivers against each other, one behind a pretend Wi-Fi link
+make -C sender check-player         # the web player of player.md, with the sound going into a file
 ```
 
 `check-stream` gives `ravenna-tx` a pretend PTP clock that runs 20 ppm fast, and compares every sample that arrives.

@@ -3,7 +3,8 @@
 Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
-/* Room files, and folding the speakers a room lacks into the ones it has.
+/* Room files, and folding the speakers a room lacks into the ones it has,
+ * which happens with or without a room file.
  *
  * A room speaker fed by one file channel at 0 dB is a plain copy, bit for
  * bit. Only where a fold or an overall level change applies are samples
@@ -41,7 +42,9 @@ struct mix_plan {
     std::vector<std::string> notes;            /* what was folded where */
 };
 
-/* False if a file speaker is neither in the room nor covered by a rule. */
+/* The room file's rules come first; a speaker they do not place goes by the
+ * rules of rooms/example.conf, which are built in. False if a file speaker
+ * is neither in the room nor placed by any of them. */
 bool mix_make(const room_config &cfg, const std::vector<std::string> &file,
               const std::vector<std::string> &room, mix_plan &out, std::string &err);
 

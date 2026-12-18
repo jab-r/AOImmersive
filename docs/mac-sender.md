@@ -63,12 +63,16 @@ A 7.1.4 WAV stores the rear pair before the side pair, while the streams carry t
 
 Give `--layout` for the room, not for the file, so that each speaker keeps its stream whatever is played.
 Speakers the file does not have get silence: a 7.1.4 album in a 9.1.6 room leaves the wides and the middle heights silent.
-If the file has a speaker that the room does not, `ravenna-tx` refuses to play it unless a room file says where that sound should go.
+If the file has a speaker that the room does not, its sound is folded into the speakers the room has; see the next section.
 A channel count as the layout (`--layout 12`) copies by position.
 
 ### Albums with more speakers than the room
 
-A room file gives the layout and the fold-down rules.
+Such an album is folded down: a 7.1.4 album plays in a stereo room, with every channel but the LFE in the two speakers.
+Without a room file the rules of `sender/rooms/example.conf` are used, which are built in, with `headroom: auto`.
+`ravenna-tx` prints what it folds where, and by how much it turns everything down.
+
+A room file gives the layout and rules of your own, which come before the built-in ones.
 Copy `sender/rooms/example.conf`, set `layout:`, and use it with `--room`:
 
 ```sh
@@ -86,6 +90,7 @@ Ltr: Lrs -3 | Lss -3 | L -3
 - The levels in the example file are a starting point to adjust by ear, not a standard.
 - A folded album is no longer bit-exact: sums are computed in double precision and rounded to 24 bits with TPDF dither.
 - `headroom: auto` turns every speaker down by the same amount so that the sum can never clip.
+  An album that fits the room is not turned down, so a folded one is quieter than the one before it.
   With the example rules a 7.1.4 album drops 4.7 dB in a 7.1 room, 8.7 dB in 5.1 and 13.1 dB in stereo.
   Real music needs far less: in two minutes of one track from each of seven 7.1.4 albums, nothing exceeded full scale in 7.1 or 5.1, and stereo needed 0.9 dB.
   `headroom: 3` is therefore a reasonable choice if automatic is too quiet; clipped samples are counted and reported at the end.

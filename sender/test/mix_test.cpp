@@ -86,6 +86,37 @@ int main(int argc, char **argv)
                 for (const auto &r : p.rows) exact &= r.empty() || (r.size() == 1 && r[0].gain == 1.0);
         }
     }
+    /* Without a room file the same rules apply: they are built in. */
+    bool same = true;
+    const room_config none;
+    for (const auto &from : layouts) {
+        for (const auto &to : layouts) {
+            mix_plan q;
+            const auto f = layout_speakers(from), t = layout_speakers(to);
+            if (!mix_make(none, f, t, q, err) || !mix_make(ex, f, t, p, err) || q.rows.size() != p.rows.size()
+                || q.notes != p.notes || q.level_db != p.level_db) {
+                printf("  %s in %s without a room file differs\n", from.c_str(), to.c_str());
+                same = false;
+                continue;
+            }
+            for (size_t r = 0; r < q.rows.size(); r++) {
+                same &= q.rows[r].size() == p.rows[r].size();
+                for (size_t k = 0; same && k < q.rows[r].size(); k++)
+                    same &= q.rows[r][k].channel == p.rows[r][k].channel && q.rows[r][k].gain == p.rows[r][k].gain;
+            }
+        }
+    }
+    check("without a room file, the rules of the example apply", same);
+    room_config own;
+    check("a room file's rule comes before the built-in one",
+          load("C: L 0\n", own, err) && mix_make(own, {"C", "LFE"}, layout_speakers("stereo"), p, err)
+          && p.rows[0].size() == 1 && p.rows[1].empty());
+    check("a rule that does not fit the room gives way to the built-in one",
+          load("C: Lw 0\n", own, err) && mix_make(own, {"C"}, layout_speakers("stereo"), p, err)
+          && p.rows[0].size() == 1 && p.rows[1].size() == 1);
+    check("a room without L and R cannot take a centre", !mix_make(none, {"C"}, {"Lss", "Rss"}, p, err));
+    mix_make(none, layout_speakers("7.1.4"), layout_speakers("stereo"), p, err);
+    printf("  7.1.4 in stereo: %zu and %zu channels in L and R, level %.1f dB\n", p.rows[0].size(), p.rows[1].size(), p.level_db);
     check("example covers every album in every room", all);
     check("automatic headroom can never clip", safe);
     check("albums that fit are plain copies", exact);

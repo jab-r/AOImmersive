@@ -140,6 +140,30 @@ bool room_load(const std::string &path, room_config &out, std::string &err)
     return true;
 }
 
+/* Where the sound of a missing speaker goes if the room file does not say:
+ * the rules of rooms/example.conf. */
+const std::vector<std::pair<std::string, std::vector<room_config::option>>> &usual_folds()
+{
+    static const double h = -3.0;
+    static const std::vector<std::pair<std::string, std::vector<room_config::option>>> rules = {
+        {"Lw",  {{{"L", h}, {"Lss", h}}, {{"L", 0.0}}}},
+        {"Rw",  {{{"R", h}, {"Rss", h}}, {{"R", 0.0}}}},
+        {"Ltm", {{{"Ltf", h}, {"Ltr", h}}, {{"Lss", h}}, {{"L", h}}}},
+        {"Rtm", {{{"Rtf", h}, {"Rtr", h}}, {{"Rss", h}}, {{"R", h}}}},
+        {"Ltf", {{{"L", h}}}},
+        {"Rtf", {{{"R", h}}}},
+        {"Ltr", {{{"Lrs", h}}, {{"Lss", h}}, {{"L", h}}}},
+        {"Rtr", {{{"Rrs", h}}, {{"Rss", h}}, {{"R", h}}}},
+        {"Lrs", {{{"Lss", 0.0}}, {{"L", h}}}},
+        {"Rrs", {{{"Rss", 0.0}}, {{"R", h}}}},
+        {"Lss", {{{"Lrs", 0.0}}, {{"L", h}}}},
+        {"Rss", {{{"Rrs", 0.0}}, {{"R", h}}}},
+        {"C",   {{{"L", h}, {"R", h}}}},
+        {"LFE", {{}}},
+    };
+    return rules;
+}
+
 bool mix_make(const room_config &cfg, const std::vector<std::string> &file,
               const std::vector<std::string> &room, mix_plan &out, std::string &err)
 {
@@ -154,18 +178,21 @@ bool mix_make(const room_config &cfg, const std::vector<std::string> &file,
             out.rows[row_of(file[c])].push_back({(int)c, 1.0});
             continue;
         }
+        /* The room file's rule, and where it has none that fits, the usual one. */
         const room_config::option *use = nullptr;
-        for (const auto &r : cfg.folds) {
-            if (r.first != file[c]) continue;
-            for (const auto &o : r.second) {
-                if (std::all_of(o.begin(), o.end(), [&](const auto &t) { return has(room, t.first); })) {
-                    use = &o;
-                    break;
+        for (const auto *rules : {&cfg.folds, &usual_folds()}) {
+            for (const auto &r : *rules) {
+                if (use || r.first != file[c]) continue;
+                for (const auto &o : r.second) {
+                    if (std::all_of(o.begin(), o.end(), [&](const auto &t) { return has(room, t.first); })) {
+                        use = &o;
+                        break;
+                    }
                 }
             }
         }
         if (!use) {
-            err = "the room has no " + file[c] + " and the room file has no usable rule for it";
+            err = "the room has no " + file[c] + " and no speaker that could play it instead";
             return false;
         }
         std::string note = file[c] + (use->empty() ? " dropped" : " ->");

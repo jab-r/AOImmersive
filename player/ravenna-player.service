@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+# The web page that chooses music and plays it into a sound card of
+# install-tx.sh. It runs as the account that can read the music, with the
+# group audio for the card, and can write nothing but its own cache.
+[Unit]
+Description=AOImmersive web player
+Wants=network-online.target sound.target
+After=network-online.target sound.target remote-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/ravenna-player @/etc/aoimmersive/ravenna-player.conf
+User=@USER@
+SupplementaryGroups=audio
+CacheDirectory=aoimmersive-player
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,165 @@
+# The web player
+
+`ravenna-player` is a web page on which music is chosen and played, from a phone or any other browser on the network.
+It plays sound files into a sound card of [`install-tx.sh`](linux-sender.md), bit for bit and with as many channels as they have, and `ravenna-tx` sends what arrives there.
+It is for the files that other players do not take, such as a 7.1.4 mix in twelve channels, and for a machine that has no player of its own.
+
+```
+browser ── web page ──> ravenna-player ── ravenna-play ──> sound card ──> ravenna-tx ──> streams
+                             │
+                        folders of music
+```
+
+See [What has been checked](#what-has-been-checked) for what has and has not been tried.
+
+## Install
+
+It needs Python 3.8 or later and nothing else besides what the sender needs.
+Build the sender, which builds `ravenna-play` with it, make the sound card if it is not there yet, and install the player with the folders of music:
+
+```sh
+make -C sender
+sudo sender/install-tx.sh eth0 --layout 7.1.4      # once; see linux-sender.md
+sudo player/install-player.sh /srv/music "/srv/More Music"
+```
+
+The page is then at `http://NAME-OF-THE-MACHINE:8090`, now and after every boot.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--card NAME` | the sound card to play into, until another is chosen on the page | `ravenna` |
+| `--port N` | of the web page | 8090 |
+| `--user NAME` | the account the player runs as, which must be able to read the music | the one that calls `sudo` |
+
+The settings are in `/etc/aoimmersive/ravenna-player.conf`, an option of `ravenna-player` and its value on each line.
+`sudo player/install-player.sh` without folders installs a newer build and keeps them, and `--remove` undoes the installation.
+`journalctl -u ravenna-player` shows what the player does.
+
+To try it without installing, on a machine that has the card:
+
+```sh
+player/ravenna_player.py --music /srv/music
+```
+
+## The page
+
+**Music** shows the folders as they are on the disk, and the search field finds folders and tracks by the words of their names and of the folders they are in.
+A folder with tracks in it is shown as an album, with **Play**, **Play next** and **Add to queue**.
+Choosing a track plays the album from that track on; the **+** beside it adds only that track to the end of the queue.
+
+**Queue** shows what will be played, in order.
+A track is played by choosing it, moved with the arrows and taken out with **×**.
+
+The bar at the bottom has what is playing, previous, play or pause, next, and the place in the track, which can be dragged.
+Previous goes to the start of the track first, and to the track before it within the first three seconds.
+
+On a machine with several cards of `install-tx.sh`, **Plays to** below that chooses the card, and so the room; each is shown with the layout of its sender.
+The music goes on in the other room from the same place, and the choice is kept for the next start.
+
+Title, artist, album and track number come from the tags of FLAC and Apple Lossless files.
+Other files have their name for a title, a number at its start for a track number, and their folder for an album.
+The picture of an album is an image file in its folder, `cover`, `folder`, `front` or `album` before any other, or else the picture inside its first FLAC or Apple Lossless file.
+
+## What it plays
+
+WAV, W64, AIFF, FLAC and Apple Lossless (`.m4a`) files of 16 to 24 bits, at any rate and with any number of channels that the card takes.
+Files of 32 bits or in floating point are shown but cannot be played, because they cannot be sent as 24 bits without changing values; the page says so beside them.
+DSD files (`.dsf`, `.dff`) and cue sheets are not read.
+
+Tracks of the same rate and number of channels follow each other without a gap.
+Between tracks that differ, the card is closed and opened again, and the sender follows as it does for any program.
+
+Every file plays in every room.
+The sender gives each channel to the speaker it is meant for: a stereo file in a 7.1.4 room plays from the left and right speakers alone, bit for bit.
+A file with speakers that the room lacks is folded down, so a 7.1.4 file in a stereo room has every channel but the LFE in the two speakers, quieter by 13 dB so that their sum cannot clip; see "Albums with more speakers than the room" in [`mac-sender.md`](mac-sender.md).
+A file that does not name its speakers is taken to have the usual ones for its number of channels.
+
+If no sender takes the sound of the card, the page says so after three seconds; the time counts on all the same, since the card takes the sound whether or not it is sent.
+
+There is no volume control, since that would change the samples.
+Pause stops playing into the card and remembers the place; the sender then sends silence, as it does whenever no program plays.
+
+Only one program can play into a card at a time.
+If another one has it, the page says "Device or resource busy" and pauses where it was.
+
+## Who can use it
+
+The page has no password: whoever can reach the port can choose the music, and can see the names of the files in the folders given to it.
+It reads no file outside those folders, and changes none.
+Keep it to a network of your own, and to one address of the machine with `--bind ADDRESS` if the machine has several networks.
+
+A browser must reach it by an address, by a name without a dot, or by a name that ends in `.local`, `.lan` or `.home.arpa`; other names are refused unless given with `--name`.
+That, and taking commands only as JSON, keeps a page from elsewhere on the web from giving it commands through a visitor's browser.
+
+## Options of `ravenna-player`
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--music FOLDER` | a folder of sound files; may be given several times | required |
+| `--card NAME` | the sound card to play into, until another is chosen on the page | `ravenna` |
+| `--device PCM` | an ALSA device to play into, instead of the cards; the page then offers no choice | |
+| `--port N` | of the web page | 8090 |
+| `--bind ADDRESS` | answer only at this address of the machine | all |
+| `--name NAME` | another name that browsers reach this machine by | |
+| `--play PROGRAM` | `ravenna-play`, if it is not beside the player or on the path | |
+| `--cache FILE` | where to keep what the files were found to be | `~/.cache/aoimmersive/player.json` |
+| `@FILE` | read options from a file, one on each line | |
+
+What a file holds is read when its folder is first opened, and kept in the cache until the file changes; a folder of large files on a network disk takes a few seconds the first time.
+
+## `ravenna-play`
+
+The program that does the playing can be used by hand as well:
+
+```sh
+sender/build/ravenna-play --device hw:CARD=ravenna,DEV=0 one.wav two.flac
+sender/build/ravenna-play --device hw:CARD=ravenna,DEV=0 --start 90 one.wav
+sender/build/ravenna-play --info one.wav
+```
+
+It keeps half a second of sound ahead in the card, and says at the end how often the files came too slowly for that.
+The comment at the top of [`ravenna_play.c`](../sender/linux/ravenna_play.c) has what it prints and how the player hands it one file after the other.
+
+## What the page asks
+
+The page speaks to the player in JSON, and another remote control can do the same.
+
+| Request | Body | Does |
+|---|---|---|
+| `GET /api/state?have=N` | | what plays, the place in seconds, and the queue if it is not version N |
+| `GET /api/browse?path=P` | | the folders and tracks of a folder; `P` is empty for the list of music folders |
+| `GET /api/find?q=WORDS` | | folders and tracks, 200 at most |
+| `GET /api/cover?path=P` | | the picture of a folder or of a track's folder |
+| `POST /api/add` | `paths`, `how`: `now`, `next` or `end`, `start` | queue files or whole folders; `now` replaces the queue and plays, from the track `start` if given |
+| `POST /api/play` | `id`, or nothing | play a track of the queue, or go on |
+| `POST /api/pause`, `stop`, `next`, `previous` | | |
+| `POST /api/seek` | `seconds` | |
+| `POST /api/card` | `name` | play into another card, from the same place |
+| `POST /api/move` | `id`, `to` | put a track of the queue at another place |
+| `POST /api/remove` | `id` | |
+| `POST /api/clear` | | empty the queue |
+| `POST /api/rescan` | | read the folders again for the search |
+
+A path begins with the number of the music folder, as in `0/Artist/Album/01 Song.flac`.
+
+## What has been checked
+
+On one machine, Ubuntu 24.04:
+
+- `make -C sender check-player`: the player on a folder of files made for the test, asked what the page asks, with the sound going into a file instead of a card.
+  Two twelve-channel tracks arrive there whole, in order and without a gap, bit for bit.
+  It also covers the queue, pause, seek, a track of another rate, files and requests that must be refused, and FLAC tags and pictures if the `flac` program is there.
+- `make -C sender check`: leaving out the start of a file, which seek and pause rest on, gives the right samples for every kind of file.
+- `ravenna-play` into the real card with silent files: stereo at 48 kHz and then 96 kHz played in the time they last, and the sender followed both.
+- `make -C sender check`: the fold-down without a room file is the same as with the example room file, for every layout in every other.
+- Choosing a card, with silent files on a machine with two: the player moved to the other card, reported one that another program held, and warned of a card that no sender took the sound of.
+- The page was looked at in Firefox, at the width of a desk and of a phone, on a library of 7.1.4 WAV and 7.1 FLAC files on a network disk.
+- `install-player.sh` in a container, with a stand-in for `systemctl`.
+
+Not checked:
+
+- Music through it to speakers has not been confirmed by ear.
+- A folded file from the player through a sender to speakers, and stereo into a card whose sender has a larger layout; the tests cover the sums, not the way through the card.
+- The installed service on a real machine, and a machine other than the one the players of other kinds run on.
+- Apple Lossless tags and pictures, and browsers other than Firefox.
+- A library of many thousands of albums; the search reads every folder's names once at the start.

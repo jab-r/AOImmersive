@@ -53,7 +53,9 @@ int main()
     check_route("7.1.4 file in a 9.1.6 room", 0x2D63F, 12, "9.1.6", "1 2 3 4 7 8 5 6 - - 9 10 - - 11 12");
     check_route("7.1 file in a 9.1.6 room", 0x63F, 8, "9.1.6", "1 2 3 4 7 8 5 6 - - - - - - - -");
     check_route("quad file in a 7.1.4 room", 0x603, 4, "7.1.4", "1 2 - - 3 4 - - - - - -");
-    check_route("7.1.4 file in a 7.1 room", 0x2D63F, 12, "7.1", "refused");
+    /* The heights are added to the speakers below them, which keep their own channel first. */
+    check_route("7.1.4 file in a 7.1 room", 0x2D63F, 12, "7.1", "1 2 3 4 7 8 5 6");
+    check_route("7.1.4 file in a room of unnamed speakers", 0x2D63F, 12, "2", "refused");
     printf("speakers-test: %s\n", fails ? "FAIL" : "ALL PASS");
     return fails != 0;
 }
