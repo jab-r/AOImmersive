@@ -17,6 +17,10 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#endif
+
 #define RCVBUF (8 << 20)     /* half a second of DSD512, counted as Linux does */
 #define ENOUGH (1 << 20)     /* for a burst after a pause of the network */
 
@@ -25,15 +29,21 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 static void set_rcvbuf(int fd)
 {
     static int told;
-    const int want = RCVBUF;
+    int want = RCVBUF;
     int got = 0;
     socklen_t len = sizeof(got);
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+    /* Linux gives what it can; others refuse more than they allow. */
+    while (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want)) != 0 && want > ENOUGH) want /= 2;
     if (told || getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &got, &len) != 0 || got >= ENOUGH) return;
     told = 1;
+#ifdef __linux__
     fprintf(stderr, "ravenna-rx: the system holds only %d kB of incoming packets, too little for bursts at "
                     "high rates; install-rx.sh raises that, or: sysctl -w net.core.rmem_max=%d\n",
             got / 1024, RCVBUF);
+#else
+    fprintf(stderr, "ravenna-rx: the system holds only %d kB of incoming packets, too little for bursts at "
+                    "high rates\n", got / 1024);
+#endif
 }
 
 int rx_groups_parse(struct rx_socket *s, const char *list)
@@ -72,7 +82,11 @@ int rx_copies_parse(struct rx_socket *s, const char *list)
 static void want_arrival_times(int fd)
 {
     const int one = 1;
+#ifdef __APPLE__
+    setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &one, sizeof(one));
+#else
     setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &one, sizeof(one));
+#endif
 }
 
 int rx_socket_open_from(struct rx_socket *s, const char *host, int port, char *why, size_t why_len)
@@ -156,9 +170,17 @@ int rx_socket_open(struct rx_socket *s, const char *iface, const char *iface2, i
     /* Room for every stream's packets while playout waits for its start. */
     set_rcvbuf(s->fd);
     /* Linux otherwise delivers groups that other programs joined, such as a
-     * second ravenna-rx on this machine. */
-    if (setsockopt(s->fd, IPPROTO_IP, IP_MULTICAST_ALL, &zero, sizeof(zero)) < 0 ||
-        setsockopt(s->fd, IPPROTO_IP, IP_PKTINFO, &one, sizeof(one)) < 0) {
+     * second ravenna-rx on this machine. Where that cannot be turned off,
+     * rx_socket_recv() leaves them out. */
+#ifdef IP_MULTICAST_ALL
+    if (setsockopt(s->fd, IPPROTO_IP, IP_MULTICAST_ALL, &zero, sizeof(zero)) < 0) {
+        perror("setsockopt");
+        return -1;
+    }
+#else
+    (void)zero;
+#endif
+    if (setsockopt(s->fd, IPPROTO_IP, IP_PKTINFO, &one, sizeof(one)) < 0) {
         perror("setsockopt");
         return -1;
     }
@@ -223,6 +245,9 @@ ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_
     } ctl;
     struct iovec iov = { buf, len };
     struct msghdr m;
+#ifndef IP_MULTICAST_ALL
+again:
+#endif
     memset(&m, 0, sizeof(m));
     m.msg_iov = &iov;
     m.msg_iovlen = 1;
@@ -244,6 +269,18 @@ ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_
                        || (listed(s->group2, s->groups, pi.ipi_addr)
                            && !listed(s->group, s->groups, pi.ipi_addr));
         }
+#ifdef __APPLE__
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
+            /* In the units of mach_absolute_time(); what counts is how long
+             * ago it was. */
+            static mach_timebase_info_data_t tb;
+            uint64_t t;
+            memcpy(&t, CMSG_DATA(c), sizeof(t));
+            if (tb.denom == 0) mach_timebase_info(&tb);
+            const int64_t ago = (int64_t)(mach_absolute_time() - t) * (int64_t)tb.numer / (int64_t)tb.denom;
+            if (ago > 0 && ago < 1000000000ll) *at_ns = (uint64_t)(mono - ago);
+        }
+#else
         if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMPNS) {
             /* On CLOCK_REALTIME; what counts is how long ago it was. */
             struct timespec t;
@@ -252,6 +289,12 @@ ssize_t rx_socket_recv(struct rx_socket *s, uint8_t *buf, size_t len, struct in_
                 - ((int64_t)t.tv_sec * 1000000000ll + t.tv_nsec);
             if (ago > 0 && ago < 1000000000ll) *at_ns = (uint64_t)(mono - ago);
         }
+#endif
     }
+#ifndef IP_MULTICAST_ALL
+    if (s->groups && IN_MULTICAST(ntohl(to->s_addr)) && !listed(s->group, s->groups, *to)
+        && !(s->copies && listed(s->group2, s->groups, *to)))
+        goto again;
+#endif
     return n;
 }

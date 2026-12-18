@@ -150,7 +150,7 @@ static void judge_ptp(struct rx_clock *c)
         }
         if (c->votes >= VOTES_LEAVE) become(c, RX_CLOCK_ARRIVAL);
     } else if (c->source == RX_CLOCK_ARRIVAL) {
-        const int good = plausible(c, c->win_age_ns) && (c->base_n == 0 || moved < AGE_BACK_NS);
+        const int good = !c->no_ptp && plausible(c, c->win_age_ns) && (c->base_n == 0 || moved < AGE_BACK_NS);
         c->votes = good ? c->votes + 1 : 0;
         if (c->votes >= VOTES_RETURN) become(c, RX_CLOCK_PTP);
     }
@@ -168,7 +168,7 @@ void rx_clock_packet(struct rx_clock *c, uint32_t ts, uint64_t mono_ns)
      * jumped as well, the stream will show it. */
     if (stepped && c->automatic && c->source == RX_CLOCK_PTP && c->arr.valid)
         become(c, RX_CLOCK_ARRIVAL);
-    if (c->source == RX_CLOCK_NONE && c->automatic && plausible(c, age)) become(c, RX_CLOCK_PTP);
+    if (c->source == RX_CLOCK_NONE && c->automatic && !c->no_ptp && plausible(c, age)) become(c, RX_CLOCK_PTP);
 
     /* Timestamps wrap around; count from the stream's own time once known. */
     const uint64_t ref = c->arr.valid ? steady_at(&c->arr, mono_ns) : tai;

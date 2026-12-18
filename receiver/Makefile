@@ -11,12 +11,20 @@ CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si534
 HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/clock_imxpll.h src/join.h \
             src/rx_clock.h src/unicast.h src/dac_pos.h src/rate_find.h src/copies.h
 
+# The sound card: ALSA on Linux (libasound2-dev), CoreAudio on macOS.
+ifeq ($(shell uname -s),Darwin)
+DAC      := src/dac_coreaudio.c
+DAC_LIBS := -framework CoreAudio -framework CoreFoundation
+else
+DAC      := src/dac_alsa.c
+DAC_LIBS := -lasound
+endif
+
 .PHONY: all check check-stream install clean
 all: $(BUILD)/ravenna-rx
 
-# The receiver itself needs Linux and libasound2-dev.
-$(BUILD)/ravenna-rx: src/ravenna_rx.c src/rx_socket.c src/rx_socket.h src/find_card.c src/find_card.h $(CORE) $(HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c src/rx_socket.c src/find_card.c $(CORE) -o $@ -lasound -lm
+$(BUILD)/ravenna-rx: src/ravenna_rx.c src/rx_socket.c src/rx_socket.h src/find_card.c src/find_card.h $(DAC) src/dac.h $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c src/rx_socket.c src/find_card.c $(DAC) $(CORE) -o $@ $(DAC_LIBS) -lm
 
 # The tests are portable C and need no audio hardware; they also build and
 # run on macOS. sync-bench and dsd-bench reproduce the figures in docs/receiver.md.

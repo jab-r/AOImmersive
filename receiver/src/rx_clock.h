@@ -45,6 +45,7 @@ struct rx_clock {
     /* Set before use, after rx_clock_init(). */
     int      automatic;         /* PTP or ARRIVAL, as above */
     uint64_t (*tai)(uint64_t mono_ns);    /* CLOCK_TAI at a monotonic time */
+    int      no_ptp;            /* ...which nothing keeps on PTP time: never play by it */
 
     enum rx_clock_source source;    /* NONE: no time yet */
     unsigned changes;           /* of source */

@@ -38,7 +38,7 @@ The driver integration was written from the upstream sources and documentation a
 
 ```
 driver/        daemon config, provisioning script, DKMS packaging, ALSA name, systemd unit
-receiver/      ravenna-rx: source, tests, Makefile
+receiver/      ravenna-rx: source, tests, Makefile (Linux; macOS for trying it out)
 sender/        ravenna-tx, a sender for Linux, and the code it shares with the Mac one
                (see docs/linux-sender.md; room correction: docs/room-correction.md)
 player/        ravenna-player, a web page that chooses files and plays them into the
