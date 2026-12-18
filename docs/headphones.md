@@ -6,6 +6,10 @@ ALL RIGHTS RESERVED
 
 **Status: a plan. Nothing here is built.**
 
+A renderer that makes its own binaural output is the better way, and needs none of this: it works from the objects of an Atmos mix, which the sender never gets.
+Set it to two channels and play to a stereo sound card with no room file; the streams carry that bit for bit.
+This plan is only for sources that have no such renderer.
+
 The aim is to hear a surround or Atmos mix on headphones as if from the speakers of a room.
 Each speaker's sound goes to both ears, through a pair of filters that describe how sound from that direction reaches the left and the right ear.
 Such a pair is a head-related impulse response (HRIR); with the sound of a room included it is a binaural room impulse response (BRIR).
