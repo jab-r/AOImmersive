@@ -135,10 +135,13 @@ static struct {
 
 static const char *const clocks[] = { "", "PTP", "sender", "arrival" };
 
+/* The clock that ravenna-rx times its packets by. CLOCK_MONOTONIC is another
+ * one: on macOS by however long the machine has slept, on Linux by all that
+ * its clock has been steered since it started. */
 static uint64_t mono_ns(void)
 {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 

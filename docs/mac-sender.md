@@ -53,7 +53,9 @@ All files are checked before the first one plays, so a missing room correction f
 Receivers must follow the rate, as `ravenna-rx` does; others have to be set by hand.
 
 `--unicast` serves receivers on Wi-Fi, as in the Linux sender; see [`receiver.md`](receiver.md), "When the hardware falls short".
-A firewall such as Little Snitch must let `ravenna-tx` accept packets on UDP port 5104.
+With `--card NAME` it is also a room of that name, which receivers find without its address: `ravenna-rx --room NAME`; see "A room by its name" there.
+The Mac has no sound card of the sender to take the name from, so without `--card` it is found only with `--from`.
+A firewall such as Little Snitch must let `ravenna-tx` accept packets on UDP port 5104, and on port 5100 for the rooms.
 
 ### Speakers
 
@@ -159,6 +161,7 @@ mac/build/ptp-track-test      # clock tracker against a simulated crystal
 mac/build/audio-file-test sender/test   # every sample value through the WAV, W64, AIFF, FLAC and M4A readers
 mac/build/speakers-test       # file channels reach the right speakers
 mac/build/mix-test sender/rooms/example.conf   # room file and fold-down arithmetic
+mac/build/find-card-test      # receivers find a sender's rooms, by its address and by asking the network
 mac/build/audio-dump list DIR # what would be played, with format and speakers
 mac/test/loopback_test.sh     # 16 streams sent and checked on this Mac
 ```
@@ -166,6 +169,7 @@ mac/test/loopback_test.sh     # 16 streams sent and checked on this Mac
 The loopback test runs a small PTP grandmaster, `ravenna-tx`, and a checker that compares every sample and measures packet timing against the true PTP time.
 Its packets have TTL 0 and nothing is announced, so the network does not see them.
 A firewall such as Little Snitch has to allow `ptp-test-master`, `ravenna-tx` and `rtp-check`; until it does, they hang without an error.
+`find-card-test` asks the network this Mac is on, at UDP port 5100, with made-up names of rooms; Little Snitch lets nothing of a newly built program through for some seconds, so its first run after a build fails where it asks everyone, and the second passes.
 
 ## Licences
 
