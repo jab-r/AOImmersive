@@ -92,6 +92,17 @@ struct rtp_hdr {
 static_assert(sizeof(struct rtp_hdr) == RTP_HDR_LEN,
                "RTP header must be exactly 12 bytes");
 
+/* SMPTE ST 2022-7 has every packet sent twice, the copies differing only in
+ * where they go. The standard does not say where; this project's senders put
+ * the copy of a group in the group whose second number is one higher
+ * (239.69.1.10 and 239.70.1.10), and its receivers look there unless told
+ * otherwise. Addresses in host byte order. */
+static inline uint32_t rtp_copy_group(uint32_t group)
+{
+    const uint32_t second = group >> 16 & 0xFFu;
+    return second == 0xFFu ? group - 0x10000u : group + 0x10000u;
+}
+
 /* Build an RTP header into `h`. V=2, P=0, X=0, CC=0, M=0 — all values
  * controllers normally expect from an AES67 talker. */
 void rtp_hdr_build(struct rtp_hdr *h,

@@ -24,7 +24,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 enum join_result {
     JOIN_OK,
-    JOIN_DROPPED,     /* duplicate, too late, or off the timeline */
+    JOIN_DROPPED,     /* too late, or off the timeline */
+    JOIN_COPY,        /* these samples have been received already */
     JOIN_RESTARTED    /* the senders moved to a new timeline; the packet was
                        * taken as its first, and playout must start afresh */
 };
@@ -36,6 +37,12 @@ struct join;
  * or allocation failure. */
 struct join *join_create(int streams, int channels, int rate_hz, uint64_t hold_ns, uint64_t late_ns);
 void         join_destroy(struct join *j);
+
+/* Keep the newest `frames` back, so that a copy of a lost packet that takes
+ * another way through the network (SMPTE ST 2022-7) can still fill the gap.
+ * They are let go once no packet has arrived for `quiet_ns`. 0 frames: none
+ * are kept, which is how it starts. */
+void join_set_window(struct join *j, uint32_t frames, uint64_t quiet_ns);
 
 /* Add one packet: interleaved 24-bit samples in any byte order. `now_ns` is
  * any monotonic clock. */

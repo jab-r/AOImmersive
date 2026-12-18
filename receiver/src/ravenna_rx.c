@@ -33,6 +33,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "clock_si5345.h"
 #include "dac_pos.h"
 #include "dsd_sync.h"
+#include "copies.h"
 #include "join.h"
 #include "rate_find.h"
 #include "rtp.h"
@@ -97,6 +98,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define RATE_FIND_NS          200000000ull    /* before playing; the sender starts with silence */
 #define RATE_CHECK_NS         2000000000ull   /* while playing */
 #define POLL_MAX_NS           200000000ll
+#define SKEW_MS               10.0            /* ST 2022-7 class A: copies up to this far apart */
 #define BLOCK_FRAMES          1024
 
 static volatile sig_atomic_t g_stop;
@@ -190,6 +192,9 @@ static void usage(const char *prog)
         "                       i.MX 8M Plus this runs on; steer that. Needs root\n"
         "  --latency-us N       ALSA buffer length (default twice the link\n"
         "                       offset). Must be at least the link offset\n"
+        , prog, prog, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
+        DEFAULT_LINK_OFFSET_MS, FROM_LINK_OFFSET_MS);
+    fprintf(stderr,
         "  --dop                the stream is DSD carried as DoP (24-bit PCM with\n"
         "                       marker bytes); --rate is the carrier rate, 176400\n"
         "                       for DSD64. With --sync resample the DSD is decoded,\n"
@@ -203,10 +208,21 @@ static void usage(const char *prog)
         "  --dsd MODE           (--one-dac) native (default): in the DAC's own DSD\n"
         "                       format; silence if it has none. dop: as DoP. Only\n"
         "                       for a DAC known to take it; others play noise\n"
+        "  --iface2 IF          a second network, for the copies of the streams that\n"
+        "                       a sender with --redundant makes (SMPTE ST 2022-7):\n"
+        "                       what is lost on one way is taken from the other.\n"
+        "                       Copies that arrive on --iface are found without\n"
+        "                       this\n"
+        "  --group2 ADDR[,...]  where the copies are sent, one for each of --group.\n"
+        "                       Default: the second number of each one higher,\n"
+        "                       239.70.1.10 for 239.69.1.10\n"
+        "  --skew-ms N          how much later than the other a copy may arrive and\n"
+        "                       still be used (default %.0f, at most half the link\n"
+        "                       offset; without the option at most a quarter)\n"
+        "  --single             do not look for copies\n"
         "  --rt-prio N          run SCHED_FIFO at priority N, 1..99 (default off)\n"
         "  --help\n",
-        prog, prog, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
-        DEFAULT_LINK_OFFSET_MS, FROM_LINK_OFFSET_MS, ONE_LINK_OFFSET_MS);
+        ONE_LINK_OFFSET_MS, SKEW_MS);
 }
 
 /* Write frames, retrying short writes. Returns frames written or a negative
@@ -625,6 +641,28 @@ static void keep_asking(struct asking *a, struct rx_socket *sk, uint64_t now_ns)
     if (sk->from) ask(a, sk, now_ns);
 }
 
+/* A receiver of many streams may not be allowed to listen for all their
+ * copies as well. That matters only where there are copies. */
+static void say_unjoined(const struct rx_socket *s)
+{
+    if (!s->unjoined) return;
+    fprintf(stderr, "ravenna-rx: could not listen for %d of the copies of the streams (%s)%s\n", s->unjoined,
+            strerror(s->unjoined_errno),
+            s->unjoined_errno == ENOBUFS ? "; a higher net.ipv4.igmp_max_memberships allows more" : "");
+}
+
+/* Have the newest audio kept back for a copy that takes longer. Returns for
+ * how many milliseconds: what was asked for, or the usual, as far as a
+ * quarter of the link offset allows. */
+static double keep_back(struct join *j, double asked_ms, double link_offset_ms, int rate_hz)
+{
+    double ms = asked_ms;
+    if (ms == 0.0) ms = SKEW_MS < link_offset_ms / 4.0 ? SKEW_MS : link_offset_ms / 4.0;
+    if (ms > link_offset_ms / 2.0) ms = link_offset_ms / 2.0;
+    join_set_window(j, (uint32_t)(ms * rate_hz / 1000.0 + 0.5), (uint64_t)(ms * 2.0e6));
+    return ms;
+}
+
 int main(int argc, char **argv)
 {
     const char *iface = NULL, *dac = NULL, *group_s = NULL;
@@ -647,6 +685,9 @@ int main(int argc, char **argv)
     int dop = 0;
     int one_dac = 0, dsd_dop = 0, sync_given = 0;
     double link_offset_ms = 0.0;
+    const char *iface2 = NULL, *group2_s = NULL;
+    double skew_ms = 0.0;      /* 0: not given */
+    int single = 0;
 
     static const struct option opts[] = {
         { "iface",          required_argument, 0, 'i' },
@@ -668,6 +709,10 @@ int main(int argc, char **argv)
         { "clock",          required_argument, 0, 1008 },
         { "one-dac",        no_argument,       0, 1009 },
         { "dsd",            required_argument, 0, 1010 },
+        { "iface2",         required_argument, 0, 1014 },
+        { "group2",         required_argument, 0, 1015 },
+        { "skew-ms",        required_argument, 0, 1016 },
+        { "single",         no_argument,       0, 1017 },
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
     };
@@ -714,6 +759,10 @@ int main(int argc, char **argv)
         case 1007: from.host = optarg; break;
         case 1012: from.find.card = optarg; break;
         case 1013: from.speakers = optarg; break;
+        case 1014: iface2 = optarg; break;
+        case 1015: group2_s = optarg; break;
+        case 1016: skew_ms = atof(optarg); break;
+        case 1017: single = 1; break;
         case 1008:
             clock_given = 1;
             if (strcmp(optarg, "auto") == 0) clock_mode = CLOCK_AUTO;
@@ -750,6 +799,16 @@ int main(int argc, char **argv)
         return 2;
     }
     if (link_offset_ms == 0.0) link_offset_ms = from.host ? FROM_LINK_OFFSET_MS : DEFAULT_LINK_OFFSET_MS;
+    if ((iface2 || group2_s || skew_ms != 0.0) && (from.host || single || !group_s)) {
+        fprintf(stderr, "ravenna-rx: --iface2, --group2 and --skew-ms are for copies of the streams of --group, "
+                        "and go without --from and --single\n");
+        return 2;
+    }
+    if (skew_ms < 0.0 || skew_ms > link_offset_ms / 2.0) {
+        fprintf(stderr, "ravenna-rx: --skew-ms can be at most half the link offset, %.2f; a larger "
+                        "--link-offset-ms, on every receiver, allows more\n", link_offset_ms / 2.0);
+        return 2;
+    }
     if (latency_us == 0) {
         latency_us = (int)(link_offset_ms * 2000.0);
         if (latency_us < DEFAULT_LATENCY_US) latency_us = DEFAULT_LATENCY_US;
@@ -759,6 +818,10 @@ int main(int argc, char **argv)
     if (group_s && rx_groups_parse(&sk, group_s) < 0) {
         fprintf(stderr, "ravenna-rx: --group must be an IPv4 multicast address, "
                         "or up to %d separated by commas\n", RX_MAX_GROUPS);
+        return 2;
+    }
+    if (group_s && !from.host && !single && rx_copies_parse(&sk, group2_s) < 0) {
+        fprintf(stderr, "ravenna-rx: --group2 must have a multicast address for each one of --group\n");
         return 2;
     }
     if (from.host && !group_s) {
@@ -894,7 +957,8 @@ int main(int argc, char **argv)
             if (sk.from) {
                 struct pollfd pfd = { .fd = sk.fd, .events = POLLIN };
                 poll(&pfd, 1, (int)(UNICAST_ASK_NS / 1000000));
-                const ssize_t n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at);
+                int second;
+                const ssize_t n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at, &second);
                 if (n > 0) heard(&from, &clock, buf, (size_t)n, at);
             } else {
                 sleep(1);
@@ -912,7 +976,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "ravenna-rx: %s sends at %d Hz, which cannot be DoP\n", from.host, rate_hz);
             return 1;
         }
-    } else if (rx_socket_open(&sk, iface, port) < 0) {
+    } else if (rx_socket_open(&sk, iface, iface2, port) < 0) {
         return 1;
     }
 
@@ -995,6 +1059,12 @@ int main(int argc, char **argv)
             one_dac ? "none (one DAC)" : imx_pll_s ? "clock (i.MX audio PLL)" : sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
                            : dop ? "resample (DSD re-modulated)" : "resample");
 
+    if (iface2 || group2_s) {
+        fprintf(stderr, "ravenna-rx: copies of the streams (ST 2022-7) are taken from %s%s%s\n",
+                group2_s ? group2_s : "the usual groups", iface2 ? " and from " : "", iface2 ? iface2 : "");
+        say_unjoined(&sk);
+    }
+
     const size_t row = (size_t)channels * 3;
     const size_t part = row / (size_t)streams;      /* one stream's share */
     const uint64_t all = join_active(join);
@@ -1011,6 +1081,15 @@ int main(int argc, char **argv)
     uint64_t log_ns = mono_now_ns(), lost_logged = 0;
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
     uint64_t rx = 0, dropped = 0, lost_frames = 0, underruns = 0, restarts = 0;
+
+    /* Copies of the streams: see copies.h. */
+    static struct copies cp;
+    copies_init(&cp, streams, iface2 || group2_s);
+    int ways = 0;              /* 1 the streams, 2 their copies, 3 both: as last said */
+    int two = 0;               /* copies have arrived, and the newest audio is kept back for them */
+    uint64_t late_copies = 0, way_lost_logged[2] = { 0, 0 };
+    uint64_t first_ns = 0;     /* when a packet last came the first way */
+    uint64_t two_ns = 0;       /* when the first copy came */
 
     int open_rate = follow && !from.host ? 0 : rate_hz;    /* open the DAC at this one; 0: do not */
     int rate_ok = 0;           /* the DAC is open at the stream's rate; until then, silence */
@@ -1088,6 +1167,7 @@ int main(int argc, char **argv)
                 rc = 1;
                 break;
             }
+            if (two) keep_back(join, skew_ms, link_offset_ms, rate_hz);
             refused_hz = refused ? rate_hz : 0;
             refused_dsd = want_dsd;    /* a DAC may take DSD where it takes no PCM */
             rate_ok = !refused;
@@ -1112,7 +1192,8 @@ int main(int argc, char **argv)
             struct in_addr to;
             uint64_t at_ns;
             ssize_t n;
-            while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at_ns)) >= 0)
+            int second;
+            while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at_ns, &second)) >= 0)
                 if (from.host) heard(&from, &clock, buf, (size_t)n, at_ns);
         }
 
@@ -1280,7 +1361,8 @@ int main(int argc, char **argv)
         ssize_t n;
         struct in_addr to;
         uint64_t at_ns;
-        while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at_ns)) >= 0) {
+        int second;
+        while ((n = rx_socket_recv(&sk, buf, sizeof(buf), &to, &at_ns, &second)) >= 0) {
             if (from.host && heard(&from, &clock, buf, (size_t)n, at_ns)) continue;
             uint8_t pt;
             uint16_t seq;
@@ -1293,24 +1375,44 @@ int main(int argc, char **argv)
                 dropped++;
                 continue;
             }
+            /* Which channels it is for. A group given twice feeds two. */
+            uint64_t mine = 0;
+            for (int i = 0; i < streams; i++) {
+                if (streams > 1 && sk.group[i].s_addr != to.s_addr
+                    && !(sk.copies && sk.group2[i].s_addr == to.s_addr))
+                    continue;
+                if (!sk.copies || copies_take(&cp, i, second, ssrc, seq, at_ns)) mine |= 1ull << i;
+            }
+            if (second && !mine) continue;       /* not a copy of these streams */
+            if (second && !two) {
+                two = 1;
+                two_ns = at_ns;
+                if (!iface2 && !group2_s) say_unjoined(&sk);
+                fprintf(stderr, "ravenna-rx: copies of the streams are arriving too (ST 2022-7): what one way "
+                                "loses is taken from the other, if it comes within %.2f ms\n",
+                        keep_back(join, skew_ms, link_offset_ms, rate_hz));
+            }
+            /* The time and the rate are read from one way at a time: the
+             * first, or the copies while that is down. */
+            if (!second) first_ns = at_ns;
+            const int lead = !second || at_ns - first_ns >= COPIES_QUIET_NS;
             rtp_swap24_inplace(payload, bytes / 3);
             rx++;
-            if (rate_ok) rx_clock_packet(&clock, pkt_ts, at_ns);
+            if (rate_ok && lead) rx_clock_packet(&clock, pkt_ts, at_ns);
             else if (one_dac) {
                 const enum dop_content c = dop_look(payload, bytes / part, channels / streams);
                 if (bytes / part >= DOP_LOOK_FRAMES) want_dsd = c == DOP_DSD;
             }
-            if (rate_ok && rx_clock_ready(&clock)) {
+            if (rate_ok && lead && rx_clock_ready(&clock)) {
                 const uint64_t t = rx_clock_at(&clock, at_ns);
                 const int64_t age = (int64_t)(t - rtp_ts_to_tai_ns(pkt_ts, rate_hz, t));
                 if (age < age_min_ns) age_min_ns = age;
                 if (age > age_max_ns) age_max_ns = age;
             }
-            /* A group given twice feeds two channels. */
             for (int i = 0; i < streams; i++) {
-                if (streams > 1 && sk.group[i].s_addr != to.s_addr) continue;
-                const int found = from.host ? 0 : rate_find_add(&finds[i], pkt_ts, at_ns,
-                                                                rate_ok ? RATE_CHECK_NS : RATE_FIND_NS);
+                if (!(mine >> i & 1)) continue;
+                const int found = from.host || !lead ? 0 : rate_find_add(&finds[i], pkt_ts, at_ns,
+                                                                         rate_ok ? RATE_CHECK_NS : RATE_FIND_NS);
                 if (found && !follow && found != rate_hz && !said_rate) {
                     said_rate = 1;
                     fprintf(stderr, "ravenna-rx: the stream is at %d Hz, not --rate %d\n", found, rate_hz);
@@ -1320,7 +1422,13 @@ int main(int argc, char **argv)
                     open_rate = found;
                 const enum join_result r = join_push(join, i, pkt_ts, payload,
                                                      bytes / part, mono_now_ns());
-                if (r == JOIN_DROPPED) dropped++;
+                /* With two ways, the later copy of every packet is one too
+                 * many, and is too late if the other came long before. */
+                if (r == JOIN_COPY && !two) dropped++;
+                if (r == JOIN_DROPPED) {
+                    if (two) late_copies++;
+                    else dropped++;
+                }
                 if (r == JOIN_RESTARTED) {
                     if (rate_ok)
                         fprintf(stderr, "ravenna-rx: the stream's timestamps "
@@ -1375,8 +1483,32 @@ int main(int argc, char **argv)
                                                            "receiver, would help" : "");
                 lost_logged = lost_frames;
             }
+            if (two && (cp.lost[0] != way_lost_logged[0] || cp.lost[1] != way_lost_logged[1])) {
+                fprintf(stderr, "ravenna-rx: packets lost since the last report: %llu on the first way, %llu "
+                                "among the copies\n",
+                        (unsigned long long)(cp.lost[0] - way_lost_logged[0]),
+                        (unsigned long long)(cp.lost[1] - way_lost_logged[1]));
+                way_lost_logged[0] = cp.lost[0];
+                way_lost_logged[1] = cp.lost[1];
+            }
             age_min_ns = INT64_MAX;
             age_max_ns = INT64_MIN;
+        }
+
+        /* Not in the first moment, when one way has simply been first. */
+        if (two && looked_ns - two_ns >= COPIES_QUIET_NS) {
+            const int up = copies_up(&cp, looked_ns);
+            if (up != ways && up != 0) {
+                if (ways != 0 || up != 3)
+                    fprintf(stderr, "ravenna-rx: %s\n",
+                            up == 3 ? "the streams and their copies are both arriving again"
+                            : up == 1 ? "the copies of the streams have stopped arriving; nothing covers a loss now"
+                            : ways == 0 ? "only the copies are arriving, not the streams themselves; nothing "
+                                          "covers a loss now"
+                                        : "the streams have stopped arriving; playing their copies, and nothing "
+                                          "covers a loss now");
+                ways = up;
+            }
         }
 
         uint32_t ts;
@@ -1595,6 +1727,11 @@ int main(int argc, char **argv)
             (unsigned long long)lost_frames, (unsigned long long)skipped,
             (unsigned long long)underruns,
             (unsigned long long)restarts, servo.offset * 1e6);
+    if (two)
+        fprintf(stderr, "ravenna-rx: two ways; first=%llu lost=%llu copies=%llu lost=%llu late=%llu not_copies=%llu\n",
+                (unsigned long long)cp.packets[0], (unsigned long long)cp.lost[0],
+                (unsigned long long)cp.packets[1], (unsigned long long)cp.lost[1],
+                (unsigned long long)late_copies, (unsigned long long)cp.strangers);
 
     if (pcm) {
         snd_pcm_drop(pcm);

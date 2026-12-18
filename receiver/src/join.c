@@ -29,6 +29,8 @@ struct join {
     uint64_t  pending_ns;       /* since when something has been waiting */
     int       pending;
     uint64_t  last_ok_ns;
+    int32_t   window;           /* frames kept back for a later copy */
+    uint64_t  window_ns;
 };
 
 struct join *join_create(int streams, int channels, int rate_hz, uint64_t hold_ns, uint64_t late_ns)
@@ -64,6 +66,22 @@ void join_destroy(struct join *j)
     free(j->ring);
     free(j->present);
     free(j);
+}
+
+void join_set_window(struct join *j, uint32_t frames, uint64_t quiet_ns)
+{
+    /* What is kept back must stay well inside the ring. */
+    const uint32_t most = j->cap / 4;
+    j->window = (int32_t)(frames < most ? frames : most);
+    j->window_ns = quiet_ns;
+}
+
+/* Frames to keep back at `now_ns`: none once the streams have gone quiet,
+ * so that the end of what was sent is played too. */
+static int32_t kept(const struct join *j, uint64_t now_ns)
+{
+    if (j->window == 0 || (int64_t)(now_ns - j->last_ok_ns) >= (int64_t)j->window_ns) return 0;
+    return j->window;
 }
 
 static void start_at(struct join *j, uint32_t ts)
@@ -110,7 +128,7 @@ enum join_result join_push(struct join *j, int stream, uint32_t ts,
         skip = (size_t)-(int64_t)at;
         if (skip >= frames) return JOIN_DROPPED;
     }
-    if (j->present[(ts + (uint32_t)skip) & (j->cap - 1)] & bit) return JOIN_DROPPED;
+    if (j->present[(ts + (uint32_t)skip) & (j->cap - 1)] & bit) return JOIN_COPY;
     for (size_t i = skip; i < frames; i++) {
         const uint32_t k = (ts + (uint32_t)i) & (j->cap - 1);
         memcpy(j->ring + k * j->row + (size_t)stream * j->part, data + i * j->part, j->part);
@@ -161,6 +179,8 @@ size_t join_pop(struct join *j, uint64_t now_ns, uint8_t *out, size_t cap,
             return 0;
         }
     }
+    ready -= kept(j, now_ns);
+    if (ready <= 0) return 0;
     const size_t max = (size_t)ready < cap ? (size_t)ready : cap;
     const uint64_t mask = j->present[j->next & (j->cap - 1)];
     size_t n = 0;
@@ -188,7 +208,14 @@ size_t join_pop(struct join *j, uint64_t now_ns, uint8_t *out, size_t cap,
 int64_t join_wait_ns(const struct join *j, uint64_t now_ns)
 {
     if (!j->started || !j->pending) return -1;
-    if (delivered(j, j->active) > 0) return 0;
+    const int32_t ready = delivered(j, j->active);
+    if (ready > 0) {
+        const int32_t keep = kept(j, now_ns);
+        if (ready > keep) return 0;
+        /* Until the next packet, or until it is clear that none comes. */
+        const int64_t quiet = (int64_t)(j->last_ok_ns + j->window_ns - now_ns);
+        return quiet > 0 ? quiet : 0;
+    }
     const int64_t left = (int64_t)(j->pending_ns + j->hold_ns - now_ns);
     return left > 0 ? left : 0;
 }

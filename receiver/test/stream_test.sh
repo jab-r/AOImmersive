@@ -44,13 +44,31 @@ EOF
 done
 export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf:$tmp/asound.conf"
 
-# start N GROUPS: a receiver recording to rec N
+# start N GROUPS [OPTIONS...]: a receiver recording to rec N
 start() {
     rm -f "$tmp/rec$1.raw"
-    "$build/ravenna-rx" --iface "$iface" --dac "rec$1" --group "$2" --rate 48000 --sync none \
-        --link-offset-ms "$offset" --latency-us $((offset * 2000)) \
-        2> "$tmp/rx$1.log" &
+    n=$1
+    groups=$2
+    shift 2
+    "$build/ravenna-rx" --iface "$iface" --dac "rec$n" --group "$groups" --rate 48000 --sync none \
+        --link-offset-ms "$offset" --latency-us $((offset * 2000)) "$@" \
+        2> "$tmp/rx$n.log" &
     pids="$pids $!"
+}
+
+# said N WORDS: receiver N's log has a line with them
+said() {
+    grep -q "$2" "$tmp/rx$1.log" && return 0
+    echo "  receiver $1 did not say: $2"
+    fails=$((fails + 1))
+    cat "$tmp/rx$1.log"
+}
+
+# unsaid N WORDS: it has none
+unsaid() {
+    grep "$2" "$tmp/rx$1.log" || return 0
+    echo "  receiver $1 should not have said that"
+    fails=$((fails + 1))
 }
 
 # stop: let the receivers finish and write their files
@@ -116,6 +134,63 @@ sleep 0.5
 "$build/stream-tool" send "$addr" "$g.1" 1 "$seconds" "$tmp/ts"
 stop
 check 1 0
+
+# Every packet twice (SMPTE ST 2022-7). The copies go where a receiver looks
+# for them without being told: the second number of the group one higher.
+c=239.70.251
+
+echo "two copies: one loses 1 %, the other 3 %, never the same packet"
+start 1 "$g.1,$g.2"
+start 2 "$g.1,$g.2" --single
+sleep 0.5
+"$build/stream-tool" send "$addr" "$g.1" 2 "$seconds" "$tmp/ts" 100 0 "$c.1" 100 0
+stop
+check 1 0 1
+said 1 'copies of the streams are arriving too'
+grep 'two ways' "$tmp/rx1.log" | sed 's/^/  /'
+echo "  and a receiver that does not look for copies"
+check 2 0 1 missing 1 "$lost" "$lost"
+unsaid 2 'copies'
+
+echo "the copies come 8 ms later"
+start 1 "$g.1,$g.2"
+sleep 0.5
+"$build/stream-tool" send "$addr" "$g.1" 2 "$seconds" "$tmp/ts" 100 0 "$c.1" 100 8
+stop
+check 1 0 1
+
+echo "the copies come 30 ms later: too late for one receiver, not for one with --skew-ms 40"
+start 1 "$g.1,$g.2"
+start 2 "$g.1,$g.2" --skew-ms 40
+sleep 0.5
+"$build/stream-tool" send "$addr" "$g.1" 2 "$seconds" "$tmp/ts" 100 0 "$c.1" 100 30
+stop
+check 1 0 1 missing 1 "$lost" "$lost"
+check 2 0 1
+
+echo "the second stream stops for two seconds, its copy does not"
+start 1 "$g.1,$g.2"
+sleep 0.5
+"$build/stream-tool" send "$addr" "$g.1" 2 "$seconds" "$tmp/ts" 0 1 "$c.1" 0 0
+stop
+check 1 0 1
+
+echo "another stream where the copies would be"
+start 1 "$g.1,$g.2"
+sleep 0.5
+"$build/stream-tool" send "$addr" "$g.1" 2 "$seconds" "$tmp/ts" 100 0 "$c.1" 0 0 other
+stop
+check 1 0 1 missing 1 "$lost" "$lost"
+unsaid 1 'copies of the streams are arriving'
+grep 'stopping' "$tmp/rx1.log" | sed 's/^/  /'
+
+echo "only the copies arrive, where --group2 says"
+start 1 "$g.1,$g.2" --group2 "239.71.251.1,239.71.251.2"
+sleep 0.5
+"$build/stream-tool" send "$addr" 239.69.250.1 2 "$seconds" "$tmp/ts" 0 0 239.71.251.1 0 0
+stop
+check 1 0 1
+said 1 'only the copies are arriving'
 
 if [ "$fails" -eq 0 ]; then echo "stream-test: ALL PASS"; else echo "stream-test: FAIL"; fi
 exit "$fails"
