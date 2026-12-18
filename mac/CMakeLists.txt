@@ -51,6 +51,31 @@ add_executable(ravenna-tx src/ravenna_tx.cpp src/coreaudio_input.cpp)
 target_compile_options(ravenna-tx PRIVATE ${WARN})
 target_link_libraries(ravenna-tx PRIVATE txcore ravennakit "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation")
 
+# What the page of ravenna_control.py asks about this Mac's sound devices.
+add_executable(sound-devices src/sound_devices.c)
+target_compile_options(sound-devices PRIVATE ${WARN})
+target_link_libraries(sound-devices PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+
+# The virtual audio device: one driver, a sound device for each room. Not
+# installed by the build; see install-vad.sh.
+# libASPL's sources as they came, the generated ones included, without our
+# warnings; its own build writes into its folder and does not nest.
+file(GLOB ASPL_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libASPL/src/*.cpp)
+add_library(libASPL STATIC EXCLUDE_FROM_ALL ${ASPL_SRC})
+target_include_directories(libASPL SYSTEM PUBLIC ../third_party/libASPL/include)
+target_compile_options(libASPL PRIVATE -w)
+set_target_properties(libASPL PROPERTIES POSITION_INDEPENDENT_CODE ON PREFIX "")
+add_library(vad MODULE vad/vad.cpp)   # built by default, with the rest
+target_compile_options(vad PRIVATE ${WARN} -fblocks)
+target_link_libraries(vad PRIVATE libASPL "-framework CoreAudio" "-framework CoreFoundation")
+set_target_properties(vad PROPERTIES OUTPUT_NAME AOImmersive PREFIX "" SUFFIX "" BUNDLE TRUE BUNDLE_EXTENSION driver
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/vad/Info.plist.in)
+
+add_executable(vad-test test/vad_test.cpp)
+target_compile_options(vad-test PRIVATE ${WARN})
+target_link_libraries(vad-test PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+add_dependencies(vad-test vad)
+
 add_executable(ptp-test-master test/ptp_test_master.c)
 target_include_directories(ptp-test-master PRIVATE ${TX}/test)
 target_compile_options(ptp-test-master PRIVATE ${WARN})

@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+The page of ravenna-control: the rooms this Mac sends to, with their receivers, and its sound devices.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>AOImmersive on this Mac</title>
+<style>
+:root {
+    --bg: #111418; --panel: #1a1f26; --line: #2a313b; --text: #e8ebef; --dim: #96a0ad;
+    --accent: #5fb3a8; --on-accent: #0b1715; --bad: #f0a08a; --hover: #222933;
+}
+@media (prefers-color-scheme: light) {
+    :root {
+        --bg: #f6f5f2; --panel: #ffffff; --line: #dedbd4; --text: #1c2024; --dim: #646b74;
+        --accent: #1f7a6e; --on-accent: #ffffff; --bad: #a8402a; --hover: #efede8;
+    }
+}
+* { box-sizing: border-box; }
+body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { max-width: 760px; margin: 0 auto; padding: 16px 16px 40px; }
+h1 { font-size: 20px; margin: 4px 0 16px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+.state { display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.state strong { font-size: 18px; display: block; }
+.state span { color: var(--dim); }
+.pill { padding: 8px 18px; border-radius: 999px; border: 1px solid var(--line); background: none; font-weight: 600; white-space: nowrap; }
+.pill.main { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.pill:disabled { color: var(--dim); cursor: default; background: none; border-color: var(--line); }
+.bad { color: var(--bad); }
+.dim, small { color: var(--dim); }
+.figures { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0 0; padding: 0; list-style: none; color: var(--dim); }
+.figures b { color: var(--text); font-weight: 600; }
+.grid { display: grid; grid-template-columns: minmax(120px, 190px) 1fr; gap: 10px 14px; align-items: center; }
+.grid label { color: var(--dim); }
+select, input[type=text], input[type=number] {
+    width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+}
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.check { display: flex; gap: 8px; align-items: center; }
+.hint { grid-column: 2; margin-top: -6px; color: var(--dim); font-size: 13px; }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { padding: 8px 0; border-top: 1px solid var(--line); }
+.rows li:first-child { border-top: 0; padding-top: 0; }
+.rows .top { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; }
+.volume + .volume { margin-top: 8px; }
+.volume { display: grid; grid-template-columns: minmax(120px, 190px) 1fr 44px; gap: 10px 14px; align-items: center; }
+.volume output { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+pre { margin: 10px 0 0; padding: 10px; background: var(--bg); border-radius: 8px; overflow-x: auto; font-size: 12px; color: var(--dim); max-height: 260px; }
+summary { cursor: pointer; color: var(--dim); }
+@media (max-width: 520px) { .grid, .volume { grid-template-columns: 1fr; } .hint { grid-column: 1; } .volume output { text-align: left; } }
+.room { border-top: 1px solid var(--line); padding: 14px 0 4px; }
+.room:first-child { border-top: 0; padding-top: 0; }
+.room h3 { font-size: 17px; margin: 0; }
+.room .line { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.room .line select { width: auto; }
+.room .rows { margin-top: 10px; }
+.small { padding: 5px 12px; font-weight: 500; font-size: 13px; }
+.link { border: 0; background: none; color: var(--dim); text-decoration: underline; padding: 0; font-size: 13px; }
+.tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+<h1>AOImmersive on this Mac</h1>
+
+<section id="notice" hidden><p class="bad" id="problem" role="alert" style="margin:0"></p></section>
+
+<section aria-labelledby="h-rooms">
+    <h2 id="h-rooms">Rooms</h2>
+    <div id="rooms"></div>
+    <p class="dim" id="norooms" hidden style="margin:0">No rooms yet. A room is named by its receivers: start one with <code>ravenna-rx --room NAME --speakers L,R --dac …</code> and the room is offered here, to be made with one click. It is then a sound device of this Mac, and what is played to it is sent to the receivers that ask for it.</p>
+</section>
+
+<section aria-labelledby="h-net">
+    <h2 id="h-net">Network</h2>
+    <div class="grid">
+        <label for="iface">Send on</label>
+        <select id="iface"></select>
+        <label for="domain">PTP domain</label>
+        <input id="domain" type="number" min="0" max="127" inputmode="numeric">
+        <div class="hint">The streams' addresses are given to each room by itself. The clock is the network's PTP grandmaster.</div>
+    </div>
+</section>
+
+<section aria-labelledby="h-volume">
+    <h2 id="h-volume">Volume of this Mac's sound devices</h2>
+    <div id="volumes" role="group" aria-labelledby="h-volume"></div>
+    <p class="dim" style="margin:10px 0 0;font-size:13px">A receiver on this Mac plays through one of them. A room has no volume: what is played to it is sent as it is.</p>
+</section>
+
+<section aria-labelledby="h-others" id="others-section" hidden>
+    <h2 id="h-others">Other receivers on this network</h2>
+    <ul class="rows" id="others"></ul>
+</section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let last = null, refused = "", refusedUntil = 0, dragging = null;
+const chosen = {};      // the layout picked for a room that is asked for, until it is made
+
+function el(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+        if (k === "text") e.textContent = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v);
+    }
+    for (const k of kids) if (k) e.append(k);
+    return e;
+}
+
+async function ask(path, body) {
+    const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "it could not be done");
+    return j;
+}
+function fail(e) { refused = e.message; refusedUntil = Date.now() + 8000; if (last) show(last); }
+function act(path, body) { return ask(path, body).then(s => { last = s; show(s); }, fail); }
+
+function options(select, list, value) {
+    const want = JSON.stringify(list);
+    if (select.dataset.list !== want) {
+        select.replaceChildren(...list.map(([v, label]) => el("option", { value: v, text: label })));
+        select.dataset.list = want;
+    }
+    if (document.activeElement !== select) select.value = value;
+}
+
+const LEVEL_NAMES = { "null": "automatic: never clips", "9": "9 dB", "6": "6 dB", "3": "3 dB", "0": "0 dB: loudest" };
+
+function sender_line(r) {
+    const said = r.said, st = said.stats;
+    if (said.error) return ["Not sending: " + said.error, true];
+    if (said.state === "sending") {
+        const trouble = st && (st.late || st.underruns || st.restarts || st.send_errors);
+        return ["Sending" + (st ? trouble ? ` · ${st.late} late, ${st.underruns} underruns, ${st.restarts} restarts, ${st.send_errors} not sent` : " · no late packets" : ""), false];
+    }
+    if (said.state === "waiting") return ["Waiting " + (said.waiting || "for PTP"), false];
+    if (said.state === "starting") return ["Starting", false];
+    return [last.settings.iface ? "Not sending" : "Not sending: choose a network below", !last.settings.iface];
+}
+
+function receivers(list, room) {
+    return el("ul", { class: "rows" }, ...list.map(e => el("li", {},
+        el("div", { class: "top" },
+            el("span", { text: e.name + (e.dac ? " · " + e.dac : "") }),
+            el("span", { class: e.receiving ? "" : "dim", text: e.receiving ? "playing " + e.speakers.join(" ") : room ? "waiting" : "not receiving" })),
+        el("small", { text: [e.room ? "room " + e.room : "", e.address, e.clock ? "clock: " + e.clock : "", e.rate ? e.rate + " Hz" : ""].filter(Boolean).join(" · ") }))));
+}
+
+function room_card(r, s) {
+    const card = el("div", { class: "room" });
+    if (r.wanted) {
+        const pick = el("select", { "aria-label": "Speakers of " + r.name });
+        options(pick, s.layouts.map(l => [l, l]), chosen[r.name] || r.suggested);
+        pick.addEventListener("change", () => { chosen[r.name] = pick.value; });
+        card.append(
+            el("div", { class: "top", style: "display:flex;gap:10px;align-items:baseline;flex-wrap:wrap" },
+                el("h3", { text: r.name }), el("span", { class: "dim", text: "asked for by receivers, not on this Mac yet" })),
+            r.can_be_made
+                ? el("div", { class: "line" }, pick, el("button", { class: "pill main small", type: "button", text: "Make this room",
+                      onclick: () => act("/api/room", { name: r.name, layout: pick.value }) }))
+                : el("p", { class: "dim", text: "Its name cannot be a room's here: small letters and digits only." }),
+            receivers(r.endpoints, true));
+        return card;
+    }
+    const [line, bad] = sender_line(r);
+    const level = el("select", { "aria-label": "Mix headroom of " + r.name });
+    options(level, s.levels.map(v => [String(v), LEVEL_NAMES[String(v)] || v + " dB"]), String(r.level));
+    level.addEventListener("change", () => act("/api/room/level", { name: r.name, db: level.value === "null" ? null : Number(level.value) }));
+    card.append(...[
+        el("div", { style: "display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap" },
+            el("div", { style: "display:flex;gap:10px;align-items:baseline" }, el("h3", { text: r.name }), el("span", { class: "dim", text: r.layout }),
+                r.plays ? el("span", { class: "tag", text: "This Mac plays here" }) : null),
+            r.plays ? null : el("button", { class: "pill small", type: "button", text: "Play this Mac's sound here", onclick: () => act("/api/output", { name: r.name }) })),
+        el("div", { class: bad ? "bad" : "dim", style: "margin-top:4px", text: line + (r.said.note ? " · " + r.said.note : "") }),
+        el("div", { class: "line" }, el("span", { class: "dim", text: "Mix headroom" }), level,
+            el("span", { style: "flex:1" }),
+            el("button", { class: "link", type: "button", text: "Remove room", onclick: () => { if (confirm("Remove the room " + r.name + "? Its sound device goes away.")) act("/api/room/remove", { name: r.name }); } })),
+        r.endpoints.length ? receivers(r.endpoints, true)
+            : el("p", { class: "dim", style: "margin:10px 0 0;font-size:13px" }, "No receivers yet. One joins with ", el("code", { text: "ravenna-rx --room " + r.name + " --speakers L,R --dac …" })),
+        r.missing.length ? el("p", { class: "bad", style: "margin:8px 0 0;font-size:13px", text: "No receiver plays " + r.missing.join(" ") }) : null].filter(Boolean));
+    return card;
+}
+
+function show(s) {
+    const problems = s.problems.slice();
+    if (!s.installed) problems.unshift("The virtual audio device is not installed, so there can be no rooms. In a terminal: sudo mac/install-vad.sh");
+    if (Date.now() < refusedUntil) problems.unshift(refused);
+    $("notice").hidden = !problems.length;
+    $("problem").textContent = problems.join(" · ");
+
+    // Not while a choice in it is open, which a new list would close.
+    const busy = $("rooms").contains(document.activeElement) && document.activeElement.tagName === "SELECT";
+    if (!busy) $("rooms").replaceChildren(...s.rooms.map(r => room_card(r, s)));
+    $("norooms").hidden = s.rooms.length > 0;
+
+    options($("iface"), [["", "choose…"]].concat(s.interfaces.map(i => [i.name, i.name + " · " + i.address])), s.settings.iface);
+    if (document.activeElement !== $("domain")) $("domain").value = s.settings.domain;
+
+    const withVolume = s.devices.filter(d => d.outputs && d.volume !== null && !d.clock);
+    const rows = $("volumes");
+    if (rows.dataset.names !== JSON.stringify(withVolume.map(d => d.name))) {
+        rows.dataset.names = JSON.stringify(withVolume.map(d => d.name));
+        rows.replaceChildren(...withVolume.map(d => {
+            const id = "v-" + d.uid.replace(/[^A-Za-z0-9]/g, "_");
+            const slider = el("input", { type: "range", min: 0, max: 100, step: 1, id });
+            slider.addEventListener("pointerdown", () => { dragging = d.name; });
+            slider.addEventListener("input", () => { slider.nextSibling.textContent = slider.value + "%"; });
+            slider.addEventListener("change", () => { dragging = null; act("/api/volume", { name: d.name, value: slider.value / 100 }); });
+            return el("div", { class: "volume" }, el("label", { for: id, text: d.name }), slider, el("output", {}));
+        }));
+    }
+    withVolume.forEach((d, i) => {
+        const slider = rows.children[i].children[1];
+        if (dragging !== d.name && document.activeElement !== slider) {
+            slider.value = Math.round(d.volume * 100);
+            slider.nextSibling.textContent = slider.value + "%";
+        }
+    });
+
+    $("others-section").hidden = !s.others.length;
+    $("others").replaceChildren(...receivers(s.others, false).children);
+}
+
+function network() { act("/api/network", { iface: $("iface").value, domain: Number($("domain").value) }); }
+$("iface").addEventListener("change", network);
+$("domain").addEventListener("change", network);
+
+async function poll() {
+    try { last = await ask("/api/state"); show(last); } catch (e) { $("notice").hidden = false; $("problem").textContent = "This page has lost ravenna-control: is it still running?"; }
+    setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>

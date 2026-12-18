@@ -29,6 +29,7 @@ constexpr double STEER_EVERY_S = 0.1;
  * 1 - (value - 0.5) / 50 of what it should; so 1 % either way. */
 constexpr double PITCH_MID = 0.5, PITCH_PER_ONE = 50.0, STEER_MAX = 0.0095;
 constexpr char ADJUSTABLE[] = "Internal Adjustable";
+constexpr AudioObjectPropertySelector SPEED = 'aois';      /* of vad/vad.cpp: parts per million, as text */
 
 constexpr AudioObjectPropertyScope GLOBAL = kAudioObjectPropertyScopeGlobal;
 constexpr AudioObjectPropertyScope IN = kAudioObjectPropertyScopeInput;
@@ -232,6 +233,7 @@ public:
     {
         close();
         /* As it was found, for the programs that use it after this one. */
+        if (ours_) set_speed(0.0);
         if (pitch_) {
             const Float32 mid = (Float32)PITCH_MID;
             set(pitch_, kAudioStereoPanControlPropertyValue, GLOBAL, &mid, sizeof(mid));
@@ -258,8 +260,17 @@ public:
         }
         name_ = text(dev_, kAudioObjectPropertyName);
 
-        /* The clock whose speed can be set, and the control that sets it,
-         * which is there only while that clock is chosen. */
+        /* A room of the project's own virtual audio device (vad/vad.cpp)
+         * says its speed in a property, and has no volume to turn it down. */
+        const AudioObjectPropertyAddress speed = {SPEED, GLOBAL, kAudioObjectPropertyElementMain};
+        ours_ = AudioObjectHasProperty(dev_, &speed);
+        if (ours_) {
+            set_speed(0.0);
+            return true;
+        }
+
+        /* Of others, BlackHole: the clock whose speed can be set, and the
+         * control that sets it, which is there only while that clock is chosen. */
         clock_ = control(dev_, kAudioClockSourceControlClassID);
         UInt32 adjustable = 0;
         bool found = false;
@@ -286,7 +297,7 @@ public:
         for (int i = 0; found && i < 20 && !(pitch_ = control(dev_, kAudioStereoPanControlClassID)); i++) usleep(50000);
         if (!pitch_) {
             err = name_ + " has no clock whose speed can be set, and only such a device can be made to follow "
-                          "PTP. BlackHole has one, from its version 0.5 on";
+                          "PTP. The rooms of install-vad.sh have one, and BlackHole from its version 0.5 on";
             clock_ = 0;
             return false;
         }
@@ -489,12 +500,25 @@ public:
         steered_ = now;
         /* Faster is a shorter sample. */
         const double x = std::clamp(ppm * 1e-6, -STEER_MAX, STEER_MAX);
+        if (ours_) {
+            set_speed(x * 1e6);
+            return;
+        }
         const Float32 value = (Float32)(PITCH_MID + PITCH_PER_ONE * x / (1.0 + x));
         if (value == value_) return;
         if (set(pitch_, kAudioStereoPanControlPropertyValue, GLOBAL, &value, sizeof(value))) value_ = value;
     }
 
 private:
+    void set_speed(double ppm)
+    {
+        char b[40];
+        snprintf(b, sizeof(b), "%.3f", ppm);
+        CFStringRef s = CFStringCreateWithCString(nullptr, b, kCFStringEncodingUTF8);
+        set(dev_, SPEED, GLOBAL, &s, sizeof(s));
+        CFRelease(s);
+    }
+
     struct place {
         int buffer, at;
     };
@@ -528,6 +552,7 @@ private:
     }
 
     AudioObjectID dev_ = 0, clock_ = 0, pitch_ = 0;
+    bool ours_ = false;
     UInt32 fixed_ = 0;
     int was_adjustable_ = 0;
     std::string name_, noted_;
