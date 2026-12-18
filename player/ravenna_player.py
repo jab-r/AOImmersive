@@ -1,0 +1,985 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+# GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+"""ravenna-player: choose music in a web browser and play it into a sound card.
+
+It shows the folders of sound files, keeps a queue, and has ravenna-play put
+the files into the card bit for bit, with as many channels as they have.
+ravenna-tx sends what arrives at the card. See docs/player.md.
+
+Needs only Python 3.8 and ravenna-play.
+"""
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SOUND = ('.wav', '.w64', '.aif', '.aiff', '.aifc', '.flac', '.m4a')
+PICTURES = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}
+COVER_NAMES = ('cover', 'folder', 'front', 'album')
+SHARE = '/usr/local/share/aoimmersive/player'
+FOUND_AT_MOST = 200
+
+
+def natural(name):
+    """A key that sorts "2 x" before "10 x"."""
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r'(\d+)', name)]
+
+
+# ---- What the files say about themselves ----------------------------------
+
+def flac_blocks(f):
+    """The metadata blocks of an open FLAC file: (kind, length), with the file at the block."""
+    head = f.read(4)
+    if head[:3] == b'ID3':
+        rest = f.read(6)
+        size = 0
+        for b in rest[2:6]:
+            size = size << 7 | (b & 0x7F)
+        f.seek(10 + size)
+        head = f.read(4)
+    if head != b'fLaC':
+        return
+    while True:
+        h = f.read(4)
+        if len(h) < 4:
+            return
+        at = f.tell()
+        length = int.from_bytes(h[1:], 'big')
+        yield h[0] & 0x7F, length
+        if h[0] & 0x80:
+            return
+        f.seek(at + length)
+
+
+def flac_tags(path):
+    tags = {}
+    with open(path, 'rb') as f:
+        for kind, length in flac_blocks(f):
+            if kind != 4 or length > 1 << 20:
+                continue
+            d = f.read(length)
+            at = 4 + int.from_bytes(d[0:4], 'little')
+            count = int.from_bytes(d[at:at + 4], 'little')
+            at += 4
+            for _ in range(count):
+                n = int.from_bytes(d[at:at + 4], 'little')
+                at += 4
+                if at + n > len(d):
+                    break
+                key, eq, value = d[at:at + n].decode('utf-8', 'replace').partition('=')
+                at += n
+                if eq:
+                    tags.setdefault(key.lower(), value)
+            break
+    out = {k: tags[k] for k in ('title', 'artist', 'album') if tags.get(k)}
+    for key, name in (('tracknumber', 'n'), ('discnumber', 'disc')):
+        m = re.match(r'\d+', tags.get(key, ''))
+        if m:
+            out[name] = int(m.group())
+    return out
+
+
+def flac_picture(path):
+    with open(path, 'rb') as f:
+        for kind, length in flac_blocks(f):
+            if kind != 6 or length > 32 << 20:
+                continue
+            d = f.read(length)
+            at = 4
+            n = int.from_bytes(d[at:at + 4], 'big')
+            mime = d[at + 4:at + 4 + n].decode('ascii', 'replace')
+            at += 4 + n
+            at += 4 + int.from_bytes(d[at:at + 4], 'big') + 16
+            n = int.from_bytes(d[at:at + 4], 'big')
+            data = d[at + 4:at + 4 + n]
+            if len(data) == n and mime in PICTURES.values():
+                return data, mime
+    return None
+
+
+def m4a_atoms(f, start, end):
+    """The atoms between two places of an open file: (name, start of content, end)."""
+    at = start
+    while at + 8 <= end:
+        f.seek(at)
+        h = f.read(8)
+        if len(h) < 8:
+            return
+        size, head = int.from_bytes(h[:4], 'big'), 8
+        if size == 1:
+            size, head = int.from_bytes(f.read(8), 'big'), 16
+        elif size == 0:
+            size = end - at
+        if size < head:
+            return
+        yield h[4:8], at + head, min(at + size, end)
+        at += size
+
+
+def m4a_items(path):
+    """The entries of an M4A file's tag list: name -> (type, bytes)."""
+    items = {}
+    with open(path, 'rb') as f:
+        end = os.fstat(f.fileno()).st_size
+        place = (0, end)
+        for name, skip in ((b'moov', 0), (b'udta', 0), (b'meta', 4), (b'ilst', 0)):
+            place = next(((a + skip, b) for n, a, b in m4a_atoms(f, *place) if n == name), None)
+            if not place:
+                return items
+        for name, a, b in list(m4a_atoms(f, *place)):
+            for inner, c, d in m4a_atoms(f, a, b):
+                if inner == b'data' and 8 <= d - c <= 32 << 20:
+                    f.seek(c)
+                    kind = int.from_bytes(f.read(4), 'big')
+                    f.read(4)
+                    items[name] = (kind, f.read(d - c - 8))
+                    break
+    return items
+
+
+def m4a_tags(path):
+    items = m4a_items(path)
+    out = {}
+    for name, key in ((b'\xa9nam', 'title'), (b'\xa9ART', 'artist'), (b'aART', 'artist'), (b'\xa9alb', 'album')):
+        if name in items and key not in out:
+            text = items[name][1].decode('utf-8', 'replace').strip()
+            if text:
+                out[key] = text
+    for name, key in ((b'trkn', 'n'), (b'disk', 'disc')):
+        if name in items and len(items[name][1]) >= 4:
+            number = int.from_bytes(items[name][1][2:4], 'big')
+            if number:
+                out[key] = number
+    return out
+
+
+def m4a_picture(path):
+    kind, data = m4a_items(path).get(b'covr', (0, b''))
+    mime = {13: 'image/jpeg', 14: 'image/png'}.get(kind)
+    return (data, mime) if mime and data else None
+
+
+def read_tags(path):
+    try:
+        if path.lower().endswith('.flac'):
+            return flac_tags(path)
+        if path.lower().endswith('.m4a'):
+            return m4a_tags(path)
+    except (OSError, ValueError, IndexError):
+        pass
+    return {}
+
+
+def layout_name(channels, mask):
+    """Such as "7.1.4", from the speakers a file names."""
+    if channels == 1:
+        return 'mono'
+    if channels == 2:
+        return 'stereo'
+    if not mask or bin(mask).count('1') != channels:
+        return '%d channels' % channels
+    lfe = 1 if mask & 0x8 else 0
+    high = bin(mask & 0x3F800).count('1')
+    return '%d.%d' % (channels - lfe - high, lfe) + ('.%d' % high if high else '')
+
+
+# ---- The folders of music -------------------------------------------------
+
+class Library:
+    """Folders and files are named by a path that begins with the number of
+    the --music folder, such as "0/Artist/Album/01 Song.flac"; "" is the list
+    of those folders."""
+
+    def __init__(self, roots, play, cache):
+        self.roots = [os.path.realpath(r) for r in roots]
+        self.names = [os.path.basename(r.rstrip('/')) or r for r in self.roots]
+        self.play = play
+        self.cache_file = cache
+        self.lock = threading.Lock()
+        self.known = {}          # file -> [size, mtime_ns, what is known of it]
+        self.dirty = False
+        self.index = []          # (words to find it by, path, is a folder)
+        self.indexing = False
+        try:
+            with open(cache, encoding='utf-8') as f:
+                loaded = json.load(f)
+            if loaded.get('version') == 1:
+                self.known = loaded['files']
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    def save(self):
+        with self.lock:
+            if not self.dirty:
+                return
+            text = json.dumps({'version': 1, 'files': self.known})
+            self.dirty = False
+        try:
+            os.makedirs(os.path.dirname(self.cache_file), exist_ok=True)
+            with open(self.cache_file + '.new', 'w', encoding='utf-8') as f:
+                f.write(text)
+            os.replace(self.cache_file + '.new', self.cache_file)
+        except OSError as e:
+            print('ravenna-player: %s: %s' % (self.cache_file, e.strerror), file=sys.stderr)
+
+    def real(self, path):
+        """The file or folder that a path names, or None if it is not within the music."""
+        head, _, rest = path.partition('/')
+        if not head.isdigit() or int(head) >= len(self.roots):
+            return None
+        root = self.roots[int(head)]
+        real = os.path.realpath(os.path.join(root, rest))
+        return real if real == root or real.startswith(root.rstrip('/') + '/') else None
+
+    def info(self, files):
+        """What ravenna-play says of files, in their order."""
+        out = []
+        for at in range(0, len(files), 40):
+            some = files[at:at + 40]
+            try:
+                said = subprocess.run([self.play, '--info'] + some, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      timeout=120, check=False).stdout.decode('utf-8', 'replace').splitlines()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                said = ['- ' + (getattr(e, 'strerror', None) or 'it took too long to read')] * len(some)
+            said += ['- ravenna-play did not answer'] * (len(some) - len(said))
+            for line in said[:len(some)]:
+                p = line.split()
+                if len(p) == 5 and p[0] != '-':
+                    channels, rate, bits, frames, mask = int(p[0]), int(p[1]), int(p[2]), int(p[3]), int(p[4], 16)
+                    out.append({'channels': channels, 'rate': rate, 'bits': bits, 'layout': layout_name(channels, mask),
+                                'seconds': round(frames / rate, 2) if frames and rate else None})
+                else:
+                    out.append({'error': line[2:] or 'cannot be played'})
+        return out
+
+    def tracks(self, paths):
+        """What is known of the files that the paths name; those that are not files are left out."""
+        found, fresh = [], []
+        for path in paths:
+            real = self.real(path)
+            try:
+                st = os.stat(real) if real else None
+            except OSError:
+                st = None
+            if not st or not os.path.isfile(real) or not real.lower().endswith(SOUND):
+                continue
+            with self.lock:
+                have = self.known.get(real)
+            if have and have[0] == st.st_size and have[1] == st.st_mtime_ns:
+                found.append((path, real, have[2]))
+            else:
+                found.append((path, real, None))
+                fresh.append((real, st))
+        if fresh:
+            for (real, st), info in zip(fresh, self.info([r for r, _ in fresh])):
+                info.update(read_tags(real))
+                with self.lock:
+                    self.known[real] = [st.st_size, st.st_mtime_ns, info]
+                    self.dirty = True
+        out = []
+        for path, real, what in found:
+            if what is None:
+                with self.lock:
+                    what = self.known[real][2]
+            t = dict(what)
+            t['path'] = path
+            stem = os.path.splitext(os.path.basename(real))[0]
+            m = re.match(r'(\d{1,3})(?:[\s._-]+)(\S.*)$', stem)
+            if 'title' not in t:
+                t['title'] = m.group(2) if m else stem
+            if 'n' not in t and m:
+                t['n'] = int(m.group(1))
+            t.setdefault('album', os.path.basename(os.path.dirname(real)))
+            t['folder'] = path.rpartition('/')[0]
+            out.append(t)
+        return out
+
+    def listing(self, real):
+        """The folders and sound files of a folder, by name."""
+        folders, files = [], []
+        try:
+            with os.scandir(real) as it:
+                for e in it:
+                    if e.name.startswith('.'):
+                        continue
+                    try:
+                        if e.is_dir():
+                            folders.append(e.name)
+                        elif e.name.lower().endswith(SOUND) and e.is_file():
+                            files.append(e.name)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return sorted(folders, key=natural), sorted(files, key=natural)
+
+    def browse(self, path):
+        if path == '':
+            return {'path': '', 'name': '', 'up': [],
+                    'folders': [{'name': n, 'path': str(i)} for i, n in enumerate(self.names)], 'tracks': []}
+        real = self.real(path)
+        if not real or not os.path.isdir(real):
+            return None
+        folders, files = self.listing(real)
+        tracks = self.tracks([path + '/' + f for f in files])
+        if tracks and all('n' in t for t in tracks):
+            tracks.sort(key=lambda t: (t.get('disc', 1), t['n']))
+        parts = path.split('/')
+        up = [{'name': self.names[int(parts[0])] if i == 0 else parts[i], 'path': '/'.join(parts[:i + 1])}
+              for i in range(len(parts) - 1)]
+        return {'path': path, 'name': self.names[int(parts[0])] if len(parts) == 1 else parts[-1], 'up': up,
+                'folders': [{'name': f, 'path': path + '/' + f} for f in folders], 'tracks': tracks}
+
+    def all_tracks(self, path, limit=5000):
+        """The tracks of a file, or of a folder and the folders within it, in the order shown."""
+        real = self.real(path)
+        if real and os.path.isfile(real):
+            return self.tracks([path])
+        out = []
+        shown = self.browse(path) if path else None
+        if shown:
+            out += [t for t in shown['tracks'] if 'error' not in t]
+            for f in shown['folders']:
+                if len(out) < limit:
+                    out += self.all_tracks(f['path'], limit - len(out))
+        return out[:limit]
+
+    def cover(self, path):
+        """The picture of a folder, or of the folder of a file: (bytes, type) or None."""
+        real = self.real(path)
+        if real and os.path.isfile(real):
+            real = os.path.dirname(real)
+        if not real or not os.path.isdir(real):
+            return None
+        try:
+            names = sorted((n for n in os.listdir(real) if not n.startswith('.')), key=natural)
+        except OSError:
+            return None
+        pictures = [n for n in names if os.path.splitext(n)[1].lower() in PICTURES]
+        pictures.sort(key=lambda n: os.path.splitext(n)[0].lower() not in COVER_NAMES)
+        try:
+            if pictures:
+                with open(os.path.join(real, pictures[0]), 'rb') as f:
+                    return f.read(), PICTURES[os.path.splitext(pictures[0])[1].lower()]
+            for n in names:
+                if n.lower().endswith('.flac'):
+                    return flac_picture(os.path.join(real, n))
+                if n.lower().endswith('.m4a'):
+                    return m4a_picture(os.path.join(real, n))
+        except (OSError, ValueError, IndexError):
+            pass
+        return None
+
+    def scan(self):
+        """Make the list that find() looks through; it takes a while on a large library."""
+        with self.lock:
+            if self.indexing:
+                return
+            self.indexing = True
+        index = []
+        for i, root in enumerate(self.roots):
+            todo = [(str(i), root)]
+            while todo:
+                path, real = todo.pop()
+                folders, files = self.listing(real)
+                rel = path.partition('/')[2].lower()
+                for f in folders:
+                    index.append(((rel + '/' + f).lower(), path + '/' + f, True))
+                    todo.append((path + '/' + f, os.path.join(real, f)))
+                for f in files:
+                    index.append(((rel + '/' + f).lower(), path + '/' + f, False))
+        index.sort(key=lambda e: (not e[2], natural(e[1])))
+        with self.lock:
+            self.index = index
+            self.indexing = False
+
+    def find(self, text):
+        words = text.lower().split()
+        if not words:
+            return {'folders': [], 'tracks': [], 'more': False}
+        with self.lock:
+            index = self.index
+        hits = []
+        for where, path, folder in index:
+            name = where.rpartition('/')[2]
+            # Every word must be there, and one of them in the name itself.
+            if all(w in where for w in words) and any(w in name for w in words):
+                hits.append((path, folder))
+                if len(hits) > FOUND_AT_MOST:
+                    break
+        more = len(hits) > FOUND_AT_MOST
+        hits = hits[:FOUND_AT_MOST]
+        folders = []
+        for p, _ in (h for h in hits if h[1]):
+            parts = p.split('/')
+            folders.append({'name': parts[-1], 'path': p, 'in': '/'.join(parts[1:-1])})
+        return {'folders': folders, 'tracks': self.tracks([p for p, folder in hits if not folder]), 'more': more}
+
+
+# ---- The sound cards ------------------------------------------------------
+
+def sound_cards():
+    """The cards of install-tx.sh, each with the layout of its sender, or None if it has no sender."""
+    out = []
+    try:
+        with open('/proc/asound/cards', encoding='utf-8', errors='replace') as f:
+            names = re.findall(r'^\s*\d+\s+\[(\S+)\s*\]:\s+Loopback\b', f.read(), re.M)
+    except OSError:
+        names = []
+    for name in names:
+        layout = None
+        try:
+            with open('/etc/aoimmersive/ravenna-tx-%s.conf' % name, encoding='utf-8', errors='replace') as f:
+                options = ' '.join(re.findall(r'^TX_OPTIONS=(.*)$', f.read(), re.M))
+            m = re.search(r'--layout[ =]([\w.]+)', options)
+            layout = m.group(1) if m else 'its room file' if '--room' in options else 'stereo'
+        except OSError:
+            pass
+        out.append({'name': name, 'layout': layout})
+    return out
+
+
+def taken(card):
+    """Whether a program, such as ravenna-tx, takes what is played into a card of install-tx.sh; None if not known."""
+    try:
+        with open('/proc/asound/%s/pcm1c/sub0/status' % card, encoding='ascii', errors='replace') as f:
+            return f.readline().strip() != 'closed'
+    except OSError:
+        return None
+
+
+# ---- What is playing ------------------------------------------------------
+
+class Player:
+    """The queue, and the one ravenna-play that plays from it."""
+
+    def __init__(self, play, device, card, remember):
+        self.play = play
+        self.device = device     # an ALSA device, if the card cannot be chosen
+        self.card = card
+        self.remember = remember
+        self.since = 0.0         # when it last began to play
+        if not device:
+            try:
+                with open(remember, encoding='utf-8') as f:
+                    last = f.read().strip()
+                if any(c['name'] == last for c in sound_cards()):
+                    self.card = last
+            except OSError:
+                pass
+        self.lock = threading.RLock()
+        self.queue = []          # {'id': number, and what Library.tracks() says}
+        self.version = 0         # of the queue, so that it is sent only when it has changed
+        self.ids = 0
+        self.current = None      # index into the queue
+        self.state = 'stopped'   # or 'playing', 'paused'
+        self.position = 0.0
+        self.position_at = 0.0
+        self.error = ''
+        self.proc = None
+        self.run = 0             # which ravenna-play is the one that counts
+        self.handed = None       # id of the entry it was told to play next
+
+    # Everything below is called with the lock held, except the two readers.
+
+    def _stop_proc(self):
+        proc, self.proc = self.proc, None
+        self.run += 1
+        self.handed = None
+        if not proc:
+            return
+        try:
+            proc.terminate()
+            try:
+                proc.wait(2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        except OSError:
+            pass
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    def _now(self):
+        if self.state != 'playing':
+            return self.position
+        at = self.position + (time.monotonic() - self.position_at)
+        length = self.queue[self.current].get('seconds') if self.current is not None else None
+        return min(at, length) if length else at
+
+    def _start(self, index, seconds=0.0):
+        self._stop_proc()
+        self.error = ''
+        if not 0 <= index < len(self.queue):
+            self.current, self.state, self.position = None, 'stopped', 0.0
+            return
+        self.current, self.state = index, 'playing'
+        self.position, self.position_at = max(0.0, seconds), time.monotonic()
+        self.since = self.position_at
+        device = self.device or 'hw:CARD=%s,DEV=0' % self.card
+        try:
+            self.proc = subprocess.Popen([self.play, '--device', device, '--start', '%.3f' % self.position,
+                                          '--queue'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE)
+        except OSError as e:
+            self.state, self.error = 'stopped', '%s: %s' % (self.play, e.strerror)
+            return
+        said = []
+        threading.Thread(target=self._errors, args=(self.proc, said), daemon=True).start()
+        threading.Thread(target=self._follow, args=(self.proc, self.run, said), daemon=True).start()
+
+    @staticmethod
+    def _errors(proc, said):
+        try:
+            for line in proc.stderr:
+                said.append(line.decode('utf-8', 'replace').strip())
+                del said[:-5]
+        except (OSError, ValueError):
+            pass
+
+    def _follow(self, proc, run, said):
+        """Reads what one ravenna-play says, and gives it the files."""
+        first = True
+        try:
+            for raw in proc.stdout:
+                word = raw.split()
+                with self.lock:
+                    if run != self.run:
+                        return
+                    if word[:1] == [b'next']:
+                        entry = None
+                        if first:
+                            entry = self.queue[self.current]
+                        elif self.current + 1 < len(self.queue):
+                            entry = self.queue[self.current + 1]
+                            self.handed = entry['id']
+                        first = False
+                        try:
+                            proc.stdin.write((entry['file'] if entry else '').encode() + b'\n')
+                            proc.stdin.flush()
+                        except OSError:
+                            pass
+                    elif word[:1] == [b'file'] and word[1] != b'0':
+                        at = next((i for i, e in enumerate(self.queue) if e['id'] == self.handed), None)
+                        self.handed = None
+                        if at is None:           # it was taken out of the queue just now
+                            self._start(self.current + 1 if self.current + 1 < len(self.queue) else -1)
+                            return
+                        self.current, self.position, self.position_at = at, 0.0, time.monotonic()
+                    elif word[:1] == [b'at'] and self.handed is None:
+                        self.position, self.position_at = float(word[2]), time.monotonic()
+                    elif word[:1] == [b'end']:
+                        self.current, self.state, self.position = None, 'stopped', 0.0
+        except (OSError, ValueError, IndexError):
+            pass
+        code = proc.wait()
+        time.sleep(0.1)                         # for the last of what it had to say
+        with self.lock:
+            if run != self.run:
+                return
+            self.proc = None
+            if self.state == 'playing':
+                self.position = self._now()
+                self.state = 'paused' if code else 'stopped'
+                if code:
+                    self.error = (said[-1] if said else 'ravenna-play stopped').replace('ravenna-play: ', '', 1)
+
+    def _changed(self):
+        self.version += 1
+        # What follows the playing file may be another now.
+        if self.handed is not None and self.state == 'playing':
+            after = self.queue[self.current + 1]['id'] if self.current + 1 < len(self.queue) else None
+            if after != self.handed:
+                self._start(self.current, self._now())
+
+    # ---- what the page asks for
+
+    def add(self, tracks, how, start=0):
+        """how: 'now' replaces the queue and plays, 'next' puts them after the playing one, 'end' at the end."""
+        with self.lock:
+            entries = []
+            for t in tracks:
+                if 'error' in t:
+                    continue
+                self.ids += 1
+                e = dict(t)
+                e['id'] = self.ids
+                entries.append(e)
+            if not entries:
+                return 0
+            if how == 'now':
+                self.queue = entries
+                self.version += 1
+                self._start(start if 0 <= start < len(entries) else 0)
+            else:
+                at = self.current + 1 if how == 'next' and self.current is not None else len(self.queue)
+                self.queue[at:at] = entries
+                self._changed()
+            return len(entries)
+
+    def remove(self, ident):
+        with self.lock:
+            at = next((i for i, e in enumerate(self.queue) if e['id'] == ident), None)
+            if at is None:
+                return
+            del self.queue[at]
+            if self.current is None or at > self.current:
+                self._changed()
+            elif at < self.current:
+                self.current -= 1
+                self.version += 1
+            else:
+                self.version += 1
+                if self.state == 'playing':
+                    self._start(at if at < len(self.queue) else -1)
+                else:
+                    self._stop_proc()
+                    self.current, self.state, self.position = None, 'stopped', 0.0
+
+    def move(self, ident, to):
+        with self.lock:
+            at = next((i for i, e in enumerate(self.queue) if e['id'] == ident), None)
+            if at is None:
+                return
+            playing = self.queue[self.current]['id'] if self.current is not None else None
+            entry = self.queue.pop(at)
+            self.queue.insert(max(0, min(int(to), len(self.queue))), entry)
+            if playing is not None:
+                self.current = next(i for i, e in enumerate(self.queue) if e['id'] == playing)
+            self._changed()
+
+    def clear(self):
+        with self.lock:
+            self._stop_proc()
+            self.queue, self.current, self.state, self.position, self.error = [], None, 'stopped', 0.0, ''
+            self.version += 1
+
+    def start(self, ident=None):
+        """Play the entry with this id, or go on where it was paused, or begin the queue."""
+        with self.lock:
+            if ident is not None:
+                at = next((i for i, e in enumerate(self.queue) if e['id'] == ident), None)
+                if at is not None:
+                    self._start(at)
+            elif self.state == 'paused' and self.current is not None:
+                self._start(self.current, self.position)
+            elif self.state == 'stopped' and self.queue:
+                self._start(0)
+
+    def pause(self):
+        with self.lock:
+            if self.state == 'playing':
+                self.position = self._now()
+                self.state = 'paused'
+                self._stop_proc()
+
+    def stop(self):
+        with self.lock:
+            self._stop_proc()
+            self.current, self.state, self.position, self.error = None, 'stopped', 0.0, ''
+
+    def skip(self, by):
+        with self.lock:
+            if self.current is None:
+                return
+            if by < 0 and (self._now() > 3.0 or self.current == 0):
+                to = self.current
+            else:
+                to = self.current + by
+            if self.state == 'playing':
+                self._start(to)
+            elif 0 <= to < len(self.queue):
+                self._stop_proc()
+                self.current, self.state, self.position = to, 'paused', 0.0
+            else:
+                self.stop()
+
+    def seek(self, seconds):
+        with self.lock:
+            if self.current is None:
+                return
+            length = self.queue[self.current].get('seconds')
+            seconds = max(0.0, min(float(seconds), length - 0.5 if length and length > 0.5 else float(seconds)))
+            if self.state == 'playing':
+                self._start(self.current, seconds)
+            else:
+                self.position = seconds
+
+    def choose(self, card):
+        """Play into another card, from where it is."""
+        with self.lock:
+            if self.device or not any(c['name'] == card for c in sound_cards()):
+                raise ValueError
+            if card == self.card:
+                return
+            self.card = card
+            try:
+                os.makedirs(os.path.dirname(self.remember), exist_ok=True)
+                with open(self.remember, 'w', encoding='utf-8') as f:
+                    f.write(card + '\n')
+            except OSError:
+                pass
+            if self.state == 'playing':
+                self._start(self.current, self._now())
+            else:
+                self.error = ''
+
+    def says(self, have):
+        with self.lock:
+            out = {'state': self.state, 'position': round(self._now(), 2), 'error': self.error,
+                   'version': self.version, 'device': self.device or '', 'card': '' if self.device else self.card,
+                   'cards': [] if self.device else sound_cards(), 'warning': '',
+                   'current': self.queue[self.current]['id'] if self.current is not None else None}
+            if not self.device and self.state == 'playing' and time.monotonic() - self.since > 3.0 \
+                    and taken(self.card) is False:
+                out['warning'] = 'Nothing is sent: no sender takes the sound of the card %s. ' \
+                                 'See: journalctl -u ravenna-tx@%s' % (self.card, self.card)
+            if have != self.version:
+                out['queue'] = [{k: v for k, v in e.items() if k != 'file'} for e in self.queue]
+            return out
+
+
+# ---- The web page and what it asks ----------------------------------------
+
+def host_is_ours(host, names):
+    """Whether the name a browser asked for is one that only this network can
+    mean, so that a page from elsewhere cannot have itself taken for this one."""
+    host = host.strip().lower()
+    if host.startswith('['):
+        name = host[1:].partition(']')[0]
+    else:
+        name = host.rpartition(':')[0] if host.count(':') == 1 else host
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return name in names or '.' not in name or name.endswith(('.local', '.lan', '.home.arpa'))
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    server_version = 'ravenna-player'
+    sys_version = ''
+
+    def log_message(self, format, *args):
+        pass
+
+    def answer(self, code, body, kind='application/json', keep=None):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', keep or 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def refuse(self, code, why):
+        self.answer(code, {'error': why})
+
+    def ours(self):
+        if host_is_ours(self.headers.get('Host', ''), self.server.names):
+            return True
+        self.refuse(403, 'open this page by the address or the local name of the machine')
+        return False
+
+    def do_GET(self):
+        if not self.ours():
+            return
+        library, player = self.server.library, self.server.player
+        url = urllib.parse.urlsplit(self.path)
+        q = urllib.parse.parse_qs(url.query)
+        path = q.get('path', [''])[0]
+        if url.path == '/':
+            try:
+                with open(self.server.page, 'rb') as f:
+                    self.answer(200, f.read(), 'text/html; charset=utf-8')
+            except OSError as e:
+                self.refuse(500, 'the page is missing: %s' % e.strerror)
+        elif url.path == '/api/state':
+            have = q.get('have', [''])[0]
+            self.answer(200, player.says(int(have) if have.isdigit() else -1))
+        elif url.path == '/api/browse':
+            shown = library.browse(path)
+            if shown is None:
+                self.refuse(404, 'no such folder')
+            else:
+                self.answer(200, shown)
+        elif url.path == '/api/find':
+            found = library.find(q.get('q', [''])[0])
+            found['looking'] = library.indexing
+            self.answer(200, found)
+        elif url.path == '/api/cover':
+            cover = library.cover(path)
+            if cover:
+                self.answer(200, cover[0], cover[1], 'max-age=3600')
+            else:
+                self.answer(404, b'', 'text/plain', 'max-age=300')
+        else:
+            self.refuse(404, 'nothing here')
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        if not self.ours():
+            return
+        # A page from elsewhere cannot send this type without asking first, and is not answered.
+        if self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
+            self.refuse(415, 'send JSON')
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 <= length <= 1 << 20:
+                raise ValueError
+            ask = json.loads(self.rfile.read(length) or b'{}')
+            if not isinstance(ask, dict):
+                raise ValueError
+        except ValueError:
+            self.refuse(400, 'not understood')
+            return
+        library, player = self.server.library, self.server.player
+        what = urllib.parse.urlsplit(self.path).path
+        try:
+            if what == '/api/add':
+                how = ask.get('how', 'end')
+                paths = ask.get('paths', [])
+                if how not in ('now', 'next', 'end') or not isinstance(paths, list):
+                    raise ValueError
+                tracks = []
+                for p in paths[:5000]:
+                    tracks += library.all_tracks(str(p))
+                for t in tracks:
+                    t['file'] = library.real(t['path'])
+                start = next((i for i, t in enumerate(tracks) if t['path'] == ask.get('start')), 0)
+                added = player.add(tracks, how, start)
+                if not added:
+                    self.refuse(404, 'nothing there that can be played')
+                    return
+            elif what == '/api/remove':
+                player.remove(int(ask['id']))
+            elif what == '/api/move':
+                player.move(int(ask['id']), int(ask['to']))
+            elif what == '/api/clear':
+                player.clear()
+            elif what == '/api/play':
+                player.start(int(ask['id']) if 'id' in ask else None)
+            elif what == '/api/pause':
+                player.pause()
+            elif what == '/api/stop':
+                player.stop()
+            elif what == '/api/next':
+                player.skip(1)
+            elif what == '/api/previous':
+                player.skip(-1)
+            elif what == '/api/seek':
+                player.seek(float(ask['seconds']))
+            elif what == '/api/card':
+                player.choose(str(ask['name']))
+            elif what == '/api/rescan':
+                threading.Thread(target=library.scan, daemon=True).start()
+            else:
+                self.refuse(404, 'nothing here')
+                return
+        except (KeyError, ValueError, TypeError):
+            self.refuse(400, 'not understood')
+            return
+        library.save()
+        self.answer(200, player.says(-1))
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class Options(argparse.ArgumentParser):
+    """A settings file, given as @FILE, has an option and its value on each line."""
+
+    def convert_arg_line_to_args(self, arg_line):
+        line = arg_line.strip()
+        if not line or line.startswith('#'):
+            return []
+        option, _, value = line.partition(' ')
+        return [option, value.strip()] if option.startswith('--') and value.strip() else [line]
+
+
+def main():
+    ap = Options(prog='ravenna-player', description=__doc__.split('\n')[0], fromfile_prefix_chars='@',
+                 epilog='@FILE reads options from a file, one on each line, such as: --music /srv/My Music')
+    ap.add_argument('--music', action='append', required=True, metavar='FOLDER',
+                    help='a folder of sound files; may be given several times')
+    ap.add_argument('--card', default='ravenna', metavar='NAME',
+                    help='the sound card of install-tx.sh to play into, until another is chosen on the page '
+                         '(default: ravenna)')
+    ap.add_argument('--device', metavar='PCM',
+                    help='an ALSA device to play into, instead of the cards; the page then offers no choice')
+    ap.add_argument('--port', type=int, default=8090, help='of the web page (default: 8090)')
+    ap.add_argument('--bind', default='', metavar='ADDRESS',
+                    help='answer only at this address of the machine (default: all)')
+    ap.add_argument('--name', action='append', default=[], metavar='NAME',
+                    help='another name that browsers reach this machine by')
+    ap.add_argument('--play', metavar='PROGRAM', help='ravenna-play, if it is not found by itself')
+    ap.add_argument('--cache', metavar='FILE', help='where to keep what the files were found to be')
+    a = ap.parse_args()
+
+    here = os.path.dirname(os.path.realpath(__file__))
+    play = a.play or next((p for p in (os.path.join(here, '../sender/build/ravenna-play'),
+                                       os.path.join(here, 'ravenna-play')) if os.access(p, os.X_OK)), None) \
+        or shutil.which('ravenna-play')
+    if not play:
+        sys.exit('ravenna-player: ravenna-play not found; build it with "make -C sender", or give --play')
+    page = next((p for p in (os.path.join(here, 'index.html'), os.path.join(SHARE, 'index.html'))
+                 if os.path.exists(p)), None)
+    if not page:
+        sys.exit('ravenna-player: index.html not found beside this program or in ' + SHARE)
+    for folder in a.music:
+        if not os.path.isdir(folder):
+            sys.exit('ravenna-player: %s is not a folder' % folder)
+    cache = a.cache or os.path.join(os.environ.get('CACHE_DIRECTORY') or os.environ.get('XDG_CACHE_HOME')
+                                    or os.path.expanduser('~/.cache'), 'aoimmersive', 'player.json')
+
+    library = Library(a.music, os.path.realpath(play), cache)
+    player = Player(os.path.realpath(play), a.device, a.card, os.path.join(os.path.dirname(cache), 'card'))
+    try:
+        server = Server((a.bind, a.port), Handler)
+    except OSError as e:
+        sys.exit('ravenna-player: port %d: %s' % (a.port, e.strerror))
+    server.library, server.player, server.page = library, player, page
+    host = socket.gethostname().lower()
+    server.names = {host, host.partition('.')[0], 'localhost'} | {n.lower() for n in a.name}
+
+    def leave(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, leave)
+    threading.Thread(target=library.scan, daemon=True).start()
+    print('ravenna-player: http://%s:%d plays %s into %s' % (a.bind or host, server.server_address[1],
+                                                           ', '.join(a.music),
+                                                           player.device or 'the sound card ' + player.card), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    player.stop()
+    library.save()
+
+
+if __name__ == '__main__':
+    main()
