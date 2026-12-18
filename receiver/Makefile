@@ -15,8 +15,8 @@ HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si534
 all: $(BUILD)/ravenna-rx
 
 # The receiver itself needs Linux and libasound2-dev.
-$(BUILD)/ravenna-rx: src/ravenna_rx.c src/rx_socket.c src/rx_socket.h $(CORE) $(HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c src/rx_socket.c $(CORE) -o $@ -lasound -lm
+$(BUILD)/ravenna-rx: src/ravenna_rx.c src/rx_socket.c src/rx_socket.h src/find_card.c src/find_card.h $(CORE) $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c src/rx_socket.c src/find_card.c $(CORE) -o $@ -lasound -lm
 
 # The tests are portable C and need no audio hardware; they also build and
 # run on macOS. sync-bench and dsd-bench reproduce the figures in docs/receiver.md.

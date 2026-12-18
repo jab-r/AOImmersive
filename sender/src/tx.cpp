@@ -690,6 +690,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     if (rtp_out_open(&out, &cfg) != 0) tx_die(std::string("RTP socket: ") + strerror(errno));
 
     unicast_server uni;
+    uni.describe(pf.card(), room);
     if (o.unicast_port
         && !uni.start(cfg.if_addr, o.unicast_port, cfg.first_group, channels, o.rate_hz, frames,
                       o.payload_type, o.dscp))

@@ -54,11 +54,11 @@ done
 
 "$tx/rtp-check" gen "$tmp/noise.wav" "$channels" "$rate" "$seconds" 24
 addr=$(ip -4 -o addr show dev "$iface" | awk '{ sub(/\/.*/, "", $4); print $4; exit }')
-"$rx/ravenna-rx" ${FROM:+--from "$addr"} --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
+"$rx/ravenna-rx" ${FROM:+--from "$addr:5198"} --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
     --link-offset-ms "$offset" --latency-us $((offset * 2000)) 2> "$tmp/rx.log" &
 pid=$!
 sleep 0.5
-"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 ${FROM:+--unicast} \
+"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 ${FROM:+--unicast-port 5198} \
     --group 239.69.252.1 --ttl 0 --loopback "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 || true
 sleep 1
 kill "$pid"

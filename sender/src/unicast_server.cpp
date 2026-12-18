@@ -34,6 +34,13 @@ std::string name_of(const sockaddr_in &a)
 
 }  // namespace
 
+void unicast_server::describe(const std::string &card, const std::vector<std::string> &speakers)
+{
+    snprintf(card_.name, sizeof(card_.name), "%s", card.c_str());
+    for (size_t i = 0; i < speakers.size() && i < UNICAST_MAX_CH; i++)
+        snprintf(card_.speaker[i], sizeof(card_.speaker[i]), "%s", speakers[i].c_str());
+}
+
 bool unicast_server::start(in_addr if_addr, int port, in_addr first_group, int channels, int rate_hz,
                            int frames, int payload_type, int dscp)
 {
@@ -42,6 +49,9 @@ bool unicast_server::start(in_addr if_addr, int port, in_addr first_group, int c
     rate_hz_ = rate_hz;
     frames_ = frames;
     payload_type_ = (uint8_t)payload_type;
+    card_.channels = std::min(channels, UNICAST_MAX_CH);
+    for (int i = 0; i < card_.channels; i++)
+        card_.group[i].s_addr = htonl(ntohl(first_group.s_addr) + (uint32_t)i);
     receivers_.reserve(MAX_RECEIVERS);
     if (getentropy(&secret_, sizeof(secret_)) != 0 || getentropy(&epoch0_, sizeof(epoch0_)) != 0)
         return false;
@@ -107,7 +117,7 @@ void unicast_server::run()
     while (!stop_.load()) {
         pollfd p = {fd_, POLLIN, 0};
         if (poll(&p, 1, 200) > 0) {
-            uint8_t msg[UNICAST_MAX_MSG + 1];
+            uint8_t msg[std::max(UNICAST_MAX_MSG, UNICAST_MAX_CARD) + 1];
             sockaddr_in from{};
             socklen_t flen = sizeof(from);
             const ssize_t n = recvfrom(fd_, msg, sizeof(msg), MSG_DONTWAIT,
@@ -136,6 +146,14 @@ void unicast_server::forget_silent(uint64_t now_ns)
 
 void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &from, uint64_t at_ns)
 {
+    uint32_t seq;
+    if (unicast_get_find(msg, len, &seq) == 0) {
+        uint8_t out[UNICAST_MAX_CARD];
+        card_.seq = seq;
+        sendto(fd_, out, unicast_put_card(out, &card_), MSG_DONTWAIT,
+               reinterpret_cast<const sockaddr *>(&from), sizeof(from));
+        return;
+    }
     unicast_request q;
     if (unicast_get_request(msg, len, &q) != 0) return;
 

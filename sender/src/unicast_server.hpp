@@ -25,6 +25,9 @@ public:
 
     ~unicast_server() { stop(); }
 
+    /* What to say to those who look for a sound card by name: before start(). */
+    void describe(const std::string &card, const std::vector<std::string> &speakers);
+
     /* Returns false with errno set. */
     bool start(in_addr if_addr, int port, in_addr first_group, int channels, int rate_hz,
                int frames, int payload_type, int dscp);
@@ -63,6 +66,7 @@ private:
     uint8_t payload_type_ = 0;
     uint64_t secret_ = 0;
     uint32_t epoch0_ = 0;
+    unicast_card card_{};
     std::atomic<bool> stop_{false};
     std::atomic<unsigned long long> errors_{0};
     std::thread thread_;

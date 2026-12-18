@@ -39,6 +39,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "rx_clock.h"
 #include "rx_socket.h"
 #include "sync_servo.h"
+#include "find_card.h"
 #include "unicast.h"
 
 #include <alsa/asoundlib.h>
@@ -144,7 +145,7 @@ static void usage(const char *prog)
 {
     fprintf(stderr,
         "usage: %s --iface IF --dac PCM --group ADDR [options]\n"
-        "       %s --from HOST --dac PCM --group ADDR [options]\n"
+        "       %s --from HOST --dac PCM [--card NAME] [--speakers L,R] [options]\n"
         "  --iface IF           network interface carrying the stream\n"
         "  --dac PCM            ALSA playback device, e.g. hw:CARD=DAC,DEV=0\n"
         "  --group ADDR         IPv4 multicast group of the stream; a unicast\n"
@@ -156,6 +157,9 @@ static void usage(const char *prog)
         "                       on HOST, for an own copy of the groups, and for\n"
         "                       the time. Needs no --iface, and takes the rate\n"
         "                       from the sender\n"
+        "  --card NAME          (--from) play this sound card of the sender\n"
+        "  --speakers L,R       (--from) the DAC's channels, by the names that\n"
+        "                       ravenna-tx prints. Default: all\n"
         "  --clock MODE         auto (default): PTP while it agrees with the\n"
         "                       stream, else the stream's own packets. ptp: only\n"
         "                       the system's TAI clock. sender: the time asked\n"
@@ -489,7 +493,83 @@ struct asking {
     int                    rate_hz;      /* the sender's; 0: not heard from */
     unsigned               replies;
     int                    status;       /* last told to the user; -1: nothing */
+    /* Without --group the sender is asked which groups these are. */
+    int                    by_name;
+    struct card_finder     find;
+    const char            *speakers;
+    char                   at[300];      /* where the card was found, HOST:PORT */
+    int                    port;
+    int                    check;        /* see whether it is still there */
+    uint32_t               epoch;
 };
+
+static const char *card_name(const struct asking *a)
+{
+    return a->find.card ? a->find.card : "";
+}
+
+/* Wait until the sender has told which groups to ask for. Returns -1 if it
+ * does not have all the speakers. */
+static int find_groups(struct asking *a)
+{
+    const uint64_t start_ns = mono_now_ns();
+    char said[400] = "";
+    for (;;) {
+        struct unicast_card c;
+        const uint64_t now = mono_now_ns();
+        while (card_find(&a->find, now, &c, &a->port)) {
+            if (!card_is(&a->find, &c)) continue;
+            a->req.channels = unicast_card_pick(&c, a->speakers, a->req.group);
+            if (a->req.channels < 1) {
+                fprintf(stderr, "ravenna-rx: not all of --speakers %s are sent; there are:", a->speakers);
+                for (int i = 0; i < c.channels; i++) fprintf(stderr, " %s", c.speaker[i]);
+                fprintf(stderr, "\n");
+                return -1;
+            }
+            const char *colon = strrchr(a->host, ':');
+            const int n = colon ? (int)(colon - a->host) : (int)strlen(a->host);
+            snprintf(a->at, sizeof(a->at), "%.*s:%d", n, a->host, a->port);
+            a->host = a->at;
+            card_finder_close(&a->find);
+            return 0;
+        }
+        if (now - start_ns > 1000000000ull) {
+            char say[400];
+            if (a->find.why[0])
+                snprintf(say, sizeof(say), "%s: %s", a->host, a->find.why);
+            else if (a->find.seen[0])
+                snprintf(say, sizeof(say), "%s has no sound card %s with --unicast; there are: %s", a->host,
+                         card_name(a), a->find.seen);
+            else
+                snprintf(say, sizeof(say), "no answer from %s; is ravenna-tx running there, with --unicast, "
+                         "and as new as this?", a->host);
+            if (strcmp(say, said) != 0) fprintf(stderr, "ravenna-rx: %s; still asking\n", say);
+            memcpy(said, say, sizeof(said));
+        }
+        struct pollfd p = { .fd = a->find.fd, .events = POLLIN };
+        poll(&p, 1, 100);
+    }
+}
+
+/* After the sender was away its cards may have changed. Returns 1 if ours is
+ * now elsewhere, or another one in its place. */
+static int has_moved(struct asking *a, uint64_t now_ns)
+{
+    struct unicast_card c;
+    int port;
+    while (a->check && card_find(&a->find, now_ns, &c, &port)) {
+        if (!card_is(&a->find, &c)) {
+            if (port == a->port) return 1;
+            continue;
+        }
+        struct in_addr g[UNICAST_MAX_CH];
+        if (port != a->port || unicast_card_pick(&c, a->speakers, g) != a->req.channels
+            || memcmp(g, a->req.group, sizeof(g[0]) * (size_t)a->req.channels) != 0) return 1;
+        a->check = 0;
+        card_finder_close(&a->find);
+    }
+    return 0;
+}
 
 static void ask(struct asking *a, const struct rx_socket *sk, uint64_t now_ns)
 {
@@ -513,6 +593,8 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     };
     struct unicast_reply r;
     if (unicast_get_reply(buf, len, &r) != 0) return 0;
+    if (a->by_name && ((a->replies && r.epoch != a->epoch) || r.status == UNICAST_NO_CHANNEL)) a->check = 1;
+    a->epoch = r.epoch;
     a->req.cookie = r.cookie;
     a->heard_ns = at_ns;
     a->rate_hz = (int)r.rate_hz;
@@ -535,6 +617,7 @@ static void keep_asking(struct asking *a, struct rx_socket *sk, uint64_t now_ns)
         if (sk->from && (a->status != -1 || a->rate_hz == 0))
             fprintf(stderr, "ravenna-rx: no answer from %s; still asking\n", a->host);
         a->status = -1;
+        if (sk->from && a->by_name) a->check = 1;
         if (rx_socket_open_from(sk, a->host, UNICAST_PORT, why, sizeof(why)) < 0)
             fprintf(stderr, "ravenna-rx: %s: %s\n", a->host, why);
         a->heard_ns = mono_now_ns();
@@ -548,6 +631,7 @@ int main(int argc, char **argv)
     struct asking from;
     memset(&from, 0, sizeof(from));
     from.status = -1;
+    from.find.fd = -1;
     enum { CLOCK_AUTO, CLOCK_PTP, CLOCK_SENDER } clock_mode = CLOCK_AUTO;
     int clock_given = 0;
     int port = DEFAULT_PORT;
@@ -579,6 +663,8 @@ int main(int argc, char **argv)
         { "si5345",         required_argument, 0, 1006 },
         { "imx-pll",        required_argument, 0, 1011 },
         { "from",           required_argument, 0, 1007 },
+        { "card",           required_argument, 0, 1012 },
+        { "speakers",       required_argument, 0, 1013 },
         { "clock",          required_argument, 0, 1008 },
         { "one-dac",        no_argument,       0, 1009 },
         { "dsd",            required_argument, 0, 1010 },
@@ -626,6 +712,8 @@ int main(int argc, char **argv)
         case 1004: rt_prio = atoi(optarg); break;
         case 1005: dop = 1; break;
         case 1007: from.host = optarg; break;
+        case 1012: from.find.card = optarg; break;
+        case 1013: from.speakers = optarg; break;
         case 1008:
             clock_given = 1;
             if (strcmp(optarg, "auto") == 0) clock_mode = CLOCK_AUTO;
@@ -640,8 +728,12 @@ int main(int argc, char **argv)
         default:  usage(argv[0]); return 2;
         }
     }
-    if ((!iface && !from.host) || !dac || (from.host && !group_s)) {
+    if ((!iface && !from.host) || !dac) {
         usage(argv[0]);
+        return 2;
+    }
+    if ((from.find.card || from.speakers) && (!from.host || group_s)) {
+        fprintf(stderr, "ravenna-rx: --card and --speakers go with --from, and instead of --group\n");
         return 2;
     }
     if (one_dac) {
@@ -669,11 +761,18 @@ int main(int argc, char **argv)
                         "or up to %d separated by commas\n", RX_MAX_GROUPS);
         return 2;
     }
+    if (from.host && !group_s) {
+        from.by_name = 1;
+        from.find.host = from.host;
+        if (find_groups(&from) != 0) return 1;
+        sk.groups = from.req.channels;
+        memcpy(sk.group, from.req.group, sizeof(sk.group[0]) * (size_t)sk.groups);
+    }
     /* With --from the sender has already joined them, in one stream. */
     const int streams = sk.groups > 1 && !from.host ? sk.groups : 1;
     if (from.host) {
         if (channels != 0 && channels != sk.groups) {
-            fprintf(stderr, "ravenna-rx: each group is one channel; leave --channels out\n");
+            fprintf(stderr, "ravenna-rx: each group or speaker is one channel; leave --channels out\n");
             return 2;
         }
         channels = sk.groups;
@@ -890,7 +989,7 @@ int main(int argc, char **argv)
     fprintf(stderr,
             "ravenna-rx: %s=%s group=%s port=%d dac=%s ch=%d rate=%s "
             "link_offset_ms=%.2f latency_us=%d format=%s sync=%s\n",
-            from.host ? "from" : "iface", from.host ? from.host : iface, group_s ? group_s : "(unicast)", port, dac, channels,
+            from.host ? "from" : "iface", from.host ? from.host : iface, group_s ? group_s : from.by_name ? "(by name)" : "(unicast)", port, dac, channels,
             rate_s, link_offset_ms, latency_us,
             dop ? "DoP" : "PCM",
             one_dac ? "none (one DAC)" : imx_pll_s ? "clock (i.MX audio PLL)" : sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
@@ -1023,6 +1122,11 @@ int main(int argc, char **argv)
         if (from.host) {
             const uint64_t now = mono_now_ns();
             keep_asking(&from, &sk, now);
+            if (has_moved(&from, now)) {
+                fprintf(stderr, "ravenna-rx: the sound cards of the sender have changed; stopping, start me again\n");
+                rc = EXIT_RATE_CHANGED;
+                break;
+            }
             const int64_t next = (int64_t)(from.next_ns - now);
             if (next < wait_ns) wait_ns = next > 0 ? next : 0;
             pfd.fd = sk.fd;
@@ -1232,7 +1336,7 @@ int main(int argc, char **argv)
             }
         }
         if (from.host && follow) {
-            if (from.rate_hz != rate_hz) open_rate = from.rate_hz;
+            if (from.rate_hz != rate_hz || (!pcm && want_dsd != refused_dsd)) open_rate = from.rate_hz;
             else if (pcm && from.replies != replies0) rate_ok = 1;
         }
         if (open_rate) continue;

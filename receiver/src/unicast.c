@@ -5,13 +5,17 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "unicast.h"
 
 #include <string.h>
+#include <strings.h>
 
 #define HEAD     8     /* "AOIU", version, type, two bytes of detail */
 #define VERSION  1
 #define REQUEST  1
 #define REPLY    2
+#define FIND     3
+#define CARD     4
 #define REQUEST_LEN  (HEAD + 16)
 #define REPLY_LEN    (HEAD + 40)
+#define CARD_LEN     (HEAD + 4 + UNICAST_NAME)
 
 static uint8_t *put(uint8_t *p, uint64_t v, int n)
 {
@@ -95,4 +99,85 @@ int unicast_get_reply(const uint8_t *p, size_t len, struct unicast_reply *r)
     r->t2_ns = get(&p, 8);
     r->t3_ns = get(&p, 8);
     return 0;
+}
+
+size_t unicast_put_find(uint8_t out[UNICAST_MAX_CARD], uint32_t seq)
+{
+    memset(out, 0, UNICAST_MAX_CARD);
+    put(head(out, FIND, 0, 0), seq, 4);
+    return UNICAST_MAX_CARD;
+}
+
+int unicast_get_find(const uint8_t *p, size_t len, uint32_t *seq)
+{
+    if (len != UNICAST_MAX_CARD || !is(p, len, FIND, UNICAST_MAX_CARD)) return -1;
+    p += HEAD;
+    *seq = (uint32_t)get(&p, 4);
+    return 0;
+}
+
+static uint8_t *put_text(uint8_t *p, const char *s, size_t n)
+{
+    memset(p, 0, n);
+    memcpy(p, s, strnlen(s, n - 1));
+    return p + n;
+}
+
+/* Names are shown to the user, so nothing that a terminal would act on. */
+static int get_text(const uint8_t **p, char *s, size_t n)
+{
+    memcpy(s, *p, n);
+    *p += n;
+    if (s[n - 1] != 0) return -1;
+    for (; *s; s++)
+        if (*s <= ' ' || *s > '~') return -1;
+    return 0;
+}
+
+size_t unicast_put_card(uint8_t out[UNICAST_MAX_CARD], const struct unicast_card *c)
+{
+    uint8_t *p = put(head(out, CARD, 0, c->channels), c->seq, 4);
+    p = put_text(p, c->name, UNICAST_NAME);
+    for (int i = 0; i < c->channels; i++) {
+        p = put(p, ntohl(c->group[i].s_addr), 4);
+        p = put_text(p, c->speaker[i], UNICAST_SPEAKER);
+    }
+    return (size_t)(p - out);
+}
+
+int unicast_get_card(const uint8_t *p, size_t len, struct unicast_card *c)
+{
+    if (!is(p, len, CARD, CARD_LEN)) return -1;
+    memset(c, 0, sizeof(*c));
+    c->channels = p[7];
+    if (c->channels < 1 || c->channels > UNICAST_MAX_CH
+        || len != CARD_LEN + (4u + UNICAST_SPEAKER) * (size_t)c->channels) return -1;
+    p += HEAD;
+    c->seq = (uint32_t)get(&p, 4);
+    if (get_text(&p, c->name, UNICAST_NAME) != 0) return -1;
+    for (int i = 0; i < c->channels; i++) {
+        c->group[i].s_addr = htonl((uint32_t)get(&p, 4));
+        if (get_text(&p, c->speaker[i], UNICAST_SPEAKER) != 0) return -1;
+    }
+    return 0;
+}
+
+int unicast_card_pick(const struct unicast_card *c, const char *speakers,
+                      struct in_addr group[UNICAST_MAX_CH])
+{
+    if (!speakers) {
+        memcpy(group, c->group, sizeof(c->group[0]) * (size_t)c->channels);
+        return c->channels;
+    }
+    for (int n = 0; n < UNICAST_MAX_CH;) {
+        const size_t len = strcspn(speakers, ",");
+        int i = 0;
+        while (i < c->channels && (strlen(c->speaker[i]) != len
+                                   || strncasecmp(c->speaker[i], speakers, len) != 0)) i++;
+        if (len == 0 || i == c->channels) return -1;
+        group[n++] = c->group[i];
+        if (speakers[len] == 0) return n;
+        speakers += len + 1;
+    }
+    return -1;
 }

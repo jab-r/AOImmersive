@@ -380,14 +380,19 @@ So a box on Wi-Fi asks the sender for its own copy:
 ```sh
 ravenna-tx --iface eth0 --unicast ALBUM                         # on the sender
 ravenna-rx --from sender.local --dac hw:CARD=DAC,DEV=0 \
-    --group 239.69.1.10,239.69.1.11                             # on the Wi-Fi box
+    --speakers L,R                                              # on the Wi-Fi box
 ```
 
-The groups only name the channels; nothing is received by multicast.
+`--speakers` takes the names that `ravenna-tx` prints; without it all speakers are played.
+If the sender has several sound cards, `--card office` picks one by its name.
+The receiver asks the sender for the rest, and if the cards change it stops, so that its service starts it again and finds them anew.
+`--group 239.69.1.10,239.69.1.11` can name the channels instead; nothing is received by multicast.
 The sender goes on sending multicast to everybody else.
 Eight times a second the receiver asks again, and each answer brings the sender's PTP time, as in NTP.
 Waiting for a turn on the air makes some answers slow, so each is trusted according to how quick it was.
 What cannot be seen is a delay that is always longer one way than the other; the log's "within" is the most that could come to, half of the quickest round trip.
+
+DSD and the higher PCM rates need a good 5 GHz connection: two channels take about 10 Mbit/s as DSD64, 20 at 384 kHz, 36 as DSD256 and 71 as DSD512.
 
 `--from` works over a wire as well, for a box without PTP or a switch that mishandles multicast.
 It needs this project's `ravenna-tx`; other makers' senders do not know it.
@@ -485,6 +490,8 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--dac` | ALSA playback device. It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
 | `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
 | `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
+| `--card` | With `--from`: the sound card of the sender whose programs to play. Without it and `--group`: what is sent at port 5104. |
+| `--speakers` | With `--from`: the speakers on the DAC's channels, in order, such as `L,R`. Default: all that are sent. |
 | `--clock` | `auto` (default): `CLOCK_TAI` while it agrees with the stream, else the stream's packets. `ptp`: only `CLOCK_TAI`. `sender`: the time asked from the sender, the default with `--from`. |
 | `--port` | UDP port, default 5004. |
 | `--channels` | Must match the stream. Default: 1. Leave it out with several groups. |
@@ -530,10 +537,31 @@ The settings are in `/etc/aoimmersive/ravenna-rx.conf`.
 `journalctl -fu ravenna-rx` shows the receiver's log.
 Run `install-rx.sh` without options after building a new version, and `install-rx.sh --remove` to undo everything.
 
+It also raises the system's limit for incoming packets that wait to be read (`net.core.rmem_max`) from 208 kB to 8 MB.
+Wi-Fi delivers in bursts, and with the usual limit some packets of DSD256 were lost on arrival.
+
 Other services that set the clock are switched off, and `--remove` brings them back.
 If another program uses the DAC, such as HQPlayer's `networkaudiod`, add `--instead-of networkaudiod` in front.
 
 It needs a network card with a PTP hardware clock.
+
+A box on Wi-Fi, or one without such a card, gets everything from the sender instead:
+
+```sh
+sudo receiver/install-rx.sh --from sender.local --dac plughw:CARD=Audio,DEV=0 \
+    --one-dac
+```
+
+Only `ravenna-rx` is installed then, and the box keeps its usual clock service.
+The sender must run with `--unicast`, for example `sudo sender/install-tx.sh eth0 --unicast`.
+If it has several sound cards, name the one to play, for example `--card office`.
+
+Over one real Wi-Fi link (802.11ac, one antenna, -65 dBm), stereo at PCM 96 kHz, DSD64 and DSD128 arrived bit for bit in tests of about 20 seconds.
+DSD256 did not: 1 to 5 % was lost in short bursts before it reached the receiver.
+At the rate of DSD128, 99 % of the packets came within 21 ms of the quickest and the slowest after 64 ms, measured for 50 seconds.
+Half an hour later the same link had a bad minute: packets came up to 0.95 seconds late and most of DSD128 was lost, then it was bit for bit again.
+So test a link for longer than that before relying on it.
+`--one-dac` is for a box with the only DAC in its room; see "One DAC, bit for bit".
 
 ## Behaviour worth knowing
 
@@ -569,6 +597,7 @@ It needs a network card with a PTP hardware clock.
 | `receiver/src/join.c` | Places the packets of one or more streams by timestamp. |
 | `receiver/src/rx_socket.c` | The UDP socket and its multicast groups. |
 | `receiver/src/rx_clock.c` | The time playout follows: PTP, the sender, or the packets. |
+| `receiver/src/find_card.c` | `--card`: finds a sound card of the sender by its name. |
 | `receiver/src/unicast.c` | The messages of `--from`; also used by the sender. |
 | `receiver/src/sync_servo.c` | The servo. |
 | `receiver/src/asrc.c` | The interpolator. |

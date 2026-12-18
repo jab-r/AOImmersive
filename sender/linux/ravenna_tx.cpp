@@ -101,9 +101,11 @@ public:
         std::string err;
         input_ = alsa_input_open(value, err);
         if (!input_) tx_die("--input: " + err);
+        card_ = value;
     }
 
     live_source *input() override { return input_.get(); }
+    std::string card() const override { return card_; }
 
     void start(const tx_session &s) override
     {
@@ -172,6 +174,7 @@ private:
     }
 
     std::unique_ptr<live_source> input_;
+    std::string card_;
     std::string name_;
     int fd_ = -1;
     clockid_t id_ = CLOCK_TAI;

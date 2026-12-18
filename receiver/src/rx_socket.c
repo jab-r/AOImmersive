@@ -15,6 +15,25 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <time.h>
 #include <unistd.h>
 
+#define RCVBUF (8 << 20)     /* half a second of DSD512, counted as Linux does */
+#define ENOUGH (1 << 20)     /* for a burst after a pause of the network */
+
+/* Wi-Fi delivers in bursts, and what does not fit until it is read is lost.
+ * Linux gives as much as net.core.rmem_max allows, which is little. */
+static void set_rcvbuf(int fd)
+{
+    static int told;
+    const int want = RCVBUF;
+    int got = 0;
+    socklen_t len = sizeof(got);
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+    if (told || getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &got, &len) != 0 || got >= ENOUGH) return;
+    told = 1;
+    fprintf(stderr, "ravenna-rx: the system holds only %d kB of incoming packets, too little for bursts at "
+                    "high rates; install-rx.sh raises that, or: sysctl -w net.core.rmem_max=%d\n",
+            got / 1024, RCVBUF);
+}
+
 int rx_groups_parse(struct rx_socket *s, const char *list)
 {
     s->groups = 0;
@@ -64,7 +83,7 @@ int rx_socket_open_from(struct rx_socket *s, const char *host, int port, char *w
     }
     /* Connected, the socket takes packets from this sender only. */
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    const int rcvbuf = 1 << 20, tos = 34 << 2;
+    const int tos = 34 << 2;
     if (fd < 0 || connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
         snprintf(why, why_len, "%s", strerror(errno));
         if (fd >= 0) close(fd);
@@ -72,7 +91,7 @@ int rx_socket_open_from(struct rx_socket *s, const char *host, int port, char *w
         return -1;
     }
     freeaddrinfo(ai);
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    set_rcvbuf(fd);
     setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
     want_arrival_times(fd);
     if (s->from) close(s->fd);
@@ -93,10 +112,10 @@ int rx_socket_open(struct rx_socket *s, const char *iface, int port)
         perror("socket");
         return -1;
     }
-    const int one = 1, zero = 0, rcvbuf = 1 << 20;
+    const int one = 1, zero = 0;
     setsockopt(s->fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     /* Room for every stream's packets while playout waits for its start. */
-    setsockopt(s->fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    set_rcvbuf(s->fd);
     /* Linux otherwise delivers groups that other programs joined, such as a
      * second ravenna-rx on this machine. */
     if (setsockopt(s->fd, IPPROTO_IP, IP_MULTICAST_ALL, &zero, sizeof(zero)) < 0 ||
