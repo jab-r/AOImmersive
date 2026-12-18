@@ -121,6 +121,14 @@ card_users() {
             # It may be a thread; the program is its group.
             [ -z "$pid" ] || ps -o comm= -p "$(sed -n 's/^Tgid:[[:space:]]*//p' "/proc/$pid/status")" || true
         done
+        # A program that only lists the cards, or sets their volume, holds the
+        # driver as well, and plays nothing.
+        n=$(readlink "/proc/asound/$c" | tr -dc 0-9)
+        for p in /proc/[0-9]*; do
+            # shellcheck disable=SC2010  # the links' targets are what is looked for
+            ls -l "$p/fd" 2>/dev/null | grep -q -e "/dev/snd/controlC$n\$" -e "/dev/snd/pcmC${n}D" \
+                && ps -o comm= -p "${p#/proc/}" || true
+        done
     done | sort -u | tr '\n' ' '
 }
 

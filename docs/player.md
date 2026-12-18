@@ -69,6 +69,7 @@ What the page offers then depends on how the player was installed:
 - With `install-player.sh --create-rooms`, it has a button, **Create this room**.
   It asks before it does so, because the music stops in every room for a moment: the sound cards all come from one driver, which is loaded anew to add one.
   If a program other than this player has one of the cards open, nothing is changed and the page says which program.
+  That includes one that plays nothing and only keeps the cards listed, as HQPlayer's `hqplayerd` does: stop it, make the room, and start it again.
 
 ### The helper that makes rooms
 
@@ -194,7 +195,7 @@ Not checked:
 - Music through it to speakers has not been confirmed by ear.
 - A folded file from the player through a sender to speakers, and stereo into a card whose sender has a larger layout; the tests cover the sums, not the way through the card.
 - The Rooms list with receivers on other machines; it was tried with a receiver on the same one.
-- Making a room for real: the helper was tried in a container with a stand-in for `install-tx.sh`, and the player with a stand-in for the helper. The socket, systemd starting the helper, and `install-tx.sh` run from its copy have not been run.
+- Naming a program of another account that holds a card without playing; it was tried with one of the same account.
 - The installed service on a real machine, and a machine other than the one the players of other kinds run on.
 - Apple Lossless tags and pictures, and browsers other than Firefox.
 - A library of many thousands of albums; the search reads every folder's names once at the start.
