@@ -6,6 +6,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * session announcements (Bonjour + RTSP + SDP); everything else is in
  * sender/src. */
 
+#include "coreaudio_input.hpp"
 #include "host_time.h"
 #include "tx.hpp"
 
@@ -32,12 +33,17 @@ public:
         return {
             {"domain", required_argument, nullptr, 0},
             {"no-announce", no_argument, nullptr, 0},
+            {"input", required_argument, nullptr, 0},
         };
     }
 
     const char *options_help() const override
     {
         return
+            "  --input DEVICE     send what other programs play into this loopback\n"
+            "                     device, such as \"BlackHole 16ch\"; its speakers are\n"
+            "                     those that Audio MIDI Setup names, and the layout is\n"
+            "                     stereo unless given\n"
             "  --domain N         PTP domain (default 0)\n"
             "  --no-announce      do not announce the streams over Bonjour\n"
             "\n"
@@ -45,11 +51,23 @@ public:
             "be wired to it: Wi-Fi delays PTP packets too unevenly.\n";
     }
 
+    const char *usage_line() const override
+    {
+        return "       ravenna-tx --iface IF [options] --input DEVICE\n";
+    }
+
     void set_option(const std::string &name, const char *value) override
     {
         if (name == "domain") domain_ = (int)tx_parse_int("--domain", value, 0, 127);
         else if (name == "no-announce") announce_ = false;
+        else if (name == "input") {
+            std::string err;
+            input_ = coreaudio_input_open(value, err);
+            if (!input_) tx_die("--input: " + err);
+        }
     }
+
+    live_source *input() override { return input_.get(); }
 
     void start(const tx_session &s) override
     {
@@ -119,6 +137,7 @@ public:
     }
 
 private:
+    std::unique_ptr<live_source> input_;
     int domain_ = 0;
     bool announce_ = true;
     bool heard_ = false;

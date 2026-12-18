@@ -49,10 +49,18 @@ live_feed::~live_feed()
 feed::result live_feed::read(uint8_t *out, int frames)
 {
     const uint64_t want = (uint64_t)frames;
-    const uint64_t r = read_.load(std::memory_order_relaxed);
+    uint64_t r = read_.load(std::memory_order_relaxed);
     const bool other = other_.load(std::memory_order_acquire);
     const uint64_t ended = ended_.load(std::memory_order_acquire);
-    const uint64_t have = written_.load(std::memory_order_acquire) - r;
+    uint64_t have = written_.load(std::memory_order_acquire) - r;
+
+    /* More than is needed, from an input that cannot be slowed to use it up:
+     * the oldest of it is left out. */
+    if (!src_.can_slow() && have > start_ + (uint64_t)(SLOW_ABOVE_MS * 1e-3 * f_.rate_hz) && ended != r + have) {
+        r += have - start_;
+        have = start_;
+        read_.store(r, std::memory_order_release);
+    }
 
     if (have == 0 && other) return END;
     if (!heard_.load(std::memory_order_relaxed)) {
@@ -84,7 +92,8 @@ void live_feed::put(const uint8_t *rows, uint64_t frames)
     memcpy(buf_.data() + at * row_, rows, first * row_);
     memcpy(buf_.data(), rows + first * row_, (n - first) * row_);
     written_.store(w + n, std::memory_order_release);
-    if (n < frames) lost_ += frames - n;
+    /* What an input that cannot wait gave before anybody listened is not missed. */
+    if (n < frames && (src_.can_slow() || heard_.load(std::memory_order_relaxed))) lost_ += frames - n;
 }
 
 /* Nothing but the speed of the input keeps the buffer as full as it should be. */
@@ -94,7 +103,7 @@ void live_feed::steer()
     if (heard_.load(std::memory_order_acquire)) {
         const uint64_t r = read_.load();       /* first, so that it is never ahead */
         const double over_ms = ((double)(written_.load() - r) - (double)start_) * 1e3 / f_.rate_hz;
-        slow_ = over_ms > (slow_ ? SLOW_UNTIL_MS : SLOW_ABOVE_MS);
+        slow_ = src_.can_slow() && over_ms > (slow_ ? SLOW_UNTIL_MS : SLOW_ABOVE_MS);
         ppm -= over_ms * PPM_PER_MS;
     } else {
         slow_ = false;
