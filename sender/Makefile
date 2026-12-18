@@ -23,6 +23,7 @@ ALSA ?= $(wildcard /usr/include/alsa/asoundlib.h)
 ifneq ($(strip $(ALSA)),)
 INPUT := $(BUILD)/alsa_input-alsa.o
 INPUT_LIBS := -lasound
+PLAY := $(BUILD)/ravenna-play
 else
 INPUT := $(BUILD)/alsa_input-none.o
 endif
@@ -49,8 +50,14 @@ TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 vpath %.c   src linux test $(RX)
 vpath %.cpp src linux test
 
-.PHONY: all check check-stream check-receiver check-input check-phase install clean FORCE
-all: $(BUILD)/ravenna-tx
+.PHONY: all check check-stream check-receiver check-input check-phase check-player install clean FORCE
+all: $(BUILD)/ravenna-tx $(PLAY)
+
+# What the web player (player/) plays files with; it needs a sound card.
+FILES := $(addprefix $(BUILD)/,audio_file.o m4a.o) \
+         $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o)
+$(BUILD)/ravenna-play: $(BUILD)/ravenna_play.o $(FILES)
+	$(CXX) $(LDFLAGS) $^ -o $@ -lFLAC -lasound -lm
 
 $(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/live.o $(BUILD)/host_time_linux.o \
                      $(BUILD)/ravenna_tx.o $(INPUT)
@@ -132,14 +139,18 @@ check-input: $(BUILD)/ravenna-tx $(BUILD)/card-play $(TOOLS)
 	test/input_test.sh
 	test/dsd_input_test.sh
 
+# The web player, with the sound going into a file. Needs python3.
+check-player: $(PLAY)
+	../player/test/player_test.py
+
 # Several receivers against each other, one behind a pretend Wi-Fi link. As root.
 check-phase: $(BUILD)/ravenna-tx
 	$(MAKE) -C ../receiver all build/fake-dac.so build/phase-tool
 	test/phase_test.sh
 
-install: $(BUILD)/ravenna-tx
+install: all
 	install -d $(DESTDIR)$(PREFIX)/bin
-	install -m 0755 $(BUILD)/ravenna-tx $(DESTDIR)$(PREFIX)/bin/ravenna-tx
+	install -m 0755 $(BUILD)/ravenna-tx $(PLAY) $(DESTDIR)$(PREFIX)/bin/
 
 $(BUILD):
 	@mkdir -p $(BUILD)
