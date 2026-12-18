@@ -1,0 +1,214 @@
+/*
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+*/
+#include "discover.h"
+
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+int discover_socket(void)
+{
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0), on = 1;
+    if (fd < 0) return -1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+    return fd;
+}
+
+void discover_send(int fd, const void *msg, size_t len)
+{
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all) != 0) return;
+    for (const struct ifaddrs *a = all; a; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET) continue;
+        if (!(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK)) continue;
+        struct sockaddr_in to;
+        memset(&to, 0, sizeof(to));
+        to.sin_family = AF_INET;
+        to.sin_port = htons(DISCOVER_PORT);
+        /* Nothing is done about one that fails: the next is sent soon. */
+        if ((a->ifa_flags & IFF_BROADCAST) && a->ifa_broadaddr) {
+            to.sin_addr = ((const struct sockaddr_in *)(const void *)a->ifa_broadaddr)->sin_addr;
+            (void)!sendto(fd, msg, len, MSG_DONTWAIT, (const struct sockaddr *)&to, sizeof(to));
+        }
+        if (a->ifa_flags & IFF_MULTICAST) {
+            const struct in_addr mine = ((const struct sockaddr_in *)(const void *)a->ifa_addr)->sin_addr;
+            if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mine, sizeof(mine)) != 0) continue;
+            to.sin_addr.s_addr = htonl(DISCOVER_GROUP);
+            (void)!sendto(fd, msg, len, MSG_DONTWAIT, (const struct sockaddr *)&to, sizeof(to));
+        }
+    }
+    freeifaddrs(all);
+}
+
+int discover_listen(struct in_addr on)
+{
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0), yes = 1;
+    if (fd < 0) return -1;
+    /* Every socket bound so gets what is sent to everyone. Linux shares a
+     * port between accounts with this option alone; macOS wants the second. */
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#ifdef __APPLE__
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
+#endif
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(DISCOVER_PORT);
+    if (bind(fd, (const struct sockaddr *)&a, sizeof(a)) != 0) {
+        close(fd);
+        return -1;
+    }
+    /* Without the group the broadcasts still arrive. */
+    struct ip_mreq m;
+    m.imr_multiaddr.s_addr = htonl(DISCOVER_GROUP);
+    m.imr_interface = on;
+    (void)!setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof(m));
+    return fd;
+}
+
+int discover_same_net(struct in_addr mine, struct in_addr other)
+{
+    struct ifaddrs *all = NULL;
+    int same = 0;
+    if (getifaddrs(&all) != 0) return 0;
+    for (const struct ifaddrs *a = all; a && !same; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !a->ifa_netmask) continue;
+        if (((const struct sockaddr_in *)(const void *)a->ifa_addr)->sin_addr.s_addr != mine.s_addr) continue;
+        const uint32_t mask = ((const struct sockaddr_in *)(const void *)a->ifa_netmask)->sin_addr.s_addr;
+        same = (mine.s_addr & mask) == (other.s_addr & mask);
+    }
+    freeifaddrs(all);
+    return same;
+}
+
+/* ,"key":"value" with what JSON cannot hold as it is left out. */
+static size_t put_text(char *out, size_t at, const char *key, const char *value)
+{
+    if (!value[0]) return at;
+    at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"%s\":\"", key);
+    for (const unsigned char *p = (const unsigned char *)value; *p && at + 8 < DISCOVER_MAX; p++)
+        if (*p >= 0x20 && *p != '"' && *p != '\\' && *p != 0x7F) out[at++] = (char)*p;
+    out[at++] = '"';
+    out[at] = 0;
+    return at;
+}
+
+size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
+{
+    size_t at = (size_t)snprintf(out, DISCOVER_MAX, "%s {\"receiving\":%s,\"rate\":%d,\"missing_ms\":%llu,\"up_s\":%llu",
+                                 ENDPOINT_WORD, e->receiving ? "true" : "false", e->rate_hz,
+                                 (unsigned long long)e->missing_ms, (unsigned long long)e->up_s);
+    at = put_text(out, at, "name", e->name);
+    at = put_text(out, at, "dac", e->dac);
+    at = put_text(out, at, "card", e->card);
+    at = put_text(out, at, "speakers", e->speakers);
+    at = put_text(out, at, "groups", e->groups);
+    at = put_text(out, at, "sender", e->sender);
+    at = put_text(out, at, "clock", e->clock);
+    out[at++] = '}';
+    out[at] = 0;
+    return at;
+}
+
+/* ---- The thread that says it ------------------------------------------ */
+
+static struct {
+    pthread_t        thread;
+    int              running, fd;
+    pthread_mutex_t  lock;
+    struct endpoint  fixed;
+    uint64_t         start_ns;
+    atomic_int       stop;
+    _Atomic uint64_t packet_ns;        /* 0: none yet */
+    atomic_int       rate_hz;
+    _Atomic uint64_t missing_ms;
+    atomic_int       clock;            /* index into clocks[] */
+} g = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static const char *const clocks[] = { "", "PTP", "sender", "arrival" };
+
+static uint64_t mono_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+static void *say(void *arg)
+{
+    (void)arg;
+    while (!atomic_load(&g.stop)) {
+        pthread_mutex_lock(&g.lock);
+        struct endpoint e = g.fixed;
+        pthread_mutex_unlock(&g.lock);
+        char line[DISCOVER_MAX + 1];
+        const uint64_t now = mono_ns(), last = atomic_load(&g.packet_ns);
+        e.receiving = last != 0 && now - last < 1000000000ull;
+        e.rate_hz = atomic_load(&g.rate_hz);
+        e.missing_ms = atomic_load(&g.missing_ms);
+        e.up_s = (now - g.start_ns) / 1000000000ull;
+        snprintf(e.clock, sizeof(e.clock), "%s", clocks[atomic_load(&g.clock)]);
+        discover_send(g.fd, line, endpoint_put(line, &e));
+        /* In short naps, so that stopping does not wait. */
+        for (int i = 0; i < 20 && !atomic_load(&g.stop); i++) {
+            const struct timespec nap = { 0, (long)(ENDPOINT_EVERY_NS / 20) };
+            nanosleep(&nap, NULL);
+        }
+    }
+    return NULL;
+}
+
+int announce_start(const struct endpoint *e)
+{
+    if (g.running) return 0;
+    g.fd = discover_socket();
+    if (g.fd < 0) return -1;
+    g.fixed = *e;
+    g.start_ns = mono_ns();
+    atomic_store(&g.stop, 0);
+    if (pthread_create(&g.thread, NULL, say, NULL) != 0) {
+        close(g.fd);
+        return -1;
+    }
+    g.running = 1;
+    return 0;
+}
+
+void announce_text(const struct endpoint *e)
+{
+    pthread_mutex_lock(&g.lock);
+    g.fixed = *e;
+    pthread_mutex_unlock(&g.lock);
+}
+
+void announce_packet(uint64_t at_ns)
+{
+    atomic_store_explicit(&g.packet_ns, at_ns ? at_ns : 1, memory_order_relaxed);
+}
+
+void announce_state(int rate_hz, uint64_t missing_ms, const char *clock)
+{
+    int c = 0;
+    for (int i = 1; i < (int)(sizeof(clocks) / sizeof(clocks[0])); i++)
+        if (strcmp(clock, clocks[i]) == 0) c = i;
+    atomic_store_explicit(&g.rate_hz, rate_hz, memory_order_relaxed);
+    atomic_store_explicit(&g.missing_ms, missing_ms, memory_order_relaxed);
+    atomic_store_explicit(&g.clock, c, memory_order_relaxed);
+}
+
+void announce_stop(void)
+{
+    if (!g.running) return;
+    atomic_store(&g.stop, 1);
+    pthread_join(g.thread, NULL);
+    close(g.fd);
+    g.running = 0;
+}

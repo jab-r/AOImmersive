@@ -35,6 +35,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "dsd_sync.h"
 #include "copies.h"
 #include "dac.h"
+#include "discover.h"
 #include "join.h"
 #include "rate_find.h"
 #include "rtp.h"
@@ -194,6 +195,7 @@ static void usage(const char *prog)
     fprintf(stderr,
         "usage: %s --iface IF --dac PCM --group ADDR [options]\n"
         "       %s --from HOST --dac PCM [--card NAME] [--speakers L,R] [options]\n"
+        "       %s [--iface IF] --room NAME --dac PCM [--speakers L,R] [options]\n"
         "  --iface IF           network interface carrying the stream\n"
         "  --dac PCM            %s\n"
         "  --group ADDR         IPv4 multicast group of the stream; a unicast\n"
@@ -205,8 +207,12 @@ static void usage(const char *prog)
         "                       on HOST, for an own copy of the groups, and for\n"
         "                       the time. Needs no --iface, and takes the rate\n"
         "                       from the sender\n"
-        "  --card NAME          (--from) play this sound card of the sender\n"
-        "  --speakers L,R       (--from) the DAC's channels, by the names that\n"
+        "  --room NAME          play the room of that name, a sound card of\n"
+        "                       whichever sender on this network has it. With\n"
+        "                       --iface its streams are listened for, with PTP;\n"
+        "                       without, the sender is asked for a copy of them,\n"
+        "                       as with --from. Also spelled --card\n"
+        "  --speakers L,R       (--room, --from) the DAC's channels, by the names that\n"
         "                       ravenna-tx prints. Default: all\n"
         "  --clock MODE         auto (default): PTP while it agrees with the\n"
         "                       stream, else the stream's own packets. ptp: only\n"
@@ -238,7 +244,7 @@ static void usage(const char *prog)
         "                       i.MX 8M Plus this runs on; steer that. Needs root\n"
         "  --latency-us N       the DAC's buffer length (default twice the link\n"
         "                       offset). Must be at least the link offset\n"
-        , prog, prog, dac_help, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
+        , prog, prog, prog, dac_help, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
         DEFAULT_LINK_OFFSET_MS, FROM_LINK_OFFSET_MS);
     fprintf(stderr,
         "  --dop                the stream is DSD carried as DoP (24-bit PCM with\n"
@@ -459,6 +465,10 @@ struct asking {
     int                    port;
     int                    check;        /* see whether it is still there */
     uint32_t               epoch;
+    /* Without --from the card is asked for of everyone (discover.h). */
+    int                    discover;
+    struct in_addr         addr;         /* who has it */
+    char                   names[160];   /* the speakers asked for, "L,R" */
 };
 
 static const char *card_name(const struct asking *a)
@@ -484,16 +494,32 @@ static int find_groups(struct asking *a)
                 fprintf(stderr, "\n");
                 return -1;
             }
-            const char *colon = strrchr(a->host, ':');
-            const int n = colon ? (int)(colon - a->host) : (int)strlen(a->host);
-            snprintf(a->at, sizeof(a->at), "%.*s:%d", n, a->host, a->port);
+            a->names[0] = 0;
+            for (int i = 0; i < a->req.channels; i++)
+                for (int k = 0; k < c.channels; k++)
+                    if (c.group[k].s_addr == a->req.group[i].s_addr && strlen(a->names) + UNICAST_SPEAKER + 1 < sizeof(a->names))
+                        snprintf(a->names + strlen(a->names), UNICAST_SPEAKER + 1, "%s%s", i ? "," : "", c.speaker[k]);
+            if (a->discover) {
+                char ip[INET_ADDRSTRLEN];
+                a->addr = a->find.addr;
+                inet_ntop(AF_INET, &a->addr, ip, sizeof(ip));
+                snprintf(a->at, sizeof(a->at), "%s:%d", ip, a->port);
+                fprintf(stderr, "ravenna-rx: the room %s is at %s\n", card_name(a), a->at);
+            } else {
+                const char *colon = strrchr(a->host, ':');
+                const int n = colon ? (int)(colon - a->host) : (int)strlen(a->host);
+                snprintf(a->at, sizeof(a->at), "%.*s:%d", n, a->host, a->port);
+            }
             a->host = a->at;
             card_finder_close(&a->find);
             return 0;
         }
         if (now - start_ns > 1000000000ull) {
             char say[400];
-            if (a->find.why[0])
+            if (a->discover)
+                snprintf(say, sizeof(say), "no sender on this network has a room %s%s%s",
+                         card_name(a), a->find.seen[0] ? "; there are: " : "", a->find.seen);
+            else if (a->find.why[0])
                 snprintf(say, sizeof(say), "%s: %s", a->host, a->find.why);
             else if (a->find.seen[0])
                 snprintf(say, sizeof(say), "%s has no sound card %s with --unicast; there are: %s", a->host,
@@ -516,10 +542,13 @@ static int has_moved(struct asking *a, uint64_t now_ns)
     struct unicast_card c;
     int port;
     while (a->check && card_find(&a->find, now_ns, &c, &port)) {
+        /* Asked of everyone, other senders answer too, with cards of their own. */
+        const int there = !a->discover || a->find.addr.s_addr == a->addr.s_addr;
         if (!card_is(&a->find, &c)) {
-            if (port == a->port) return 1;
+            if (port == a->port && there) return 1;
             continue;
         }
+        if (!there) return 1;          /* it has another address now */
         struct in_addr g[UNICAST_MAX_CH];
         if (port != a->port || unicast_card_pick(&c, a->speakers, g) != a->req.channels
             || memcmp(g, a->req.group, sizeof(g[0]) * (size_t)a->req.channels) != 0) return 1;
@@ -647,6 +676,7 @@ int main(int argc, char **argv)
         { "imx-pll",        required_argument, 0, 1011 },
         { "from",           required_argument, 0, 1007 },
         { "card",           required_argument, 0, 1012 },
+        { "room",           required_argument, 0, 1012 },    /* the same, by the name it has for people */
         { "speakers",       required_argument, 0, 1013 },
         { "clock",          required_argument, 0, 1008 },
         { "one-dac",        no_argument,       0, 1009 },
@@ -719,12 +749,20 @@ int main(int argc, char **argv)
         default:  usage(argv[0]); return 2;
         }
     }
+    /* A room by its name alone: whoever on the network has it is the sender.
+     * With an interface its streams are listened for; without one, on Wi-Fi,
+     * the sender is asked for a copy of them. */
+    const int wired_room = iface && !from.host && !group_s && from.find.card;
+    if (!iface && !from.host && !group_s && from.find.card && dac) {
+        from.discover = 1;
+        from.host = "the network";
+    }
     if ((!iface && !from.host) || !dac) {
         usage(argv[0]);
         return 2;
     }
-    if ((from.find.card || from.speakers) && (!from.host || group_s)) {
-        fprintf(stderr, "ravenna-rx: --card and --speakers go with --from, and instead of --group\n");
+    if ((from.find.card || from.speakers) && (group_s || (!from.host && !from.find.card))) {
+        fprintf(stderr, "ravenna-rx: --room and --speakers go instead of --group, and --speakers with --room or --from\n");
         return 2;
     }
     if (one_dac) {
@@ -745,7 +783,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (link_offset_ms == 0.0) link_offset_ms = from.host ? FROM_LINK_OFFSET_MS : DEFAULT_LINK_OFFSET_MS;
-    if ((iface2 || group2_s || skew_ms != 0.0) && (from.host || single || !group_s)) {
+    if ((iface2 || group2_s || skew_ms != 0.0) && (from.host || single || (!group_s && !wired_room))) {
         fprintf(stderr, "ravenna-rx: --iface2, --group2 and --skew-ms are for copies of the streams of --group, "
                         "and go without --from and --single\n");
         return 2;
@@ -770,13 +808,48 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: --group2 must have a multicast address for each one of --group\n");
         return 2;
     }
+    /* Say to whoever lists the receivers of this network what this one is,
+     * and already while its room is not there yet. */
+    struct endpoint me;
+    memset(&me, 0, sizeof(me));
+    if (gethostname(me.name, sizeof(me.name) - 1) != 0) me.name[0] = 0;
+    snprintf(me.dac, sizeof(me.dac), "%s", dac);
+    snprintf(me.card, sizeof(me.card), "%s", card_name(&from));
+    snprintf(me.speakers, sizeof(me.speakers), "%s", from.speakers ? from.speakers : "");
+    if (announce_start(&me) != 0) perror("ravenna-rx: cannot say that it is here (continuing)");
+
     if (from.host && !group_s) {
         from.by_name = 1;
-        from.find.host = from.host;
+        from.find.host = from.discover ? NULL : from.host;
         if (find_groups(&from) != 0) return 1;
         sk.groups = from.req.channels;
         memcpy(sk.group, from.req.group, sizeof(sk.group[0]) * (size_t)sk.groups);
+        snprintf(me.speakers, sizeof(me.speakers), "%s", from.names);
     }
+    if (wired_room) {
+        /* Ask once which streams the room's speakers are, then listen for them. */
+        struct asking look = from;
+        look.discover = look.by_name = 1;
+        look.host = "the network";
+        look.find.host = NULL;
+        look.find.fd = -1;
+        if (find_groups(&look) != 0) return 1;
+        sk.groups = look.req.channels;
+        memcpy(sk.group, look.req.group, sizeof(sk.group[0]) * (size_t)sk.groups);
+        snprintf(me.speakers, sizeof(me.speakers), "%s", look.names);
+        if (!single && rx_copies_parse(&sk, group2_s) < 0) {
+            fprintf(stderr, "ravenna-rx: --group2 must have a multicast address for each speaker\n");
+            return 2;
+        }
+    }
+    if (from.host) snprintf(me.sender, sizeof(me.sender), "%s", from.host);
+    for (int i = 0; i < sk.groups; i++) {
+        char ip[INET_ADDRSTRLEN];
+        const size_t n = strlen(me.groups);
+        if (inet_ntop(AF_INET, &sk.group[i], ip, sizeof(ip)) && n + sizeof(ip) + 1 < sizeof(me.groups))
+            snprintf(me.groups + n, sizeof(me.groups) - n, "%s%s", n ? "," : "", ip);
+    }
+    announce_text(&me);
     /* With --from the sender has already joined them, in one stream. */
     const int streams = sk.groups > 1 && !from.host ? sk.groups : 1;
     if (from.host) {
@@ -998,7 +1071,7 @@ int main(int argc, char **argv)
     fprintf(stderr,
             "ravenna-rx: %s=%s group=%s port=%d dac=%s ch=%d rate=%s "
             "link_offset_ms=%.2f latency_us=%d format=%s sync=%s\n",
-            from.host ? "from" : "iface", from.host ? from.host : iface, group_s ? group_s : from.by_name ? "(by name)" : "(unicast)", port, dac, channels,
+            from.host ? "from" : "iface", from.host ? from.host : iface, group_s ? group_s : from.by_name || wired_room ? "(by name)" : "(unicast)", port, dac, channels,
             rate_s, link_offset_ms, latency_us,
             dop ? "DoP" : "PCM",
             one_dac ? "none (one DAC)" : imx_pll_s ? "clock (i.MX audio PLL)" : sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
@@ -1058,6 +1131,9 @@ int main(int argc, char **argv)
     }
 
     while (!g_stop) {
+        announce_state(rate_ok ? rate_hz : 0, rate_hz > 0 ? lost_frames * 1000u / (uint64_t)rate_hz : 0,
+                       clock.source == RX_CLOCK_PTP ? "PTP" : clock.source == RX_CLOCK_SENDER ? "sender"
+                       : clock.source == RX_CLOCK_ARRIVAL ? "arrival" : "");
         if (open_rate) {
             int refused = 0;
             if (pcm) {
@@ -1343,6 +1419,7 @@ int main(int argc, char **argv)
             const int lead = !second || at_ns - first_ns >= COPIES_QUIET_NS;
             rtp_swap24_inplace(payload, bytes / 3);
             rx++;
+            announce_packet(at_ns);
             if (rate_ok && lead) rx_clock_packet(&clock, pkt_ts, at_ns);
             else if (one_dac) {
                 const enum dop_content c = dop_look(payload, bytes / part, channels / streams);
@@ -1677,6 +1754,7 @@ int main(int argc, char **argv)
         dac_drop(pcm);
         dac_close(pcm);
     }
+    announce_stop();
     close(sk.fd);
     free(finds);
     join_destroy(join);

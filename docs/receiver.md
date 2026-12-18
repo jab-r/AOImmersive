@@ -456,6 +456,47 @@ DSD and the higher PCM rates need a good 5 GHz connection: two channels take abo
 It needs this project's `ravenna-tx`; other makers' senders do not know it.
 Anyone on the network can ask, up to 16 receivers.
 
+### A room by its name
+
+A receiver can be told which room it is in and which of its speakers it plays, and nothing else:
+
+```sh
+ravenna-rx --room office --dac hw:CARD=DAC,DEV=0 --speakers L,R                 # on Wi-Fi
+ravenna-rx --iface eth0 --room office --dac hw:CARD=DAC,DEV=0 --speakers L,R    # wired, with PTP
+```
+
+A room is a sound card of a sender, made there with `install-tx.sh --card office`; `--card` is another spelling of `--room`.
+The receiver asks everyone on its network who has a room of that name, and every `ravenna-tx --unicast` that hears the question answers with its card: the name, the speakers and the address of each one's stream.
+The answer also says where the sender is, so neither its address, which can change, nor a name for it is needed.
+
+- Without `--iface`, from there on it is `--from` with the address found.
+  If the sender falls silent for ten seconds the receiver asks everyone again, and if the room answers from another address it stops, so that its service starts it again there.
+- With `--iface`, it listens for the streams of those speakers by multicast, on PTP time, as with `--group`; the question only spares giving their addresses.
+  It asks once, at its start.
+- While no sender has the room, the receiver goes on asking, and says to the network that it waits for it; see below.
+  The web player can then make the room.
+
+- The question is sent four times a second until it is answered, as a broadcast and to the multicast group 239.69.0.1, at UDP port 5100, on every interface; a network that drops one of the two usually passes the other.
+- It does not cross routers. A sender on another network needs `--from` with its name or address.
+- A sender answers only those on the network of its `--iface`.
+- A room's name should be on one sender only; with two, whichever answers first is played.
+- A sender of files has no card; `ravenna-tx --card NAME` gives it a room's name to be found by.
+- A firewall on the sender has to let UDP port 5100 in, besides the ports from 5104 that `--from` needs.
+
+### Seeing the receivers
+
+Every receiver, by multicast or not, says every two seconds what it is and how it is doing, to the same port and by the same two ways: its machine's name, its DAC, the room and speakers it plays or the addresses of its streams, whether packets arrive, the rate, its clock, and how much audio was missing since it started.
+One whose room no sender has says so as well, from the moment it starts.
+Nothing is sent in answer, and nothing listens unless asked to:
+
+```sh
+receiver/build/ravenna-endpoints        # a line each time one is heard
+```
+
+The web player shows the same under **Rooms**, sorted by room, with the speakers of each layout that no receiver plays, and the rooms that receivers wait for; see [`player.md`](player.md).
+What a receiver plays is decided by its own options; the sender finds the rooms out from the receivers.
+The names of the machine and its DAC are thereby told to the whole network.
+
 ### When the clock goes away
 
 Playout does not stop for want of a clock.
@@ -602,7 +643,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--dac` | ALSA playback device; on macOS see "On a Mac". It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
 | `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
 | `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
-| `--card` | With `--from`: the sound card of the sender whose programs to play. Without it and `--group`: what is sent at port 5104. |
+| `--room`, `--card` | The room to play: a sound card of the sender, by its name. Without `--from` it is looked for on this network; with `--iface` its streams are then listened for, without it the sender is asked for a copy. With `--from`: the card of that sender; without it and `--group`, what is sent at port 5104 is played. |
 | `--speakers` | With `--from`: the speakers on the DAC's channels, in order, such as `L,R`. Default: all that are sent. |
 | `--clock` | `auto` (default): `CLOCK_TAI` while it agrees with the stream, else the stream's packets. `ptp`: only `CLOCK_TAI`. `sender`: the time asked from the sender, the default with `--from`. |
 | `--port` | UDP port, default 5004. |
@@ -712,6 +753,8 @@ So test a link for longer than that before relying on it.
 | `receiver/src/rx_socket.c` | The UDP socket and its multicast groups. |
 | `receiver/src/rx_clock.c` | The time playout follows: PTP, the sender, or the packets. |
 | `receiver/src/find_card.c` | `--card`: finds a sound card of the sender by its name. |
+| `receiver/src/discover.c` | Asking everyone on the network, and saying what this receiver is; also used by the sender. |
+| `receiver/src/ravenna_endpoints.c` | `ravenna-endpoints`: lists the receivers that say so. |
 | `receiver/src/unicast.c` | The messages of `--from`; also used by the sender. |
 | `receiver/src/sync_servo.c` | The servo. |
 | `receiver/src/asrc.c` | The interpolator. |

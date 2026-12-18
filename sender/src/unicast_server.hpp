@@ -60,6 +60,8 @@ private:
     void forget_silent(uint64_t now_ns);
 
     int fd_ = -1;
+    int find_fd_ = -1;       /* hears what is asked of everyone (discover.h) */
+    in_addr if_addr_{};
     in_addr first_group_{};
     int channels_ = 0, frames_ = 0;
     std::atomic<int> rate_hz_{0};

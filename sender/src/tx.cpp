@@ -91,6 +91,7 @@ struct options {
     bool loop = false;
     bool loopback = false;
     int unicast_port = 0;    /* 0: off */
+    std::string card;        /* that receivers find it by */
     bool redundant = false;
     std::string iface2, group2;
     double seconds = 0.0;
@@ -132,6 +133,8 @@ void usage(FILE *f, const tx_platform &pf)
         "  --unicast          also serve receivers that ask for a copy of their own\n"
         "                     and for the time: `ravenna-rx --from`, for Wi-Fi\n"
         "  --unicast-port N   the UDP port they ask at (default %d; implies --unicast)\n"
+        "  --card NAME        what such receivers find this sender by, with --card NAME\n"
+        "                     (default: the sound card of --input)\n"
         "  --redundant        send every packet twice (SMPTE ST 2022-7): a receiver\n"
         "                     takes whichever copy arrives, so a packet is missed\n"
         "                     only if both are lost. The copies go to --group2\n"
@@ -174,6 +177,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"loopback", no_argument, nullptr, 'b'},
         {"unicast", no_argument, nullptr, 'u'},
         {"unicast-port", required_argument, nullptr, 'U'},
+        {"card", required_argument, nullptr, 'N'},
         {"redundant", no_argument, nullptr, 'd'},
         {"iface2", required_argument, nullptr, 'j'},
         {"group2", required_argument, nullptr, 'G'},
@@ -209,6 +213,13 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'b': o.loopback = true; break;
         case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
         case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
+        case 'N':
+            o.card = optarg;
+            if (o.card.empty() || o.card.size() >= UNICAST_NAME
+                || o.card.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+                       != std::string::npos)
+                tx_die("--card takes up to 15 letters, digits, - and _");
+            break;
         case 'd': o.redundant = true; break;
         case 'j': o.iface2 = optarg; o.redundant = true; break;
         case 'G': o.group2 = optarg; o.redundant = true; break;
@@ -723,7 +734,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     if (rtp_out_open(&out, &cfg) != 0) tx_die(std::string("RTP socket: ") + strerror(errno));
 
     unicast_server uni;
-    uni.describe(pf.card(), room);
+    uni.describe(o.card.empty() ? pf.card() : o.card, room);
     if (o.unicast_port
         && !uni.start(cfg.if_addr, o.unicast_port, cfg.first_group, channels, o.rate_hz, frames,
                       o.payload_type, o.dscp))
