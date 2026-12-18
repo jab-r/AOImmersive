@@ -47,6 +47,7 @@ flock -n 9 || no "another room is being made"
 if said=$("$LIB/sender/install-tx.sh" --card "$name" "$iface" --layout "$layout" --unicast 2>&1 9>&-); then
     echo "ok"
 else
+    printf '%s\n' "$said" >&2
     # Its last complaint says why.
     no "$(printf '%s\n' "$said" | grep '^install-tx.sh: ' | tail -n 1 | sed 's/^install-tx.sh: //' | grep . \
           || echo "install-tx.sh failed; see journalctl -u 'aoimmersive-rooms@*'")"
