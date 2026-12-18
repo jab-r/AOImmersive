@@ -28,6 +28,8 @@ struct audio_file {
     uint8_t *flac_block;
     size_t   flac_cap;
     long     block_frames, block_pos;
+    uint64_t block_at;             /* FLAC: the file's frame that the block begins with */
+    uint64_t next_at;              /* FLAC: the frame after the last one read */
     int      failed;
     int      have_info;
 };
@@ -249,6 +251,8 @@ static FLAC__StreamDecoderWriteStatus flac_write(const FLAC__StreamDecoder *d,
     }
     f->block_frames = n;
     f->block_pos = 0;
+    f->block_at = fr->header.number_type == FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER
+        ? fr->header.number.sample_number : (uint64_t)fr->header.number.frame_number * (uint64_t)n;
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
 }
 
@@ -343,7 +347,68 @@ static long read_blocks(struct audio_file *f, uint8_t *out, long frames)
         f->block_pos += n;
         done += n;
     }
+    f->next_at += (uint64_t)done;
     return done;
+}
+
+static int skip_pcm(struct audio_file *f, uint64_t frames)
+{
+    if (frames > f->left) frames = f->left;
+    const uint64_t row = (uint64_t)f->info.channels * (uint64_t)f->bytes;
+    /* In steps that fit a long, which fseek takes, whatever its size. */
+    for (uint64_t left = frames * row; left > 0; ) {
+        const long step = left > (1u << 30) ? (long)(1u << 30) : (long)left;
+        if (fseek(f->fp, step, SEEK_CUR) != 0) return -1;
+        left -= (uint64_t)step;
+    }
+    f->left -= frames;
+    return 0;
+}
+
+static int skip_flac(struct audio_file *f, uint64_t frames)
+{
+    const uint64_t to = f->next_at + frames;
+    /* Within the block that is there, nothing has to be looked for. */
+    if (f->block_frames > 0 && to >= f->block_at && to < f->block_at + (uint64_t)f->block_frames) {
+        f->block_pos = (long)(to - f->block_at);
+        f->next_at = to;
+        return 0;
+    }
+    if (f->info.frames != 0 && to >= f->info.frames) {
+        /* The end: let the decoder find it, which costs no decoding to speak of. */
+        f->block_pos = f->block_frames = 0;
+        if (!FLAC__stream_decoder_seek_absolute(f->dec, f->info.frames - 1)) return -1;
+        f->block_pos = f->block_frames;
+        f->next_at = f->info.frames;
+        return f->failed ? -1 : 0;
+    }
+    f->block_pos = f->block_frames = 0;
+    if (!FLAC__stream_decoder_seek_absolute(f->dec, to) || f->failed) return -1;
+    if (f->block_frames == 0 || to < f->block_at || to >= f->block_at + (uint64_t)f->block_frames) return -1;
+    f->block_pos = (long)(to - f->block_at);
+    f->next_at = to;
+    return 0;
+}
+
+int audio_skip(struct audio_file *f, uint64_t frames)
+{
+    if (frames == 0) return 0;
+    if (f->dec) return skip_flac(f, frames);
+    if (!f->m4a) return skip_pcm(f, frames);
+    while (frames > 0) {
+        if (f->block_pos == f->block_frames) {
+            f->block_pos = f->block_frames = 0;
+            const int rc = next_block(f);
+            if (rc < 0) return -1;
+            if (rc == 0) break;
+            continue;
+        }
+        uint64_t n = (uint64_t)(f->block_frames - f->block_pos);
+        if (n > frames) n = frames;
+        f->block_pos += (long)n;
+        frames -= n;
+    }
+    return 0;
 }
 
 struct audio_file *audio_open(const char *path, struct audio_info *info,

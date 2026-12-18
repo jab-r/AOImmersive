@@ -36,6 +36,11 @@ struct audio_file *audio_open(const char *path, struct audio_info *info,
  * or decoding error. */
 long audio_read(struct audio_file *f, uint8_t *out, long frames);
 
+/* Leave out the next `frames` frames, or all that are left if there are
+ * fewer. WAV, W64, AIFF and FLAC files are not read for it; Apple Lossless is
+ * decoded and thrown away. Returns 0, or -1 on a read or decoding error. */
+int audio_skip(struct audio_file *f, uint64_t frames);
+
 /* Damaged pieces that were replaced by silence so far (M4A only). */
 uint64_t audio_damaged(const struct audio_file *f);
 

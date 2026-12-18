@@ -263,8 +263,28 @@ static void good(const char *path, const char *what, int ch, int bits, uint32_t 
     }
     if (n < 0 || pos != FRAMES) wrong++;
     audio_close(f);
-    printf("  %s, %d-bit, %2d channels: %ld wrong samples %s\n", what, bits, ch, wrong, wrong ? "FAIL" : "ok");
-    fails += wrong != 0;
+
+    /* Leaving frames out: a few, many, none, and more than there are. */
+    static const uint32_t skips[] = { 3, 12345, 0, 31000, 1, 1000000 };
+    long wrong_after = 0;
+    f = audio_open(path, &in, err, sizeof(err));
+    pos = 0;
+    for (size_t k = 0; f && k < sizeof(skips) / sizeof(skips[0]); k++) {
+        if (audio_skip(f, skips[k]) != 0) wrong_after++;
+        pos += skips[k];
+        n = audio_read(f, o, 700);
+        if (pos >= FRAMES ? n != 0 : n != (FRAMES - pos < 700 ? (long)(FRAMES - pos) : 700)) wrong_after++;
+        const uint8_t *s = o;
+        for (long i = 0; i < n; i++, pos++)
+            for (int c = 0; c < ch; c++, s += 3)
+                if (((uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2]) != sample(c, pos, bits) << (24 - bits))
+                    wrong_after++;
+    }
+    if (!f) wrong_after++;
+    audio_close(f);
+    printf("  %s, %d-bit, %2d channels: %ld wrong samples %s, %ld after leaving some out %s\n", what, bits, ch,
+           wrong, wrong ? "FAIL" : "ok", wrong_after, wrong_after ? "FAIL" : "ok");
+    fails += wrong != 0 || wrong_after != 0;
 }
 
 /* What the compressed files hold. */
