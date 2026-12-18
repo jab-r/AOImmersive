@@ -8,7 +8,7 @@ ALL RIGHTS RESERVED
 One instance joins one Ravenna / AES67 stream, or several mono streams that become the channels of one DAC, and plays it in phase with every other receiver on the same PTP clock, for as long as the stream runs.
 
 The code is in [`../receiver/`](../receiver/).
-It is self-contained: it needs only libc and ALSA, and nothing from AOEther.
+It is self-contained: it needs only libc and ALSA, or CoreAudio on a Mac, and nothing from AOEther.
 
 **Status:** the PCM resampler, the DSD re-modulator and the servo are tested and measured as algorithms (below).
 The receiver compiles without warnings on Debian 12, 13 and unstable and on Ubuntu 22.04 and 24.04 (in containers; arm64, and x86-64 on Ubuntu 24.04).
@@ -16,6 +16,7 @@ On one machine it has played through a real USB DAC on PTP time, silence and mus
 One listener has heard it, on one stereo DAC; two real DACs have not been compared.
 It has played real streams over a wired network and over Wi-Fi into a pretend DAC that notes when each sample would be heard; see "When the hardware falls short".
 In a Debian 13 container it has received real RTP streams with ALSA recording instead of playing: one, two, three and eight mono streams came out with every sample in its place (`make check-stream`).
+On macOS it has played real streams into a loopback device, bit for bit and in sync, and music into one USB DAC; see "On a Mac".
 
 ## Why a receiver has to keep correcting
 
@@ -500,6 +501,60 @@ make            # build/ravenna-rx
 sudo make install
 ```
 
+## On a Mac
+
+`ravenna-rx` also builds on macOS, with CoreAudio in place of ALSA: `cd receiver && make`.
+It is for trying the receiver on the machine it is written on, and for listening at a desk.
+A speaker's receiver is still a Linux box, because only there is there a clock on PTP time.
+
+```sh
+receiver/build/ravenna-rx --from sender.local --dac default
+receiver/build/ravenna-rx --iface en0 --group 239.69.1.10,239.69.1.11 \
+    --dac "BlackHole 2ch" --link-offset-ms 50
+```
+
+`--dac` is the name of an output device as Audio MIDI Setup shows it, its UID, or `default`.
+A name that does not exist gets the list of those that do.
+
+What is different there:
+
+- **No PTP.**
+  macOS keeps no clock on PTP time, so the time comes from the sender (`--from`) or from the arrival of the packets, and `--clock ptp` is refused.
+  How well that keeps it in phase with other receivers is in "When the hardware falls short".
+- **The device is shared with the rest of the system.**
+  CoreAudio takes 32-bit float, which holds the stream's 24 bits exactly, but the system's volume applies and the sounds of other programs are mixed in.
+  The device is set to the stream's sample rate and left there.
+- **The device may have more channels than the stream**; the rest are silent.
+  With fewer it is refused.
+- **CoreAudio asks for audio some milliseconds before it is heard**, so a link offset below 25 ms is not worth trying.
+  The start makes up for that: what should already have been heard when CoreAudio first asks is left out of the queue.
+- **No DSD format.**
+  DoP is PCM as far as CoreAudio knows, so `--one-dac` plays DSD only with `--dsd dop`.
+- **No `--sync clock`**, and `--rt-prio` asks for the highest priority an ordinary program gets instead of a fixed one.
+- When several programs listen on one port, macOS hands each of them every group; `ravenna-rx` leaves out what it did not ask for.
+
+Verified on one MacBook Pro (M1 Max, macOS 27.2), 2026-12-18, with the sender of [`mac-sender.md`](mac-sender.md) and its test grandmaster, 20 ppm off the Mac's clock, on the same machine, playing into the BlackHole loopback device:
+
+| What | Result |
+|---|---|
+| `--from`, 48 kHz stereo, 30 s | started in phase without a correcting step; after 20 s `sync err=+2.7 us, varying by 1.4 us, trim=+20.43 ppm locked` |
+| Two mono groups, `--sync none`, 10 s recorded from the loopback | 480 000 of 480 000 frames equal to the file |
+| The sender stopped and started again at 96 kHz | followed, and locked again |
+| A 16-channel device for two channels | played |
+| `--link-offset-ms` 5 and 10 | 25 and 3 to 6 underruns in 14 s; the sender's packets came up to 6 ms after their timestamps |
+
+Then into a USB DAC with headphones (iFi GO link 2 Max, which reports 1.0 ms between CoreAudio and its output), with `--from`:
+
+| What | Result |
+|---|---|
+| A 440 Hz tone, 45 s | heard; `sync err=+6.4 us, varying by 2.9 us, trim=+17.90 ppm locked` after 30 s |
+| A 44.1 kHz file, 10 s | the DAC changed rate and played |
+| A 7.1.4 track folded to stereo by the sender, all 7 min 43 s | heard by one listener, who found nothing wrong; nothing lost, no underruns, no restarts; after the first 20 s the ten-second reports were within 30 us at worst, varying by 11 us at most, and near 1 us at the end; no sample of the fold clipped at 4 dB of headroom |
+
+Not verified: whether the delay a driver reports is right, which takes a second DAC or a recording to tell; DoP; more than two channels; a run longer than eight minutes; a sender on another machine.
+The first run with multicast groups stopped taking packets after two seconds without saying why.
+That did not happen again in eleven further runs and is not explained.
+
 ## Clock setup
 
 For the best result `ravenna-rx` reads PTP time from `CLOCK_TAI`.
@@ -544,7 +599,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | Option | Meaning |
 |---|---|
 | `--iface` | Interface the stream arrives on. |
-| `--dac` | ALSA playback device. It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
+| `--dac` | ALSA playback device; on macOS see "On a Mac". It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
 | `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
 | `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
 | `--card` | With `--from`: the sound card of the sender whose programs to play. Without it and `--group`: what is sent at port 5104. |
@@ -559,7 +614,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--dsd` | With `--one-dac`: `native` (default) plays DSD in the DAC's own DSD format, and is silent if it has none. `dop` sends it as DoP; only for a DAC that is known to take it, others play noise. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
 | `--imx-pll` | For `--sync clock`: `1` or `2`, the i.MX 8M Plus audio PLL that the DAC's clocks come from. Needs root. |
-| `--latency-us` | ALSA buffer length. Default twice the link offset, and at least 10000. Must be at least the link offset. |
+| `--latency-us` | Length of the DAC's buffer (ALSA's, or on macOS the receiver's own). Default twice the link offset, and at least 10000. Must be at least the link offset. |
 | `--dop` | The stream is DSD carried as DoP. The carrier rate is 176400 for DSD64, 352800 for DSD128, 705600 for DSD256 and so on. The DAC must accept DoP. |
 | `--rt-prio` | Run with real-time priority (1–99). Off by default. |
 
@@ -648,7 +703,8 @@ So test a link for longer than that before relying on it.
 
 | File | Purpose |
 |---|---|
-| `receiver/src/ravenna_rx.c` | Options, ALSA, start at the presentation instant, the phase readings. |
+| `receiver/src/ravenna_rx.c` | Options, start at the presentation instant, the phase readings. |
+| `receiver/src/dac.h`, `dac_alsa.c`, `dac_coreaudio.c` | The sound card as the receiver needs it, on ALSA and on CoreAudio. |
 | `receiver/src/dac_pos.c` | How much audio is ahead of the DAC, from what its driver says. |
 | `receiver/set-tai-offset.py` | Sets the kernel's TAI offset. |
 | `receiver/src/join.c` | Places the packets of one or more streams by timestamp. |

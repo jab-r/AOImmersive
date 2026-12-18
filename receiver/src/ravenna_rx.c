@@ -34,6 +34,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "dac_pos.h"
 #include "dsd_sync.h"
 #include "copies.h"
+#include "dac.h"
 #include "join.h"
 #include "rate_find.h"
 #include "rtp.h"
@@ -43,7 +44,6 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "find_card.h"
 #include "unicast.h"
 
-#include <alsa/asoundlib.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <getopt.h>
@@ -56,8 +56,13 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 #define RX_BUF_BYTES          4096
 #define MAX_CHANNELS          64
@@ -109,12 +114,27 @@ static void on_signal(int sig)
     g_stop = 1;
 }
 
+/* Only Linux keeps a clock on PTP time. Elsewhere this is the system's own
+ * idea of the time, good for telling which second it is and never played by
+ * (rx_clock.h, no_ptp). */
+#ifdef CLOCK_TAI
+#define HAVE_PTP_CLOCK 1
 static uint64_t tai_now_ns(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_TAI, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
+#else
+#define HAVE_PTP_CLOCK 0
+#define TAI_LESS_UTC_S 37
+static uint64_t tai_now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (uint64_t)(t.tv_sec + TAI_LESS_UTC_S) * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+#endif
 
 /* The machine's own crystal, which NTP does not touch. */
 static uint64_t mono_now_ns(void)
@@ -138,6 +158,32 @@ static uint64_t tai_at(uint64_t mono_ns)
     return tai;
 }
 
+static void sleep_ns(int64_t ns)
+{
+    const struct timespec wait = { (time_t)(ns / 1000000000ll), (long)(ns % 1000000000ll) };
+#ifdef __linux__
+    clock_nanosleep(CLOCK_MONOTONIC, 0, &wait, NULL);
+#else
+    nanosleep(&wait, NULL);
+#endif
+}
+
+/* Wait until the socket has something, at most so long. Returns what poll()
+ * would. */
+static int wait_readable(int fd, int64_t ns)
+{
+    const struct timespec wait = { (time_t)(ns / 1000000000ll), (long)(ns % 1000000000ll) };
+#ifdef __linux__
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    return ppoll(&pfd, 1, &wait, NULL);
+#else
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    return pselect(fd + 1, &set, NULL, NULL, &wait, NULL);
+#endif
+}
+
 static uint64_t play_now_ns(const struct rx_clock *c)
 {
     return rx_clock_at(c, mono_now_ns());
@@ -149,7 +195,7 @@ static void usage(const char *prog)
         "usage: %s --iface IF --dac PCM --group ADDR [options]\n"
         "       %s --from HOST --dac PCM [--card NAME] [--speakers L,R] [options]\n"
         "  --iface IF           network interface carrying the stream\n"
-        "  --dac PCM            ALSA playback device, e.g. hw:CARD=DAC,DEV=0\n"
+        "  --dac PCM            %s\n"
         "  --group ADDR         IPv4 multicast group of the stream; a unicast\n"
         "                       stream needs no --group. Several addresses,\n"
         "                       A,B[,C...], join mono streams: the first is the\n"
@@ -190,9 +236,9 @@ static void usage(const char *prog)
         "  --imx-pll N          (--sync clock) the DAC's clocks come from audio PLL\n"
         "                       1 (48 kHz family) or 2 (44.1 kHz family) of the\n"
         "                       i.MX 8M Plus this runs on; steer that. Needs root\n"
-        "  --latency-us N       ALSA buffer length (default twice the link\n"
+        "  --latency-us N       the DAC's buffer length (default twice the link\n"
         "                       offset). Must be at least the link offset\n"
-        , prog, prog, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
+        , prog, prog, dac_help, DEFAULT_PORT, MAX_CHANNELS, DEFAULT_CHANNELS, DEFAULT_RATE_HZ,
         DEFAULT_LINK_OFFSET_MS, FROM_LINK_OFFSET_MS);
     fprintf(stderr,
         "  --dop                the stream is DSD carried as DoP (24-bit PCM with\n"
@@ -225,28 +271,11 @@ static void usage(const char *prog)
         ONE_LINK_OFFSET_MS, SKEW_MS);
 }
 
-/* Write frames, retrying short writes. Returns frames written or a negative
- * ALSA error. */
-static snd_pcm_sframes_t write_all(snd_pcm_t *pcm, const uint8_t *p,
-                                   size_t frames, size_t row)
-{
-    snd_pcm_sframes_t total = 0;
-    for (size_t off = 0; off < frames; ) {
-        snd_pcm_sframes_t w = snd_pcm_writei(pcm, p + off * row,
-                                             (snd_pcm_uframes_t)(frames - off));
-        if (w < 0) return w;
-        if (w == 0) break;
-        off += (size_t)w;
-        total += w;
-    }
-    return total;
-}
-
-/* Everything between a received packet and ALSA. Exactly one of these is
+/* Everything between a received packet and the DAC. Exactly one of these is
  * in use: asrc (PCM, resampled), dsd (DoP, re-modulated), or neither
  * (samples passed through untouched). */
 struct out_path {
-    snd_pcm_t       *pcm;
+    struct dac      *pcm;
     int              channels;
     int              dop;      /* the stream is DoP */
     struct asrc     *asrc;
@@ -266,93 +295,7 @@ static int dop_rate(int rate_hz)
     return rate_hz >= 176400 && (rate_hz % 176400 == 0 || rate_hz % 192000 == 0);
 }
 
-/* Playout is started by us at the presentation instant, not by ALSA when
- * the buffer fills. */
-static int no_autostart(snd_pcm_t *pcm, snd_pcm_uframes_t *buf_frames)
-{
-    snd_pcm_uframes_t per_sz = 0;
-    snd_pcm_sw_params_t *sw;
-    snd_pcm_sw_params_alloca(&sw);
-    if (snd_pcm_get_params(pcm, buf_frames, &per_sz) == 0 &&
-        snd_pcm_sw_params_current(pcm, sw) == 0 &&
-        snd_pcm_sw_params_set_start_threshold(pcm, sw, *buf_frames + 1) == 0 &&
-        snd_pcm_sw_params(pcm, sw) == 0)
-        return 0;
-    fprintf(stderr, "ravenna-rx: could not disable ALSA autostart\n");
-    return -1;
-}
-
-/* Open the DAC in a DSD format of its own for DoP at rate_hz. ALSA's
- * plugins do not know DSD, so plughw: becomes hw:. Returns 0 and fills in
- * the path, or -1 if there is no such format; then nothing is open. */
-static int open_dac_dsd(const char *dac, int channels, int rate_hz, int latency_us, struct out_path *o,
-                        snd_pcm_t **pcm, snd_pcm_uframes_t *buf_frames)
-{
-    static const struct { snd_pcm_format_t f; int bytes, little; } forms[] = {
-        { SND_PCM_FORMAT_DSD_U32_BE, 4, 0 }, { SND_PCM_FORMAT_DSD_U32_LE, 4, 1 },
-        { SND_PCM_FORMAT_DSD_U16_BE, 2, 0 }, { SND_PCM_FORMAT_DSD_U16_LE, 2, 1 },
-        { SND_PCM_FORMAT_DSD_U8, 1, 0 },
-    };
-    if (strncmp(dac, "plughw:", 7) == 0) dac += 4;
-    if (snd_pcm_open(pcm, dac, SND_PCM_STREAM_PLAYBACK, 0) < 0) {
-        *pcm = NULL;
-        return -1;
-    }
-    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) {
-        const unsigned rate = (unsigned)((int64_t)rate_hz * 2 / forms[i].bytes);
-        snd_pcm_hw_params_t *hw;
-        snd_pcm_hw_params_alloca(&hw);
-        if (snd_pcm_hw_params_any(*pcm, hw) < 0 ||
-            snd_pcm_hw_params_set_format(*pcm, hw, forms[i].f) < 0 ||
-            snd_pcm_hw_params_set_channels(*pcm, hw, (unsigned)channels) < 0 ||
-            snd_pcm_hw_params_set_rate(*pcm, hw, rate, 0) < 0 ||
-            snd_pcm_set_params(*pcm, forms[i].f, SND_PCM_ACCESS_RW_INTERLEAVED, (unsigned)channels,
-                               rate, 0, (unsigned)latency_us) < 0 ||
-            no_autostart(*pcm, buf_frames) < 0)
-            continue;
-        o->bytes = forms[i].bytes;
-        o->little = forms[i].little;
-        o->per = forms[i].bytes / 2.0;
-        fprintf(stderr, "ravenna-rx: DSD%d, as %s at %u Hz\n", rate_hz / 2756,
-                snd_pcm_format_name(forms[i].f), rate);
-        return 0;
-    }
-    snd_pcm_close(*pcm);
-    *pcm = NULL;
-    return -1;
-}
-
-/* Open the DAC for S24_3LE at the stream's rate; ALSA's own resampler stays
- * off. Returns 0, or -1 with a message and *pcm NULL. `refused` is set if
- * only this rate or channel count is the trouble. */
-static int open_dac(const char *dac, int channels, int rate_hz, int latency_us, snd_pcm_t **pcm,
-                    snd_pcm_uframes_t *buf_frames, int *refused)
-{
-    *refused = 0;
-    int err = snd_pcm_open(pcm, dac, SND_PCM_STREAM_PLAYBACK, 0);
-    if (err < 0) {
-        fprintf(stderr, "ravenna-rx: snd_pcm_open(%s): %s\n", dac, snd_strerror(err));
-        *pcm = NULL;
-        return -1;
-    }
-    err = snd_pcm_set_params(*pcm, SND_PCM_FORMAT_S24_3LE, SND_PCM_ACCESS_RW_INTERLEAVED,
-                             (unsigned)channels, (unsigned)rate_hz, 0, (unsigned)latency_us);
-    if (err < 0) {
-        fprintf(stderr,
-                "ravenna-rx: %s does not accept %d ch S24_3LE at %d Hz: %s\n"
-                "  (see hardware/tier1-pi/asound.conf for a DAC that only "
-                "takes stereo or 32-bit)\n",
-                dac, channels, rate_hz, snd_strerror(err));
-        *refused = 1;
-    } else {
-        if (no_autostart(*pcm, buf_frames) == 0) return 0;
-    }
-    snd_pcm_close(*pcm);
-    *pcm = NULL;
-    return -1;
-}
-
-/* Where the next frame handed to ALSA sits on the input timeline, in input
+/* Where the next frame handed to the DAC sits on the input timeline, in input
  * frames relative to the next input frame: the group delay of whatever
  * processing is in the path, or zero. */
 static double path_offset(const struct out_path *o)
@@ -381,12 +324,12 @@ static void path_set_ratio(struct out_path *o, double ratio)
 }
 
 /* The same without any processing, and for a DAC that is open for DSD. */
-static snd_pcm_sframes_t play_direct(struct out_path *o, const uint8_t *in, size_t frames)
+static long play_direct(struct out_path *o, const uint8_t *in, size_t frames)
 {
     static uint8_t buf[(BLOCK_FRAMES + 1) * MAX_CHANNELS * 3];
     static uint8_t native[(BLOCK_FRAMES + 1) * MAX_CHANNELS * 2];
     const size_t row = (size_t)o->channels * 3;
-    snd_pcm_sframes_t total = 0;
+    long total = 0;
 
     for (size_t done = 0; done < frames; ) {
         const size_t n = frames - done < BLOCK_FRAMES ? frames - done : BLOCK_FRAMES;
@@ -395,25 +338,25 @@ static snd_pcm_sframes_t play_direct(struct out_path *o, const uint8_t *in, size
         if (in) memcpy(buf + held * row, in + done * row, n * row);
         else memset(buf + held * row, 0, n * row);
         done += n;
-        snd_pcm_sframes_t w;
+        long w;
         if (!o->dsd_out) {
-            w = write_all(o->pcm, buf, n, row);
+            w = dac_write(o->pcm, buf, n, row);
         } else {
             dop_clean(&o->enc, buf + held * row, n);
             size_t have = held + n;
             if (!o->bytes) {
-                w = write_all(o->pcm, buf, have, row);
+                w = dac_write(o->pcm, buf, have, row);
             } else {
                 o->carry = o->bytes == 4 && (have & 1);
                 have -= (size_t)o->carry;
                 memcpy(o->carried, buf + have * row, (size_t)o->carry * row);
-                w = write_all(o->pcm, native,
+                w = dac_write(o->pcm, native,
                               dop_to_native(buf, have, o->channels, o->bytes, o->little, native),
                               (size_t)(o->channels * o->bytes));
             }
         }
         if (w < 0) return w;
-        total += (snd_pcm_sframes_t)n;
+        total += (long)n;
     }
     return total;
 }
@@ -430,8 +373,8 @@ static int is_quiet(const struct out_path *o, const uint8_t *pcm, size_t frames)
 }
 
 /* Send `frames` of S24_3LE (NULL = lost audio) to the DAC through the
- * path. Returns frames written to ALSA or a negative ALSA error. */
-static snd_pcm_sframes_t play(struct out_path *o, const uint8_t *in,
+ * path. Returns frames written to the DAC or a negative error. */
+static long play(struct out_path *o, const uint8_t *in,
                               size_t frames)
 {
     static const uint8_t zeros[SYNC_CHUNK_FRAMES * MAX_CHANNELS * 3];
@@ -439,14 +382,14 @@ static snd_pcm_sframes_t play(struct out_path *o, const uint8_t *in,
     uint8_t dsd_in[SYNC_CHUNK_FRAMES * MAX_CHANNELS];
     uint8_t dsd_out[(SYNC_CHUNK_FRAMES + 4) * MAX_CHANNELS];
     const size_t ch = (size_t)o->channels, row = ch * 3;
-    snd_pcm_sframes_t total = 0;
+    long total = 0;
 
     if (o->direct) return play_direct(o, in, frames);
     for (size_t done = 0; done < frames; ) {
         size_t n = frames - done;
         if (n > SYNC_CHUNK_FRAMES / 2) n = SYNC_CHUNK_FRAMES / 2;
         const uint8_t *src = in ? in + done * row : NULL;
-        snd_pcm_sframes_t w;
+        long w;
 
         if (o->dsd) {
             /* DoP in, DoP out, DSD re-modulated in between. A packet that
@@ -460,20 +403,20 @@ static snd_pcm_sframes_t play(struct out_path *o, const uint8_t *in,
                 m = dsd_sync_process_gap(o->dsd, 2 * n, dsd_out,
                                          SYNC_CHUNK_FRAMES + 4);
             }
-            w = write_all(o->pcm, out, dop_pack(&o->enc, dsd_out, m, out),
+            w = dac_write(o->pcm, out, dop_pack(&o->enc, dsd_out, m, out),
                           row);
         } else if (o->asrc) {
             const size_t m = asrc_process_s24_3le(o->asrc, src, n, out,
                                                   SYNC_CHUNK_FRAMES + 4);
-            w = write_all(o->pcm, out, m, row);
+            w = dac_write(o->pcm, out, m, row);
         } else if (o->dop && !src) {
             /* Untouched DoP: fill lost audio with DSD silence under
              * markers that carry on from the last real frame, so the DAC
              * stays in DSD mode. */
             dop_idle(&o->enc, n, out);
-            w = write_all(o->pcm, out, n, row);
+            w = dac_write(o->pcm, out, n, row);
         } else {
-            w = write_all(o->pcm, src ? src : zeros, n, row);
+            w = dac_write(o->pcm, src ? src : zeros, n, row);
             if (o->dop && src) {
                 const uint8_t last = src[(n - 1) * row + 2];
                 o->enc.marker = (last == 0x05) ? 0xFA : 0x05;
@@ -487,17 +430,16 @@ static snd_pcm_sframes_t play(struct out_path *o, const uint8_t *in,
 }
 
 /* Start the DAC at the instant its first queued frame is due. */
-static void start_playout(snd_pcm_t *pcm, const struct rx_clock *clock, int64_t at_ns)
+static void start_playout(struct dac *pcm, const struct rx_clock *clock, int64_t at_ns)
 {
     const int64_t lead_ns = at_ns - (int64_t)play_now_ns(clock);
+    int64_t late_ns = 0;
     if (lead_ns > 0 && lead_ns <= START_LEAD_MAX_NS) {
-        const struct timespec wait = { (time_t)(lead_ns / 1000000000ll),
-                                       (long)(lead_ns % 1000000000ll) };
-        clock_nanosleep(CLOCK_MONOTONIC, 0, &wait, NULL);
+        sleep_ns(lead_ns);
+        late_ns = (int64_t)play_now_ns(clock) - at_ns;      /* the sleep overshoots */
+        if (late_ns < 0) late_ns = 0;
     }
-    const int r = snd_pcm_start(pcm);
-    if (r < 0)
-        fprintf(stderr, "ravenna-rx: snd_pcm_start: %s\n", snd_strerror(r));
+    dac_start(pcm, late_ns);
 }
 
 /* Our side of the conversation in unicast.h. */
@@ -794,6 +736,10 @@ int main(int argc, char **argv)
         if (link_offset_ms == 0.0) link_offset_ms = ONE_LINK_OFFSET_MS;
     }
     if (from.host && !clock_given) clock_mode = CLOCK_SENDER;
+    if (clock_mode == CLOCK_PTP && !HAVE_PTP_CLOCK) {
+        fprintf(stderr, "ravenna-rx: --clock ptp needs Linux: this system keeps no clock on PTP time\n");
+        return 2;
+    }
     if (clock_mode == CLOCK_SENDER && !from.host) {
         fprintf(stderr, "ravenna-rx: --clock sender needs --from\n");
         return 2;
@@ -945,6 +891,7 @@ int main(int argc, char **argv)
                   : clock_mode == CLOCK_PTP ? RX_CLOCK_PTP : RX_CLOCK_NONE, rate_hz, link_ns);
     clock.automatic = clock_mode == CLOCK_AUTO;
     clock.tai = tai_at;
+    clock.no_ptp = !HAVE_PTP_CLOCK;
     uint8_t buf[RX_BUF_BYTES];
 
     if (from.host) {
@@ -982,24 +929,22 @@ int main(int argc, char **argv)
 
     /* The DAC is opened in the main loop, once the rate is known. If it is
      * not there at all, say so now. */
-    snd_pcm_t *pcm = NULL;
-    snd_pcm_uframes_t buf_frames = 0;
-    if (follow && !from.host) {
-        const int err = snd_pcm_open(&pcm, dac, SND_PCM_STREAM_PLAYBACK, 0);
-        if (err < 0) {
-            fprintf(stderr, "ravenna-rx: snd_pcm_open(%s): %s\n", dac, snd_strerror(err));
-            return 1;
-        }
-        snd_pcm_close(pcm);
-        pcm = NULL;
-    }
+    struct dac *pcm = NULL;
+    long buf_frames = 0;
+    if (follow && !from.host && dac_probe(dac) < 0) return 1;
 
     if (rt_prio > 0) {
+#ifdef __APPLE__
+        /* No fixed priorities for a program here; this is the nearest. */
+        if (pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) != 0)
+            perror("ravenna-rx: pthread_set_qos_class_self_np (continuing)");
+#else
         struct sched_param sp = { .sched_priority = rt_prio };
         if (sched_setscheduler(0, SCHED_FIFO, &sp) < 0)
             perror("ravenna-rx: sched_setscheduler (continuing)");
         if (mlockall(MCL_CURRENT | MCL_FUTURE) < 0)
             perror("ravenna-rx: mlockall (continuing)");
+#endif
     }
 
     struct out_path path;
@@ -1020,7 +965,7 @@ int main(int argc, char **argv)
     }
     /* A stream that stops is waited for once, for half the link offset
      * (50 ms at most). The rest of the queued audio covers the network and
-     * the write to ALSA. */
+     * the write to the DAC. */
     const uint64_t hold_ns = (uint64_t)(link_offset_ms * 0.5e6);
     struct join *join = join_create(streams, channels / streams, rate_hz, hold_ns, (uint64_t)link_ns);
     uint8_t *block = malloc((size_t)BLOCK_FRAMES * (size_t)channels * 3);
@@ -1118,9 +1063,9 @@ int main(int argc, char **argv)
             if (pcm) {
                 /* With a long buffer the end of what was before is still in
                  * it, and the sender's pause is long enough to hear it out. */
-                if (one_dac && primed && aligned && !start_ns) snd_pcm_drain(pcm);
-                snd_pcm_drop(pcm);
-                snd_pcm_close(pcm);
+                if (one_dac && primed && aligned && !start_ns) dac_drain(pcm);
+                dac_drop(pcm);
+                dac_close(pcm);
                 pcm = NULL;
             }
             rate_hz = open_rate;
@@ -1132,8 +1077,12 @@ int main(int argc, char **argv)
             pcm_frames = zero_frames = quiet = 0;
             fix = 0;
             if (one_dac && want_dsd) {
-                path.dsd_out = dsd_dop ||
-                    open_dac_dsd(dac, channels, rate_hz, latency_us, &path, &pcm, &buf_frames) == 0;
+                if (!dsd_dop) {
+                    pcm = dac_open_dsd(dac, channels, rate_hz, latency_us, &buf_frames, &path.bytes,
+                                       &path.little);
+                    if (pcm) path.per = path.bytes / 2.0;
+                }
+                path.dsd_out = dsd_dop || pcm != NULL;
                 mute = !path.dsd_out;
                 if (mute)
                     fprintf(stderr, "ravenna-rx: the stream is DSD and %s has no DSD format for it; "
@@ -1144,7 +1093,7 @@ int main(int argc, char **argv)
             } else if (follow && dop && !dop_rate(rate_hz)) {
                 fprintf(stderr, "ravenna-rx: that cannot be DoP\n");
                 refused = 1;
-            } else if (open_dac(dac, channels, rate_hz, latency_us, &pcm, &buf_frames, &refused) < 0 &&
+            } else if (!(pcm = dac_open(dac, channels, rate_hz, latency_us, &buf_frames, &refused)) &&
                        !(follow && refused)) {
                 rc = 1;
                 break;
@@ -1197,7 +1146,6 @@ int main(int argc, char **argv)
                 if (from.host) heard(&from, &clock, buf, (size_t)n, at_ns);
         }
 
-        struct pollfd pfd = { .fd = sk.fd, .events = POLLIN };
         int64_t wait_ns = join_wait_ns(join, mono_now_ns());
         if (wait_ns < 0 || wait_ns > POLL_MAX_NS) wait_ns = POLL_MAX_NS;
         if (from.host) {
@@ -1210,7 +1158,6 @@ int main(int argc, char **argv)
             }
             const int64_t next = (int64_t)(from.next_ns - now);
             if (next < wait_ns) wait_ns = next > 0 ? next : 0;
-            pfd.fd = sk.fd;
         }
         if (start_ns) {
             /* Go on receiving until just before the start. */
@@ -1227,14 +1174,13 @@ int main(int argc, char **argv)
             const int64_t left = (int64_t)(read_ns - mono_now_ns());
             if (left < wait_ns) wait_ns = left > 0 ? left : 0;
         }
-        const struct timespec wait = { 0, (long)wait_ns };
-        if (ppoll(&pfd, 1, &wait, NULL) < 0) {
+        if (wait_readable(sk.fd, wait_ns) < 0) {
             if (errno == EINTR) continue;
-            perror("ppoll");
+            perror("ravenna-rx: waiting for packets");
             break;
         }
 
-        /* A phase reading: when the next sample handed to ALSA will reach
+        /* A phase reading: when the next sample handed to the DAC will reach
          * the DAC (now + queued frames) against when its timestamp says it
          * should (sampling instant + link offset). A late packet finds the
          * queue shorter by the same amount, so arrival jitter cancels.
@@ -1243,13 +1189,12 @@ int main(int argc, char **argv)
          * would spoil the learned rate for the next one. */
         if (primed && aligned && !restart && !jump && !fix && mono_now_ns() >= read_ns &&
             mono_now_ns() - wrote_ns < (uint64_t)link_ns / 2) {
-            snd_pcm_sframes_t dly = 0, avail = 0;
+            long dly = 0, avail = 0;
             read_ns = dac_pos_next_ns(&pos, mono_now_ns());
-            if (snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING &&
-                snd_pcm_avail_delay(pcm, &avail, &dly) == 0 && dly >= 0) {
+            if (dac_position(pcm, &avail, &dly) == 0) {
                 const uint64_t now_ns = play_now_ns(&clock);
                 const uint64_t ts_ns = rtp_ts_to_tai_ns(next_ts, rate_hz, now_ns);
-                const double queued = path.per * dac_pos_queued(&pos, dly, (long)buf_frames - avail);
+                const double queued = path.per * dac_pos_queued(&pos, dly, buf_frames - avail);
                 const double err_s =
                     (double)((int64_t)now_ns - (int64_t)ts_ns - link_ns) * 1e-9
                     + (queued - path_offset(&path)) / (double)rate_hz;
@@ -1576,8 +1521,8 @@ int main(int argc, char **argv)
         }
 
         if (restart) {
-            snd_pcm_drop(pcm);
-            snd_pcm_prepare(pcm);
+            dac_drop(pcm);
+            dac_prepare(pcm);
             primed = 0;
             start_ns = 0;
             path_reset(&path);
@@ -1646,13 +1591,13 @@ int main(int argc, char **argv)
          * delay, or zero without it. */
         const double first_off = path_offset(&path);
 
-        if (start_ns && (double)snd_pcm_avail(pcm) * path.per < (double)frames + 8.0) {
+        if (start_ns && (double)dac_avail(pcm) * path.per < (double)frames + 8.0) {
             /* No room left to queue more before the start. */
             start_playout(pcm, &clock, start_ns);
             start_ns = 0;
         }
 
-        snd_pcm_sframes_t w = 0;
+        long w = 0;
         if (primed && jump < 0) {
             w = play(&path, NULL, (size_t)-jump);
             jump = 0;
@@ -1662,14 +1607,9 @@ int main(int argc, char **argv)
         if (w < 0) {
             if (w == -EPIPE) {
                 underruns++;
-                snd_pcm_prepare(pcm);
-            } else {
-                int r = snd_pcm_recover(pcm, (int)w, 1);
-                if (r < 0) {
-                    fprintf(stderr, "ravenna-rx: snd_pcm_recover: %s\n",
-                            snd_strerror(r));
-                    break;
-                }
+                dac_prepare(pcm);
+            } else if (dac_recover(pcm, w) < 0) {
+                break;
             }
             primed = 0;
             start_ns = 0;
@@ -1734,8 +1674,8 @@ int main(int argc, char **argv)
                 (unsigned long long)late_copies, (unsigned long long)cp.strangers);
 
     if (pcm) {
-        snd_pcm_drop(pcm);
-        snd_pcm_close(pcm);
+        dac_drop(pcm);
+        dac_close(pcm);
     }
     close(sk.fd);
     free(finds);
