@@ -25,6 +25,9 @@ CARD_OPTIONS=/etc/modprobe.d/aoimmersive-loopback.conf
 CARD_LOAD=/etc/modules-load.d/aoimmersive-loopback.conf
 CARD_RULE=/etc/udev/rules.d/60-aoimmersive-loopback.rules
 MAX_CARDS=16
+# A copy of this script and what it installs, that only root can change: the
+# web player's helper makes rooms with it (player/room-helper.sh).
+LIB=/usr/local/lib/aoimmersive
 
 here=$(cd "$(dirname "$0")" && pwd)
 aloop="$here/../third_party/snd-aloop/aloop.c"
@@ -255,7 +258,8 @@ if [ "$action" = remove ]; then
     done
     if [ -z "$rest" ]; then
         rm -f "$UNIT" "$BIN" "$PTP_RULE"
-        rmdir "$DIR" 2>/dev/null || true
+        rm -rf "$LIB/sender" "$LIB/third_party"
+        rmdir "$LIB" "$DIR" 2>/dev/null || true
         systemctl daemon-reload
         udevadm control --reload
     fi
@@ -317,6 +321,14 @@ if [ -n "$conf" ]; then
 fi
 install -m 0755 "$here/build/ravenna-tx" "$BIN"
 install -m 0644 "$here/service/ravenna-tx@.service" "$UNIT"
+if [ "$here" != "$LIB/sender" ]; then
+    install -d "$LIB/sender/build" "$LIB/sender/service" "$LIB/sender/loopback" "$LIB/third_party/snd-aloop"
+    install -m 0755 "$here/install-tx.sh" "$LIB/sender/install-tx.sh"
+    install -m 0755 "$here/build/ravenna-tx" "$LIB/sender/build/ravenna-tx"
+    install -m 0644 "$here/service/ravenna-tx@.service" "$here/service/ravenna-tx@.conf" "$LIB/sender/service/"
+    install -m 0644 "$here/loopback/dkms.conf" "$here/loopback/Kbuild" "$LIB/sender/loopback/"
+    install -m 0644 "$aloop" "$LIB/third_party/snd-aloop/aloop.c"
+fi
 # Only root can read PTP clocks otherwise.
 echo 'SUBSYSTEM=="ptp", GROUP="audio", MODE="0640"' > "$PTP_RULE"
 udevadm control --reload

@@ -6,9 +6,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "unicast.h"
 
 /* Finds one of the sound cards of a sender by name: asks at every port that
- * install-tx.sh gives them, as each card has a ravenna-tx of its own. */
+ * install-tx.sh gives them, as each card has a ravenna-tx of its own.
+ * Without a host it asks everyone on the networks this machine is on
+ * (discover.h), and `addr` is then whoever answered last. */
 struct card_finder {
-    const char    *host;       /* HOST, or HOST:PORT to ask only there */
+    const char    *host;       /* HOST, or HOST:PORT to ask only there; NULL: everyone */
     const char    *card;       /* NULL: whichever answers at the usual port */
     int            fd;         /* -1 before the first call */
     struct in_addr addr;

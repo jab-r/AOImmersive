@@ -11,6 +11,7 @@ Needs only Python 3.8 and ravenna-play.
 """
 
 import argparse
+import collections
 import ipaddress
 import json
 import os
@@ -29,6 +30,16 @@ SOUND = ('.wav', '.w64', '.aif', '.aiff', '.aifc', '.flac', '.m4a')
 PICTURES = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}
 COVER_NAMES = ('cover', 'folder', 'front', 'album')
 SHARE = '/usr/local/share/aoimmersive/player'
+# As in receiver/src/discover.h and sender/src/speakers.cpp.
+DISCOVER_PORT = int(os.environ.get('RAVENNA_DISCOVER_PORT', '5100'))
+DISCOVER_GROUP = '239.69.0.1'
+ENDPOINT_WORD = b'aoimmersive-endpoint-1 '
+ENDPOINT_GONE_S = 7.0
+ORDER = ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Lw', 'Rw', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
+HELPER = os.environ.get('RAVENNA_ROOM_HELPER', '/run/aoimmersive-rooms.sock')
+ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
+LAYOUTS = {'9.1.6': ORDER, '7.1.6': ORDER[:8] + ORDER[10:], '7.1.4': ORDER[:8] + ORDER[10:12] + ORDER[14:],
+           '7.1': ORDER[:8], '5.1': ORDER[:6], 'quad': ['L', 'R', 'Lss', 'Rss'], 'stereo': ['L', 'R']}
 FOUND_AT_MOST = 200
 
 
@@ -382,6 +393,12 @@ class Library:
             pass
         return None
 
+    def forget(self):
+        """Read every file anew when it is next shown, whatever its date says."""
+        with self.lock:
+            self.known = {}
+            self.dirty = True
+
     def scan(self):
         """Make the list that find() looks through; it takes a while on a large library."""
         with self.lock:
@@ -439,16 +456,150 @@ def sound_cards():
     except OSError:
         names = []
     for name in names:
-        layout = None
+        layout, group = None, None
         try:
             with open('/etc/aoimmersive/ravenna-tx-%s.conf' % name, encoding='utf-8', errors='replace') as f:
                 options = ' '.join(re.findall(r'^TX_OPTIONS=(.*)$', f.read(), re.M))
             m = re.search(r'--layout[ =]([\w.]+)', options)
             layout = m.group(1) if m else 'its room file' if '--room' in options else 'stereo'
+            m = re.search(r'--group[ =]([\d.]+)', options)
+            group = m.group(1) if m else '239.69.1.10'
+            findable = '--unicast' in options
+        except OSError:
+            findable = False
+        out.append({'name': name, 'layout': layout, 'group': group, 'findable': findable})
+    return out
+
+
+# ---- The receivers on the network -----------------------------------------
+
+class Endpoints:
+    """Hears what receivers say of themselves (receiver/src/discover.h)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seen = collections.OrderedDict()      # (address, name, DAC) -> what it said last
+        self.why = ''
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if sys.platform == 'darwin':
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            s.bind(('', DISCOVER_PORT))
+        except OSError as e:
+            self.why = 'port %d: %s' % (DISCOVER_PORT, e.strerror)
+            return
+        try:                                       # without the group the broadcasts still arrive
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                         socket.inet_aton(DISCOVER_GROUP) + socket.inet_aton('0.0.0.0'))
         except OSError:
             pass
-        out.append({'name': name, 'layout': layout})
-    return out
+        threading.Thread(target=self.hear, args=(s,), daemon=True).start()
+
+    def hear(self, s):
+        while True:
+            try:
+                msg, (address, _) = s.recvfrom(2000)
+            except OSError:
+                time.sleep(0.5)
+                continue
+            if not msg.startswith(ENDPOINT_WORD) or len(msg) > 1400:
+                continue
+            try:
+                said = json.loads(msg[len(ENDPOINT_WORD):])
+                e = {'address': address, 'heard': time.monotonic()}
+                for key in ('name', 'dac', 'card', 'speakers', 'groups', 'sender', 'clock'):
+                    e[key] = str(said.get(key, ''))[:400]
+                e['receiving'] = said.get('receiving') is True
+                for key in ('rate', 'missing_ms', 'up_s'):
+                    e[key] = int(said.get(key, 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            with self.lock:
+                self.seen[(address, e['name'], e['dac'])] = e
+                while len(self.seen) > 200:
+                    self.seen.popitem(last=False)
+
+    def now(self):
+        with self.lock:
+            for key in [k for k, e in self.seen.items() if time.monotonic() - e['heard'] > ENDPOINT_GONE_S]:
+                del self.seen[key]
+            return [dict(e) for e in self.seen.values()]
+
+
+def fitting_layout(speakers):
+    """The smallest layout that has all of them; stereo if none are named."""
+    for name in ('stereo', 'quad', '5.1', '7.1', '7.1.4', '7.1.6', '9.1.6'):
+        if all(s in LAYOUTS[name] for s in speakers):
+            return name
+    return 'stereo'
+
+
+def rooms(cards, endpoints):
+    """The rooms: each sound card here with the receivers that play it and the speakers of its layout
+    that none of them plays, and each room that receivers ask for and this machine does not have."""
+    out, others, wanted = [], [], collections.OrderedDict()
+    for c in cards:
+        out.append({'name': c['name'], 'layout': c['layout'], 'speakers': LAYOUTS.get(c['layout']),
+                    'endpoints': [], 'missing': [], 'findable': bool(c.get('findable', True))})
+    for e in sorted(endpoints, key=lambda e: (e['name'], e['dac'], e['address'])):
+        shown = {k: e[k] for k in ('name', 'address', 'dac', 'receiving', 'rate', 'missing_ms', 'up_s', 'clock')}
+        shown['asks'] = bool(e['sender'])
+        shown['speakers'] = [s for s in e['speakers'].split(',') if s]
+        groups = []
+        for g in e['groups'].split(','):
+            try:
+                groups.append(int(ipaddress.IPv4Address(g)))
+            except ValueError:
+                pass
+        room = None
+        for c, r in zip(cards, out):
+            if not c['group']:
+                continue
+            first = int(ipaddress.IPv4Address(c['group']))
+            count = len(r['speakers']) if r['speakers'] else 64
+            if e['card'].lower() == c['name'].lower() or (not e['card'] and groups and first <= groups[0] < first + count):
+                room = r
+                # One that was given groups knows no names; the layout has them.
+                if not shown['speakers'] and r['speakers']:
+                    shown['speakers'] = [r['speakers'][g - first] for g in groups if 0 <= g - first < count]
+                break
+        if not shown['speakers']:
+            shown['speakers'] = [str(ipaddress.IPv4Address(g)) for g in groups]
+        if room:
+            room['endpoints'].append(shown)
+        elif e['card'] and not e['receiving']:
+            # It waits for a room that no sender has: one to be made here, perhaps.
+            wanted.setdefault(e['card'].lower(), []).append(shown)
+        else:
+            others.append(shown)
+    for r in out:
+        played = {s for e in r['endpoints'] for s in e['speakers']}
+        r['missing'] = [s for s in r['speakers'] or [] if s not in played] if r['endpoints'] else []
+    for name, waiting in wanted.items():
+        out.append({'name': name, 'layout': None, 'speakers': None, 'endpoints': waiting, 'missing': [], 'wanted': True,
+                    'findable': True, 'can_be_made': bool(ROOM_NAME.match(name)),
+                    'suggested': fitting_layout([s for e in waiting for s in e['speakers']])})
+    return {'rooms': out, 'others': others}
+
+
+def make_room(name, layout):
+    """Ask the helper of install-player.sh --create-rooms for a room. Returns '' or why not."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(600)
+            s.connect(HELPER)
+            s.sendall(('create %s %s\n' % (name, layout)).encode())
+            said = b''
+            while len(said) < 4000:
+                more = s.recv(1000)
+                if not more:
+                    break
+                said += more
+    except OSError as e:
+        return 'the helper that makes rooms does not answer: %s' % (e.strerror or e)
+    last = (said.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]
+    return '' if last == 'ok' else last.replace('error: ', '', 1) or 'the helper that makes rooms said nothing'
 
 
 def taken(card):
@@ -795,6 +946,16 @@ class Handler(BaseHTTPRequestHandler):
     def refuse(self, code, why):
         self.answer(code, {'error': why})
 
+    def state(self, have):
+        """What plays, and with each sound card the receivers that have been heard to play it."""
+        out = self.server.player.says(have)
+        out['scanning'] = self.server.library.indexing
+        if out['cards']:
+            for card, room in zip(out['cards'], rooms(out['cards'], self.server.endpoints.now())['rooms']):
+                card['receivers'] = [{'name': e['name'] or e['address'], 'speakers': e['speakers'],
+                                      'receiving': e['receiving']} for e in room['endpoints']]
+        return out
+
     def ours(self):
         if host_is_ours(self.headers.get('Host', ''), self.server.names):
             return True
@@ -816,7 +977,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.refuse(500, 'the page is missing: %s' % e.strerror)
         elif url.path == '/api/state':
             have = q.get('have', [''])[0]
-            self.answer(200, player.says(int(have) if have.isdigit() else -1))
+            self.answer(200, self.state(int(have) if have.isdigit() else -1))
+        elif url.path == '/api/rooms':
+            shown = rooms(sound_cards(), self.server.endpoints.now())
+            shown['why'] = self.server.endpoints.why
+            shown['can_make'] = os.path.exists(HELPER)
+            self.answer(200, shown)
         elif url.path == '/api/browse':
             shown = library.browse(path)
             if shown is None:
@@ -893,7 +1059,25 @@ class Handler(BaseHTTPRequestHandler):
                 player.seek(float(ask['seconds']))
             elif what == '/api/card':
                 player.choose(str(ask['name']))
+            elif what == '/api/room':
+                name, layout = str(ask['name']), str(ask['layout'])
+                if not ROOM_NAME.match(name) or layout not in LAYOUTS:
+                    raise ValueError
+                # Only a room that a receiver is waiting for, and not while this player holds a card.
+                asked = [r for r in rooms(sound_cards(), self.server.endpoints.now())['rooms'] if r.get('wanted')]
+                if name not in [r['name'] for r in asked]:
+                    self.refuse(404, 'no receiver is waiting for a room %s' % name)
+                    return
+                was = player.says(-1)['state']
+                player.pause()
+                why = make_room(name, layout)
+                if was == 'playing':
+                    player.start()
+                if why:
+                    self.refuse(409, why)
+                    return
             elif what == '/api/rescan':
+                library.forget()
                 threading.Thread(target=library.scan, daemon=True).start()
             else:
                 self.refuse(404, 'nothing here')
@@ -902,7 +1086,7 @@ class Handler(BaseHTTPRequestHandler):
             self.refuse(400, 'not understood')
             return
         library.save()
-        self.answer(200, player.says(-1))
+        self.answer(200, self.state(-1))
 
 
 class Server(ThreadingHTTPServer):
@@ -963,6 +1147,9 @@ def main():
     except OSError as e:
         sys.exit('ravenna-player: port %d: %s' % (a.port, e.strerror))
     server.library, server.player, server.page = library, player, page
+    server.endpoints = Endpoints()
+    if server.endpoints.why:
+        print('ravenna-player: the receivers of the network cannot be listed: ' + server.endpoints.why, file=sys.stderr)
     host = socket.gethostname().lower()
     server.names = {host, host.partition('.')[0], 'localhost'} | {n.lower() for n in a.name}
 

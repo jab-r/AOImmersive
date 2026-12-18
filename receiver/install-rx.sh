@@ -21,6 +21,7 @@ usage() {
     cat <<USAGE
 usage: sudo $0 [--instead-of SERVICE]... IFACE RAVENNA-RX-OPTIONS...
        sudo $0 [--instead-of SERVICE]... --from SENDER RAVENNA-RX-OPTIONS...
+       sudo $0 [--instead-of SERVICE]... --room NAME RAVENNA-RX-OPTIONS...
        sudo $0            install a new build, with the settings as they are
        sudo $0 --remove   undo all of it
 
@@ -29,10 +30,16 @@ Examples:
       --group 239.69.1.10,239.69.1.11 --link-offset-ms 25
   sudo $0 --from sender.local --card office \\
       --dac plughw:CARD=Audio,DEV=0 --one-dac
+  sudo $0 --room office --dac plughw:CARD=Audio,DEV=0 --one-dac
+  sudo $0 eth0 --room office --speakers L,R \\
+      --dac plughw:CARD=Audio,DEV=0 --link-offset-ms 25
 
 The second is for Wi-Fi: the receiver gets its own copy of the streams, and the
 time, from ravenna-tx --unicast on SENDER, and no PTP clock is installed. --card
 is the name of a sound card there; leave it out if there is only one.
+The third is the same without saying where the sender is: the receiver asks the
+network for the room, and finds it again when the sender's address changes.
+The fourth is the first with the room's name for its streams' addresses.
 
 --instead-of switches off a service that uses the same DAC, such as
 networkaudiod. Services that set the clock ($CLOCKS) are
@@ -75,7 +82,7 @@ done
 
 # Without an interface in the settings the receiver asks the sender for all.
 if [ $# -gt 0 ]; then
-    [ "$1" = --from ] && wired=0 || wired=1
+    case "$1" in --from|--card|--room) wired=0 ;; *) wired=1 ;; esac
 else
     [ -e "$CONF" ] || { usage >&2; exit 2; }
     grep -q '^IFACE=.' "$CONF" && wired=1 || wired=0
@@ -152,6 +159,9 @@ done
 sleep 3
 rc=0
 for u in $units; do
+    # A DAC can stay busy for a moment after the receiver before let go of it;
+    # the service then starts a second time by itself.
+    systemctl is-active --quiet "$u.service" || sleep 5
     if systemctl is-active --quiet "$u.service"; then echo "$u: running"
     else echo "$u: NOT running"; systemctl --no-pager --lines=8 status "$u.service" || true; rc=1; fi
 done

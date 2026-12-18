@@ -4,6 +4,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "find_card.h"
 
+#include "discover.h"
+
 #include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,14 +60,20 @@ int card_find(struct card_finder *f, uint64_t now_ns, struct unicast_card *c, in
 {
     if (now_ns >= f->next_ns) {
         f->next_ns = now_ns + ASK_NS;
-        if (f->fd < 0 && (f->fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return 0;
-        if (now_ns >= f->resolve_ns) {
+        if (f->fd < 0 && (f->fd = discover_socket()) < 0) return 0;
+        if (f->host && now_ns >= f->resolve_ns) {
             if (resolve(f) != 0) return 0;
             f->resolve_ns = now_ns + RESOLVE_NS;
         }
         uint8_t msg[UNICAST_MAX_CARD];
         const size_t len = unicast_put_find(msg, ++f->seq);
-        for (int i = 0; i < f->ports; i++) {
+        if (!f->host) {
+            /* Each sender answers from the port of its card. */
+            f->first = UNICAST_PORT;
+            f->ports = f->card ? UNICAST_PORTS : 1;
+            discover_send(f->fd, msg, len);
+        }
+        for (int i = 0; f->host && i < f->ports; i++) {
             struct sockaddr_in to;
             memset(&to, 0, sizeof(to));
             to.sin_family = AF_INET;
@@ -82,9 +90,11 @@ int card_find(struct card_finder *f, uint64_t now_ns, struct unicast_card *c, in
     while ((n = recvfrom(f->fd, msg, sizeof(msg), MSG_DONTWAIT, (struct sockaddr *)&from, &flen)) >= 0) {
         flen = sizeof(from);
         const int p = ntohs(from.sin_port);
-        if (from.sin_addr.s_addr != f->addr.s_addr || p < f->first || p >= f->first + f->ports) continue;
+        if ((f->host && from.sin_addr.s_addr != f->addr.s_addr) || p < f->first || p >= f->first + f->ports)
+            continue;
         /* A slow answer to the question before is as good. */
         if (unicast_get_card(msg, (size_t)n, c) != 0 || f->seq - c->seq > 8) continue;
+        if (!f->host) f->addr = from.sin_addr;
         note(f, c->name);
         *port = p;
         return 1;

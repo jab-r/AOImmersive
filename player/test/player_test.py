@@ -10,10 +10,12 @@ import json
 import os
 import random
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -74,8 +76,66 @@ def main():
                         '--picture', os.path.join(tmp, 'p.png'), os.path.join(tmp, 't.wav')], check=True,
                        stderr=subprocess.DEVNULL)
 
+    print('the receivers of each card')
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(HERE, '..'))
+    import ravenna_player as rp
+
+    def said(**k):
+        e = {'address': '10.0.0.9', 'name': 'box', 'dac': 'hw:0', 'card': '', 'speakers': '', 'groups': '', 'sender': '',
+             'clock': 'PTP', 'receiving': True, 'rate': 48000, 'missing_ms': 0, 'up_s': 5}
+        e.update(k)
+        return e
+    cards = [{'name': 'atmos', 'layout': '7.1.4', 'group': '239.69.2.10'}, {'name': 'den', 'layout': 'stereo', 'group': '239.69.1.10'},
+             {'name': 'odd', 'layout': 'its room file', 'group': '239.69.3.10'}, {'name': 'bare', 'layout': None, 'group': None}]
+    r = rp.rooms(cards, [said(name='front', groups='239.69.2.10,239.69.2.11'), said(name='top', groups='239.69.2.20,239.69.2.21'),
+                         said(name='wifi', card='DEN', speakers='R,L', groups='239.69.1.11,239.69.1.10', sender='10.0.0.1:5104'),
+                         said(name='far', groups='239.69.9.10'), said(name='room', groups='239.69.3.12')])
+    atmos, den, odd, bare = r['rooms']
+    check('a receiver of groups gets the names of its speakers from the layout',
+          [(e['name'], e['speakers']) for e in atmos['endpoints']] == [('front', ['L', 'R']), ('top', ['Ltr', 'Rtr'])], str(atmos))
+    check('the speakers that no receiver plays', atmos['missing'] == ['C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Ltf', 'Rtf'])
+    check('a receiver that asked for a card by name', [(e['name'], e['speakers'], e['asks']) for e in den['endpoints']]
+          == [('wifi', ['R', 'L'], True)] and den['missing'] == [])
+    check('a card with a room file shows the groups', odd['endpoints'][0]['speakers'] == ['239.69.3.12'] and odd['missing'] == [])
+    check('a card without receivers or sender', bare['endpoints'] == [] and bare['missing'] == [])
+    check('a receiver of another sender', [e['name'] for e in r['others']] == ['far'])
+    r = rp.rooms(cards, [said(name='k1', card='Kitchen', speakers='L,R', receiving=False),
+                         said(name='k2', card='kitchen', speakers='Ltf,Rtf', receiving=False),
+                         said(name='away', card='elsewhere', speakers='L', receiving=True),
+                         said(name='odd', card='Bad_Name', receiving=False)])
+    kitchen = next(x for x in r['rooms'] if x['name'] == 'kitchen')
+    check('a room that receivers wait for, with the layout that fits them',
+          kitchen.get('wanted') and kitchen['suggested'] == '7.1.4' and kitchen['can_be_made']
+          and [e['name'] for e in kitchen['endpoints']] == ['k1', 'k2'], str(kitchen))
+    check('a room of another sender is not one to make', [e['name'] for e in r['others']] == ['away'])
+    check('a name that cannot be a sound card', not next(x for x in r['rooms'] if x['name'] == 'bad_name')['can_be_made'])
+    check('the layout that fits', rp.fitting_layout([]) == 'stereo' and rp.fitting_layout(['C']) == '5.1'
+          and rp.fitting_layout(['Lw']) == '9.1.6' and rp.fitting_layout(['Ltm', 'L']) == '7.1.6')
+    check('the layouts are those of the sender', rp.LAYOUTS['7.1.6'][8:] == ['Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
+          and rp.LAYOUTS['7.1.4'][8:] == ['Ltf', 'Rtf', 'Ltr', 'Rtr'] and len(rp.LAYOUTS['9.1.6']) == 16)
+
     out = os.path.join(tmp, 'out.raw')
-    env = dict(os.environ, RAVENNA_PLAY_PACE='1')
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(('127.0.0.1', 0))
+    hear = probe.getsockname()[1]
+    probe.close()
+    # In place of the helper that makes rooms as root.
+    asked = []
+    helper = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    helper.bind(os.path.join(tmp, 'rooms.sock'))
+    helper.listen(2)
+
+    def help_them():
+        while True:
+            c, _ = helper.accept()
+            line = c.recv(200).decode().strip()
+            asked.append(line)
+            c.sendall(b'error: the sound cards are in use by: someone\n' if 'busy' in line else b'made it\nok\n')
+            c.close()
+    threading.Thread(target=help_them, daemon=True).start()
+    env = dict(os.environ, RAVENNA_PLAY_PACE='1', RAVENNA_DISCOVER_PORT=str(hear),
+               RAVENNA_ROOM_HELPER=os.path.join(tmp, 'rooms.sock'))
     server = subprocess.Popen([sys.executable, os.path.join(HERE, '../ravenna_player.py'), '--music', music,
                                '--device', 'file:FILE=%s,FORMAT=raw' % out, '--port', '0', '--bind', '127.0.0.1',
                                '--cache', os.path.join(tmp, 'cache', 'player.json'), '--play', play],
@@ -145,6 +205,42 @@ def main():
         check('finding a track', [t['title'] for t in found['tracks']] == ['Two'], str(found))
         code, found = get('/api/find?q=album')
         check('finding folders', [f['name'] for f in found['folders']] == ['Album A', 'Album B'] and not found['tracks'])
+
+        tell = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for msg in (b'aoimmersive-endpoint-1 {"receiving":true,"rate":96000,"missing_ms":3,"up_s":9,"name":"<b>box</b>",'
+                    b'"dac":"hw:9","groups":"239.69.250.1"}', b'aoimmersive-endpoint-1 {not json', b'something else',
+                    b'aoimmersive-endpoint-1 [1]', b'aoimmersive-endpoint-1 {"rate":"fast","name":"bad"}'):
+            tell.sendto(msg, ('127.0.0.1', hear))
+        time.sleep(0.3)
+        code, r = get('/api/rooms')
+        heard = [e for e in r['others'] + [e for room in r['rooms'] for e in room['endpoints']] if e['dac'] == 'hw:9']
+        check('a receiver that says it is here is listed', code == 200 and len(heard) == 1 and heard[0]['name'] == '<b>box</b>'
+              and heard[0]['rate'] == 96000 and heard[0]['receiving'] and heard[0]['speakers'] == ['239.69.250.1']
+              and heard[0]['address'] == '127.0.0.1' and r['why'] == '', str(r))
+        check('and nothing that is not such a message', all(e['name'] != 'bad' for e in r['others']))
+
+        for room in (b'testkitchen', b'testbusy'):
+            tell.sendto(b'aoimmersive-endpoint-1 {"receiving":false,"rate":0,"missing_ms":0,"up_s":3,"name":"waiter",'
+                        b'"dac":"hw:' + room + b'","card":"' + room + b'","speakers":"L,R,C"}', ('127.0.0.1', hear))
+        time.sleep(0.3)
+        code, r = get('/api/rooms')
+        want = [x for x in r['rooms'] if x.get('wanted')]
+        check('a room that a receiver waits for is offered', r['can_make'] and sorted(x['name'] for x in want)
+              == ['testbusy', 'testkitchen'] and want[0]['suggested'] == '5.1', str(want))
+        check('it is made on request', post('room', {'name': 'testkitchen', 'layout': '5.1'})[0] == 200
+              and asked == ['create testkitchen 5.1'], str(asked))
+        check('a refusal is passed on', post('room', {'name': 'testbusy', 'layout': 'stereo'})[0] == 409)
+        n = len(asked)
+        check('no room that nobody waits for, and no other name or layout',
+              post('room', {'name': 'nobody', 'layout': 'stereo'})[0] == 404
+              and post('room', {'name': 'x; rm -rf /', 'layout': 'stereo'})[0] == 400
+              and post('room', {'name': 'testkitchen', 'layout': '--help'})[0] == 400 and len(asked) == n)
+
+        code, s = post('rescan')
+        check('rescan reads the folders again', code == 200 and 'scanning' in s)
+        s = wait(lambda s: not s['scanning'])
+        code, d = get('/api/browse?path=0/Artist/Album%20A')
+        check('and shows them as before', not s['scanning'] and [t['title'] for t in d['tracks'][:3]] == ['One', 'Two', 'Ten'])
 
         print('who may ask')
         check('a request that is not JSON is refused', post('clear', kind='text/plain')[0] == 415)

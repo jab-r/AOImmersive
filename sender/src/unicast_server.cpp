@@ -4,6 +4,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "unicast_server.hpp"
 
+#include "discover.h"
 #include "host_time.h"
 #include "rtp.h"
 
@@ -72,6 +73,12 @@ bool unicast_server::start(in_addr if_addr, int port, in_addr first_group, int c
         errno = e;
         return false;
     }
+    /* Without it the card is still found by those who know this machine. */
+    if_addr_ = if_addr;
+    find_fd_ = discover_listen(if_addr);
+    if (find_fd_ < 0)
+        fprintf(stderr, "ravenna-tx: receivers cannot find this card by its name alone: port %d: %s\n",
+                DISCOVER_PORT, strerror(errno));
     thread_ = std::thread([this] { run(); });
     return true;
 }
@@ -81,7 +88,8 @@ void unicast_server::stop()
     stop_.store(true);
     if (thread_.joinable()) thread_.join();
     if (fd_ >= 0) close(fd_);
-    fd_ = -1;
+    if (find_fd_ >= 0) close(find_fd_);
+    fd_ = find_fd_ = -1;
 }
 
 void unicast_server::set_rate(int rate_hz, int frames)
@@ -115,15 +123,28 @@ void unicast_server::run()
 {
     host_make_thread_realtime(UNICAST_ASK_NS);
     while (!stop_.load()) {
-        pollfd p = {fd_, POLLIN, 0};
-        if (poll(&p, 1, 200) > 0) {
-            uint8_t msg[std::max(UNICAST_MAX_MSG, UNICAST_MAX_CARD) + 1];
+        pollfd p[2] = {{fd_, POLLIN, 0}, {find_fd_, POLLIN, 0}};
+        if (poll(p, find_fd_ >= 0 ? 2 : 1, 200) > 0) {
+            uint8_t msg[std::max({UNICAST_MAX_MSG, UNICAST_MAX_CARD, DISCOVER_MAX}) + 1];
             sockaddr_in from{};
             socklen_t flen = sizeof(from);
-            const ssize_t n = recvfrom(fd_, msg, sizeof(msg), MSG_DONTWAIT,
-                                       reinterpret_cast<sockaddr *>(&from), &flen);
-            const uint64_t at = host_now_ns();
-            if (n > 0 && from.sin_family == AF_INET) answer(msg, (size_t)n, from, at);
+            if (p[0].revents & POLLIN) {
+                const ssize_t n = recvfrom(fd_, msg, sizeof(msg), MSG_DONTWAIT,
+                                           reinterpret_cast<sockaddr *>(&from), &flen);
+                const uint64_t at = host_now_ns();
+                if (n > 0 && from.sin_family == AF_INET) answer(msg, (size_t)n, from, at);
+            }
+            if (p[1].revents & POLLIN) {
+                flen = sizeof(from);
+                const ssize_t n = recvfrom(find_fd_, msg, sizeof(msg), MSG_DONTWAIT,
+                                           reinterpret_cast<sockaddr *>(&from), &flen);
+                /* Asked of everyone: only "find" is answered, from the port of the
+                 * card, and only on the network that the streams are sent on. */
+                uint32_t seq;
+                if (n > 0 && from.sin_family == AF_INET && unicast_get_find(msg, (size_t)n, &seq) == 0
+                    && discover_same_net(if_addr_, from.sin_addr))
+                    answer(msg, (size_t)n, from, host_now_ns());
+            }
         }
         forget_silent(host_now_ns());
     }

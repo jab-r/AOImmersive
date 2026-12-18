@@ -37,6 +37,8 @@ header {
     border-bottom: 1px solid var(--line); background: var(--panel);
 }
 header nav { display: flex; gap: 4px; }
+header .pill { margin: 0; padding: 6px 14px; white-space: nowrap; }
+header .pill:disabled { color: var(--dim); cursor: default; }
 header nav button { padding: 6px 14px; border-radius: 999px; color: var(--dim); font-weight: 600; }
 header nav button[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
 #find {
@@ -78,6 +80,12 @@ main { flex: 1; overflow-y: auto; padding: 14px 16px 24px; }
 .rows .do { width: 32px; height: 32px; border-radius: 50%; color: var(--dim); flex: none; font-size: 18px; line-height: 1; }
 .rows .do:hover { background: var(--line); color: var(--text); }
 .note { color: var(--dim); padding: 24px 0; text-align: center; }
+.lack { color: var(--bad); margin: 8px 8px 0; }
+.make { margin: 10px 8px 0; color: var(--dim); }
+.make select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.make code { display: block; margin-top: 6px; color: var(--text); overflow-wrap: anywhere; }
+.make .pill { margin: 0 0 0 6px; }
+.rows span.what small { white-space: normal; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 6px; }
 
 footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); }
@@ -101,6 +109,7 @@ footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8
     .album { flex-direction: column; align-items: flex-start; }
     .rows .time { display: none; }
     #find { max-width: none; }
+    header { flex-wrap: wrap; }
 }
 </style>
 </head>
@@ -109,8 +118,10 @@ footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8
     <nav role="tablist">
         <button id="tab-music" role="tab" aria-selected="true">Music</button>
         <button id="tab-queue" role="tab" aria-selected="false">Queue</button>
+        <button id="tab-rooms" role="tab" aria-selected="false">Rooms</button>
     </nav>
     <input id="find" type="search" placeholder="Find albums and tracks" aria-label="Find albums and tracks">
+    <button id="rescan" class="pill" title="Read the folders of music again">Rescan</button>
 </header>
 <main><div class="wrap" id="view"></div></main>
 <footer>
@@ -139,7 +150,7 @@ footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8
 'use strict';
 const $ = id => document.getElementById(id);
 const view = $('view');
-let tab = 'music';           // or 'queue'
+let tab = 'music';           // or 'queue', 'rooms'
 let folder = '';             // the folder shown
 let queue = [];
 let state = { state: 'stopped', position: 0, current: null, version: -1, error: '' };
@@ -230,7 +241,7 @@ function open(path) {
 }
 function route() {
     const h = location.hash;
-    tab = h === '#queue' ? 'queue' : 'music';
+    tab = h === '#queue' ? 'queue' : h === '#rooms' ? 'rooms' : 'music';
     if (tab === 'music') folder = h.slice(2).split('/').map(decodeURIComponent).join('/');
     show();
     document.querySelector('main').scrollTop = 0;
@@ -312,11 +323,75 @@ function showQueue() {
         el('ul', { class: 'rows' }, ...rows));
 }
 
+/* ---- Rooms: the sound cards and the receivers that play them ---- */
+
+function endpointRow(e) {
+    const rate = e.rate ? (Number.isInteger(e.rate / 1000) ? e.rate / 1000 : (e.rate / 1000).toFixed(1)) + ' kHz' : '';
+    const how = e.receiving ? ['receiving', rate, e.clock ? 'clock: ' + e.clock : null]
+                            : ['waiting for the sender'];
+    if (e.missing_ms) how.push((e.missing_ms >= 1000 ? (e.missing_ms / 1000).toFixed(1) + ' s' : e.missing_ms + ' ms') + ' missing');
+    return el('li', { class: e.receiving ? '' : 'bad' },
+        el('span', { class: 'what' },
+            el('b', {}, (e.name || e.address) + (e.speakers.length ? ' · ' + e.speakers.join(', ') : '')),
+            el('small', {}, [e.dac, e.address, e.receiving ? (e.asks ? 'asks the sender' : 'multicast') : null, ...how].filter(Boolean).join(' · '))),
+        el('span', { class: 'time' }, e.up_s ? 'up ' + clock(e.up_s) : ''));
+}
+/* A room that receivers wait for and this machine does not have. */
+let making = '';
+function wantedRoom(r, canMake) {
+    if (!r.can_be_made)
+        return el('p', { class: 'lack' }, 'This name cannot be a room here: small letters and digits, 15 at most, a letter first.');
+    const layouts = ['stereo', 'quad', '5.1', '7.1', '7.1.4', '7.1.6', '9.1.6'];
+    const pick = el('select', { 'aria-label': 'Layout of ' + r.name }, ...layouts.map(l => el('option', { value: l, selected: l === r.suggested }, l)));
+    const command = el('code', {});
+    const say = () => { command.textContent = 'sudo sender/install-tx.sh --card ' + r.name + ' IFACE --layout ' + pick.value + ' --unicast'; };
+    pick.addEventListener('change', say);
+    say();
+    if (!canMake)
+        return el('p', { class: 'make' }, 'To make it, with ', pick, ' on the sender, where IFACE is its network interface: ', command);
+    const go = el('button', { class: 'pill main', disabled: making === r.name }, making === r.name ? 'Making…' : 'Create this room');
+    go.addEventListener('click', async () => {
+        if (!confirm('Create the room ' + r.name + ' (' + pick.value + ')?\n\nThe music stops in every room for a moment while it is made.')) return;
+        making = r.name;
+        go.disabled = true;
+        go.textContent = 'Making…';
+        await ask('room', { name: r.name, layout: pick.value });
+        making = '';
+        if (tab === 'rooms') showRooms();
+    });
+    return el('p', { class: 'make' }, 'Layout ', pick, ' ', go);
+}
+async function showRooms() {
+    let d;
+    try {
+        d = await get('/api/rooms');
+    } catch (e) {
+        view.replaceChildren(el('p', { class: 'note' }, e.message));
+        return;
+    }
+    if (tab !== 'rooms') return;
+    const out = [];
+    for (const r of d.rooms) {
+        out.push(el('h2', {}, r.name + ' · ' + (r.wanted ? 'not on this sender yet' : r.layout || 'no sender')));
+        if (r.endpoints.length) out.push(el('ul', { class: 'rows' }, ...r.endpoints.map(endpointRow)));
+        else out.push(el('p', { class: 'note' }, 'No receiver has been heard from.'));
+        if (r.missing.length) out.push(el('p', { class: 'lack' }, 'No receiver plays: ' + r.missing.join(', ')));
+        if (!r.findable) out.push(el('p', { class: 'lack' }, 'Receivers cannot find this room by its name: its sender runs without --unicast.'));
+        if (r.wanted) out.push(wantedRoom(r, d.can_make));
+    }
+    if (d.others.length) out.push(el('h2', {}, 'Other receivers'), el('ul', { class: 'rows' }, ...d.others.map(endpointRow)));
+    if (d.why) out.push(el('p', { class: 'lack' }, 'The receivers cannot be listed: ' + d.why));
+    if (!out.length) out.push(el('p', { class: 'note' }, 'No sound card and no receiver here yet.'));
+    view.replaceChildren(...out);
+}
+
 function show() {
     $('tab-music').setAttribute('aria-selected', tab === 'music');
     $('tab-queue').setAttribute('aria-selected', tab === 'queue');
+    $('tab-rooms').setAttribute('aria-selected', tab === 'rooms');
     const text = $('find').value.trim();
     if (tab === 'queue') return showQueue();
+    if (tab === 'rooms') return showRooms();
     return text ? showFound(text) : showMusic();
 }
 
@@ -324,7 +399,7 @@ function show() {
 
 function playing() { return queue.find(t => t.id === state.current) || null; }
 function take(said) {
-    const before = state.current, was = state.version;
+    const before = state.current, was = state;
     if (said.queue) queue = said.queue;
     state = said;
     heard = performance.now();
@@ -333,13 +408,23 @@ function take(said) {
     $('warning').hidden = !said.warning;
     const cards = said.cards || [];
     const key = JSON.stringify(cards);
-    if ($('card').dataset.key !== key) {
+    if ($('card').dataset.key !== key && document.activeElement !== $('card')) {
         $('card').dataset.key = key;
-        $('card').replaceChildren(...cards.map(c => el('option', { value: c.name },
-            c.name + ' · ' + (c.layout || 'no sender'))));
+        /* Each card with the receivers that have been heard to play it. */
+        $('card').replaceChildren(...cards.map(c => {
+            const who = (c.receivers || []).map(r => r.name + (r.speakers.length ? ' (' + r.speakers.join(', ') + ')' : '')
+                                                         + (r.receiving ? '' : ', waiting'));
+            return el('option', { value: c.name }, c.name + ' · ' + (c.layout || 'no sender') + ' — '
+                                                   + (who.length ? who.join('; ') : 'no receiver heard'));
+        }));
     }
     if (document.activeElement !== $('card')) $('card').value = said.card;
-    $('to').hidden = cards.length < 2 && !(cards.length === 1 && cards[0].name !== said.card);
+    $('to').hidden = !cards.length;
+    if (was.scanning !== said.scanning) {
+        $('rescan').disabled = !!said.scanning;
+        $('rescan').textContent = said.scanning ? 'Reading…' : 'Rescan';
+        if (was.scanning && !said.scanning && tab === 'music') show();
+    }
     const t = playing();
     $('title').textContent = t ? t.title : 'Nothing is playing';
     $('sub').textContent = t ? [t.artist, t.album, kind(t)].filter(Boolean).join(' · ') : '';
@@ -359,7 +444,7 @@ function take(said) {
     $('length').textContent = t ? clock(t.seconds) || '–' : '0:00';
     $('tab-queue').textContent = queue.length ? 'Queue (' + queue.length + ')' : 'Queue';
     tick();
-    if (before !== state.current || was !== state.version) {
+    if (before !== state.current || was.version !== state.version) {
         if (tab === 'queue') showQueue();
         else for (const li of view.querySelectorAll('.rows li[data-path]')) li.classList.toggle('now', !!t && li.dataset.path === t.path);
     }
@@ -383,6 +468,8 @@ async function poll() {
 
 $('tab-music').onclick = () => open(folder);
 $('tab-queue').onclick = () => { location.hash = '#queue'; };
+$('rescan').onclick = () => { ask('rescan'); };
+$('tab-rooms').onclick = () => { location.hash = '#rooms'; };
 window.addEventListener('hashchange', route);
 $('toggle').onclick = () => ask(state.state === 'playing' ? 'pause' : 'play');
 $('previous').onclick = () => ask('previous');
@@ -397,6 +484,10 @@ route();
 poll();
 setInterval(poll, 1000);
 setInterval(tick, 250);
+setInterval(() => {
+    /* Not while a layout is being chosen there. */
+    if (tab === 'rooms' && !making && !view.contains(document.activeElement)) showRooms();
+}, 2000);
 </script>
 </body>
 </html>

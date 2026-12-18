@@ -12,13 +12,16 @@
 # linux_stream_test.sh.
 #
 # FROM=1 has the receiver ask for its own copy (--from, --unicast).
+# FROM=find has it find the sender by the name of a room alone (--room), with
+# nothing said of where it is; the interface must then be on a network.
+# ROOM=1 has it ask for the room's streams by that name, and listen for them.
 #
 # REDUNDANT=1 has the sender send every packet twice (--redundant), which the
 # receiver must notice without being told. REDUNDANT=only gives the receiver
 # groups where nothing arrives and the copies as --group2, so that all it
 # plays comes from the copies.
 #
-# usage: [RESTARTS_OK=1] [FROM=1] [REDUNDANT=1|only] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
+# usage: [RESTARTS_OK=1] [FROM=1|find] [ROOM=1] [REDUNDANT=1|only] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
 
 set -eu
 
@@ -33,9 +36,11 @@ tx="$here/build"
 rx="$here/../receiver/build"
 tmp=$(mktemp -d)
 pid=
+ears=
 # shellcheck disable=SC2317  # called by trap
 cleanup() {
     [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    [ -z "$ears" ] || kill "$ears" 2>/dev/null || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT INT TERM
@@ -65,17 +70,40 @@ done
 
 "$tx/rtp-check" gen "$tmp/noise.wav" "$channels" "$rate" "$seconds" 24
 addr=$(ip -4 -o addr show dev "$iface" | awk '{ sub(/\/.*/, "", $4); print $4; exit }')
-"$rx/ravenna-rx" ${FROM:+--from "$addr:5198"} --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
-    --link-offset-ms "$offset" --latency-us $((offset * 2000)) ${copies:+--group2 "$copies"} 2> "$tmp/rx.log" &
+"$rx/ravenna-endpoints" > "$tmp/here.log" &
+ears=$!
+if [ "${FROM:-}" = find ]; then
+    # It asks before the sender is there, and must find it when it comes.
+    "$rx/ravenna-rx" --room find-test --dac rec --sync none \
+        --link-offset-ms "$offset" --latency-us $((offset * 2000)) 2> "$tmp/rx.log" &
+elif [ -n "${ROOM:-}" ]; then
+    "$rx/ravenna-rx" --iface "$iface" --room find-test --dac rec --rate "$rate" --sync none \
+        --link-offset-ms "$offset" --latency-us $((offset * 2000)) 2> "$tmp/rx.log" &
+else
+    "$rx/ravenna-rx" ${FROM:+--from "$addr:5198"} --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
+        --link-offset-ms "$offset" --latency-us $((offset * 2000)) ${copies:+--group2 "$copies"} 2> "$tmp/rx.log" &
+fi
 pid=$!
 sleep 0.5
-"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 ${FROM:+--unicast-port 5198} \
+[ "${FROM:-}" = find ] || [ -n "${ROOM:-}" ] && port=5119 || port=5198
+named=${FROM:-${ROOM:-}}
+"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 ${named:+--unicast-port $port --card find-test} \
     --group 239.69.252.1 --ttl 0 --loopback ${REDUNDANT:+--redundant} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 || true
 sleep 1
-kill "$pid"
-wait "$pid" || true
+kill "$pid" "$ears"
+wait "$pid" "$ears" 2>/dev/null || true
 pid=
 rc=0
+if [ "${FROM:-}" = find ] || [ -n "${ROOM:-}" ]; then
+    grep "the room find-test is at $addr:5119" "$tmp/rx.log" || rc=1
+    grep -q '"card":"find-test"' "$tmp/here.log" || { echo "the receiver did not say which room it plays"; rc=1; }
+fi
+# What the receiver said of itself while it played.
+if ! grep -q '"receiving":true,"rate":'"$rate"'.*"dac":"rec"' "$tmp/here.log"; then
+    echo "the receiver did not say that it is here and receiving:"
+    tail -2 "$tmp/here.log"
+    rc=1
+fi
 "$tx/rtp-check" rec "$tmp/rec.raw" "$channels" $((rate * seconds)) \
     ${RESTARTS_OK:+restarts-ok} || rc=$?
 if [ -n "${REDUNDANT:-}" ]; then

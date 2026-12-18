@@ -7,9 +7,9 @@ PREFIX  ?= /usr/local
 BUILD    := build
 INCLUDES := -Isrc
 CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c src/clock_imxpll.c src/join.c \
-            src/rx_clock.c src/unicast.c src/dac_pos.c src/rate_find.c src/copies.c
+            src/rx_clock.c src/unicast.c src/dac_pos.c src/rate_find.c src/copies.c src/discover.c
 HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/clock_imxpll.h src/join.h \
-            src/rx_clock.h src/unicast.h src/dac_pos.h src/rate_find.h src/copies.h
+            src/rx_clock.h src/unicast.h src/dac_pos.h src/rate_find.h src/copies.h src/discover.h
 
 # The sound card: ALSA on Linux (libasound2-dev), CoreAudio on macOS.
 ifeq ($(shell uname -s),Darwin)
@@ -21,10 +21,14 @@ DAC_LIBS := -lasound
 endif
 
 .PHONY: all check check-stream install clean
-all: $(BUILD)/ravenna-rx
+all: $(BUILD)/ravenna-rx $(BUILD)/ravenna-endpoints
+
+# Lists the receivers on this network.
+$(BUILD)/ravenna-endpoints: src/ravenna_endpoints.c src/discover.c src/discover.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_endpoints.c src/discover.c -o $@ -pthread
 
 $(BUILD)/ravenna-rx: src/ravenna_rx.c src/rx_socket.c src/rx_socket.h src/find_card.c src/find_card.h $(DAC) src/dac.h $(CORE) $(HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c src/rx_socket.c src/find_card.c $(DAC) $(CORE) -o $@ $(DAC_LIBS) -lm
+	$(CC) $(CFLAGS) $(INCLUDES) src/ravenna_rx.c src/rx_socket.c src/find_card.c $(DAC) $(CORE) -o $@ $(DAC_LIBS) -lm -pthread
 
 # The tests are portable C and need no audio hardware; they also build and
 # run on macOS. sync-bench and dsd-bench reproduce the figures in docs/receiver.md.
@@ -96,9 +100,9 @@ check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si53
 	$(BUILD)/sync-bench
 	$(BUILD)/dsd-bench
 
-install: $(BUILD)/ravenna-rx
+install: all
 	install -d $(DESTDIR)$(PREFIX)/bin
-	install -m 0755 $(BUILD)/ravenna-rx $(DESTDIR)$(PREFIX)/bin/ravenna-rx
+	install -m 0755 $(BUILD)/ravenna-rx $(BUILD)/ravenna-endpoints $(DESTDIR)$(PREFIX)/bin/
 
 $(BUILD):
 	@mkdir -p $(BUILD)

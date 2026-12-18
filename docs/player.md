@@ -30,6 +30,7 @@ The page is then at `http://NAME-OF-THE-MACHINE:8090`, now and after every boot.
 | `--card NAME` | the sound card to play into, until another is chosen on the page | `ravenna` |
 | `--port N` | of the web page | 8090 |
 | `--user NAME` | the account the player runs as, which must be able to read the music | the one that calls `sudo` |
+| `--create-rooms` | let the page make a room that receivers wait for; see [The helper that makes rooms](#the-helper-that-makes-rooms) | off |
 
 The settings are in `/etc/aoimmersive/ravenna-player.conf`, an option of `ravenna-player` and its value on each line.
 `sudo player/install-player.sh` without folders installs a newer build and keeps them, and `--remove` undoes the installation.
@@ -44,6 +45,7 @@ player/ravenna_player.py --music /srv/music
 ## The page
 
 **Music** shows the folders as they are on the disk, and the search field finds folders and tracks by the words of their names and of the folders they are in.
+**Rescan** reads the folders again, for music that was added, changed or taken away since the player started; the button says "Reading…" until it is done.
 A folder with tracks in it is shown as an album, with **Play**, **Play next** and **Add to queue**.
 Choosing a track plays the album from that track on; the **+** beside it adds only that track to the end of the queue.
 
@@ -53,7 +55,36 @@ A track is played by choosing it, moved with the arrows and taken out with **×*
 The bar at the bottom has what is playing, previous, play or pause, next, and the place in the track, which can be dragged.
 Previous goes to the start of the track first, and to the track before it within the first three seconds.
 
-On a machine with several cards of `install-tx.sh`, **Plays to** below that chooses the card, and so the room; each is shown with the layout of its sender.
+**Rooms** shows each room with the receivers that play it: the machine and its DAC, the speakers, whether packets arrive and at which rate, its clock, and how much audio has been missing.
+A room is a sound card of this machine with its sender.
+Under a room whose layout is known it also names the speakers that no receiver plays.
+Receivers say this of themselves every two seconds, to everyone on their network; one that has not been heard for seven seconds is taken off the list.
+See "A room by its name" and "Seeing the receivers" in [`receiver.md`](receiver.md).
+
+A receiver is put in a room when it is installed, with `--room NAME --speakers L,R`.
+If no sender has a room of that name, the receiver waits, and the room appears here as "not on this sender yet", with the receivers that wait for it and the smallest layout that has their speakers.
+What the page offers then depends on how the player was installed:
+
+- Without more, it shows the command that makes the room on the sender.
+- With `install-player.sh --create-rooms`, it has a button, **Create this room**.
+  It asks before it does so, because the music stops in every room for a moment: the sound cards all come from one driver, which is loaded anew to add one.
+  If a program other than this player has one of the cards open, nothing is changed and the page says which program.
+
+### The helper that makes rooms
+
+Making a room adds a sound card and a service, which needs root's rights, and the player has none.
+`--create-rooms` therefore installs a helper beside it: `room-helper`, which systemd starts as root for each request at a socket that only the player's account can open.
+It can be asked one thing, to make a room of a given name and layout, on the network of the rooms there are.
+The name can have small letters and digits only, the layout must be one of the seven, and the room must not be there yet.
+The player in turn asks only for a room that a receiver is waiting for at that moment.
+The helper runs a copy of `install-tx.sh` that only root can change, which `install-tx.sh` leaves in `/usr/local/lib/aoimmersive` each time it is run; run it once after an update, so that the copy is the new one.
+
+Since the page has no password, anyone on the network who can reach it can make a room that a receiver asks for, 16 at most, and a receiver's request can be forged by anyone on the network.
+Rooms are removed with `sudo sender/install-tx.sh --card NAME --remove`, not from the page.
+
+**Plays to** below that chooses the sound card, and so the room.
+Each card is shown with the layout of its sender and the receivers that have been heard to play it, with their speakers, such as "office · stereo — desk (L, R)".
+A receiver belongs to the card that its own options name, so the choice is among cards, not among single receivers.
 The music goes on in the other room from the same place, and the choice is kept for the next start.
 
 Title, artist, album and track number come from the tags of FLAC and Apple Lossless files.
@@ -126,10 +157,12 @@ The page speaks to the player in JSON, and another remote control can do the sam
 
 | Request | Body | Does |
 |---|---|---|
-| `GET /api/state?have=N` | | what plays, the place in seconds, and the queue if it is not version N |
+| `GET /api/state?have=N` | | what plays, the place in seconds, the cards with their receivers, and the queue if it is not version N |
 | `GET /api/browse?path=P` | | the folders and tracks of a folder; `P` is empty for the list of music folders |
 | `GET /api/find?q=WORDS` | | folders and tracks, 200 at most |
 | `GET /api/cover?path=P` | | the picture of a folder or of a track's folder |
+| `GET /api/rooms` | | the rooms with the receivers heard on the network, the rooms that receivers wait for, and the receivers of other senders |
+| `POST /api/room` | `name`, `layout` | make a room that a receiver waits for, if the helper is installed |
 | `POST /api/add` | `paths`, `how`: `now`, `next` or `end`, `start` | queue files or whole folders; `now` replaces the queue and plays, from the track `start` if given |
 | `POST /api/play` | `id`, or nothing | play a track of the queue, or go on |
 | `POST /api/pause`, `stop`, `next`, `previous` | | |
@@ -138,7 +171,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `POST /api/move` | `id`, `to` | put a track of the queue at another place |
 | `POST /api/remove` | `id` | |
 | `POST /api/clear` | | empty the queue |
-| `POST /api/rescan` | | read the folders again for the search |
+| `POST /api/rescan` | | read the folders and files again |
 
 A path begins with the number of the music folder, as in `0/Artist/Album/01 Song.flac`.
 
@@ -160,6 +193,8 @@ Not checked:
 
 - Music through it to speakers has not been confirmed by ear.
 - A folded file from the player through a sender to speakers, and stereo into a card whose sender has a larger layout; the tests cover the sums, not the way through the card.
+- The Rooms list with receivers on other machines; it was tried with a receiver on the same one.
+- Making a room for real: the helper was tried in a container with a stand-in for `install-tx.sh`, and the player with a stand-in for the helper. The socket, systemd starting the helper, and `install-tx.sh` run from its copy have not been run.
 - The installed service on a real machine, and a machine other than the one the players of other kinds run on.
 - Apple Lossless tags and pictures, and browsers other than Firefox.
 - A library of many thousands of albums; the search reads every folder's names once at the start.

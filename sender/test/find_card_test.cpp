@@ -3,15 +3,19 @@ Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 /* A receiver looks for a sound card by name among two senders on this machine,
- * as ravenna-rx --from HOST --card NAME does. */
+ * as ravenna-rx --from HOST --card NAME does, and without a host, by asking
+ * everyone on the network, as ravenna-rx --card NAME does. */
 #include "unicast_server.hpp"
 
 extern "C" {
+#include "discover.h"
 #include "find_card.h"
 }
 #include "host_time.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -26,7 +30,8 @@ static void check(const char *what, bool ok)
 }
 
 /* The port of the card, or 0 after half a second. */
-static int look(const char *host, const char *name, unicast_card &c, std::string *seen = nullptr)
+static int look(const char *host, const char *name, unicast_card &c, std::string *seen = nullptr,
+                in_addr *at = nullptr)
 {
     card_finder f{};
     f.host = host;
@@ -39,6 +44,7 @@ static int look(const char *host, const char *name, unicast_card &c, std::string
         else usleep(1000);
     }
     if (seen) *seen = f.seen;
+    if (at) *at = f.addr;
     card_finder_close(&f);
     return found;
 }
@@ -73,6 +79,54 @@ int main()
                                                      && (seen == "ravenna atmos" || seen == "atmos ravenna"));
     check("no name: the usual port", look("127.0.0.1", nullptr, c) == UNICAST_PORT);
     check("a port given", look("127.0.0.1:5107", nullptr, c) == UNICAST_PORT + 3);
+
+    /* Without a host: on a network that this machine is on, if there is one. */
+    in_addr net{};
+    ifaddrs *all = nullptr;
+    if (getifaddrs(&all) == 0) {
+        for (const ifaddrs *i = all; i && !net.s_addr; i = i->ifa_next)
+            if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP)
+                && (i->ifa_flags & IFF_BROADCAST) && !(i->ifa_flags & IFF_LOOPBACK))
+                net = reinterpret_cast<const sockaddr_in *>(i->ifa_addr)->sin_addr;
+        freeifaddrs(all);
+    }
+    if (!net.s_addr) {
+        printf("  %-58s %s\n", "asking everyone", "left out: this machine is on no network");
+    } else {
+        unicast_server e, f;
+        e.describe("find-test-a", {"L", "R"});
+        f.describe("find-test-b", {"L", "R", "C"});
+        if (!e.start(net, UNICAST_PORT + 12, g1, 2, 48000, 48, 98, 34) || !f.start(net, UNICAST_PORT + 13, g2, 3, 48000, 48, 98, 34)) {
+            perror("ports on the network");
+            return 1;
+        }
+        in_addr at{};
+        check("asking everyone: a card by its name, and where it is",
+              look(nullptr, "find-test-b", c, nullptr, &at) == UNICAST_PORT + 13 && c.channels == 3 && at.s_addr == net.s_addr);
+        check("asking everyone: the other one", look(nullptr, "FIND-TEST-A", c) == UNICAST_PORT + 12 && c.channels == 2);
+        check("asking everyone: no such card, the others are named",
+              look(nullptr, "find-test-c", c, &seen) == 0 && seen.find("find-test-a") != std::string::npos
+                  && seen.find("find-test-b") != std::string::npos);
+        check("asking everyone: a sender on another network keeps quiet", look(nullptr, "atmos", c) == 0);
+        check("the same network", discover_same_net(net, net) && !discover_same_net(net, me) && !discover_same_net(me, net));
+    }
+    endpoint here{};
+    snprintf(here.name, sizeof(here.name), "a \"box\"\\\n");
+    snprintf(here.speakers, sizeof(here.speakers), "L,R");
+    here.rate_hz = 48000;
+    here.receiving = 1;
+    here.missing_ms = 12;
+    char line[DISCOVER_MAX + 1];
+    const size_t len = endpoint_put(line, &here);
+    check("what a receiver says of itself",
+          len == strlen(line) && std::string(line) == ENDPOINT_WORD " {\"receiving\":true,\"rate\":48000,\"missing_ms\":12,"
+                                                      "\"up_s\":0,\"name\":\"a box\",\"speakers\":\"L,R\"}");
+    memset(&here, 'x', sizeof(here));
+    here.name[sizeof(here.name) - 1] = here.dac[sizeof(here.dac) - 1] = here.card[sizeof(here.card) - 1] = 0;
+    here.speakers[sizeof(here.speakers) - 1] = here.groups[sizeof(here.groups) - 1] = 0;
+    here.sender[sizeof(here.sender) - 1] = here.clock[sizeof(here.clock) - 1] = 0;
+    here.receiving = here.rate_hz = 0;
+    check("the longest fits a packet", endpoint_put(line, &here) <= DISCOVER_MAX && line[strlen(line) - 1] == '}');
 
     uint8_t m[UNICAST_MAX_CARD];
     unicast_card full{}, d;

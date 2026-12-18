@@ -182,6 +182,9 @@ The streams carry it as DoP, bit for bit, at any rate up to DSD2048.
 
 `--unicast` also serves `ravenna-rx --from`: receivers that ask, on UDP port 5104 (`--unicast-port`), get their own copy of the channels they name, and the time.
 The multicast streams go out as before.
+Such a sender also answers receivers that ask the whole network for its sound card by name, at UDP port 5100, so they need be told only the room: `ravenna-rx --room office`.
+A sender of files is found by the name given with `--card NAME`.
+`install-tx.sh` leaves a copy of itself and of what it installs in `/usr/local/lib/aoimmersive`, with which the web player's helper can make a room that receivers ask for; see [`player.md`](player.md).
 See [`receiver.md`](receiver.md), "When the hardware falls short".
 
 ### Every packet twice

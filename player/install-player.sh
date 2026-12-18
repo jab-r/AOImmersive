@@ -13,13 +13,15 @@ CONF=$DIR/ravenna-player.conf
 UNIT=/etc/systemd/system/ravenna-player.service
 BIN=/usr/local/bin
 SHARE=/usr/local/share/aoimmersive/player
+LIB=/usr/local/lib/aoimmersive
+ROOMS=/etc/systemd/system/aoimmersive-rooms
 
 here=$(cd "$(dirname "$0")" && pwd)
 play="$here/../sender/build/ravenna-play"
 
 usage() {
     cat <<EOF
-usage: sudo $0 [--card NAME] [--port N] [--user NAME] FOLDER...
+usage: sudo $0 [--card NAME] [--port N] [--user NAME] [--create-rooms] FOLDER...
        sudo $0              again, to install a newer build
        sudo $0 --remove     undo all of it
 
@@ -28,6 +30,10 @@ FOLDER      where the music is; several may be given
 --port      of the web page (default: 8090)
 --user      the account the player runs as, which must be able to read the
             music (default: the one that calls sudo)
+--create-rooms
+            let the page make a room that receivers ask for and this machine
+            does not have: a helper that runs as root, and that only the
+            player can ask, for that one thing
 EOF
 }
 
@@ -40,12 +46,14 @@ card=ravenna
 port=8090
 user=${SUDO_USER:-}
 remove=0
+rooms=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --card) [ $# -ge 2 ] || { usage >&2; exit 2; }; card=$2; shift 2 ;;
         --port) [ $# -ge 2 ] || { usage >&2; exit 2; }; port=$2; shift 2 ;;
         --user) [ $# -ge 2 ] || { usage >&2; exit 2; }; user=$2; shift 2 ;;
         --remove) remove=1; shift ;;
+        --create-rooms) rooms=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
         -*) usage >&2; exit 2 ;;
@@ -55,9 +63,10 @@ done
 [ "$(id -u)" -eq 0 ] || die "run it with sudo"
 
 if [ "$remove" -eq 1 ]; then
-    systemctl disable --now ravenna-player.service 2>/dev/null || true
+    systemctl disable --now ravenna-player.service aoimmersive-rooms.socket 2>/dev/null || true
     rm -f "$UNIT" "$CONF" "$BIN/ravenna-player" "$BIN/ravenna-play" "$SHARE/index.html"
-    rmdir "$SHARE" "${SHARE%/*}" "$DIR" 2>/dev/null || true
+    rm -f "$ROOMS.socket" "$ROOMS@.service" "$LIB/room-helper" /run/aoimmersive-rooms.sock
+    rmdir "$SHARE" "${SHARE%/*}" "$LIB" "$DIR" 2>/dev/null || true
     rm -rf /var/cache/aoimmersive-player
     systemctl daemon-reload
     echo "removed: the web player"
@@ -101,8 +110,26 @@ if [ $# -gt 0 ]; then
         for f in "$@"; do echo "--music $f"; done
     } > "$CONF"
     sed "s|@USER@|$user|" "$here/ravenna-player.service" > "$UNIT"
+    if [ "$rooms" -eq 1 ]; then
+        sed "s|@USER@|$user|" "$here/aoimmersive-rooms.socket" > "$ROOMS.socket"
+    else
+        systemctl disable --now aoimmersive-rooms.socket 2>/dev/null || true
+        rm -f "$ROOMS.socket" "$ROOMS@.service" "$LIB/room-helper"
+    fi
+fi
+# The helper, if it was asked for now or before.
+if [ -e "$ROOMS.socket" ]; then
+    install -d "$LIB"
+    install -m 0755 "$here/room-helper.sh" "$LIB/room-helper"
+    install -m 0644 "$here/aoimmersive-rooms@.service" "$ROOMS@.service"
+    [ -x "$LIB/sender/install-tx.sh" ] \
+        || echo "install-player.sh: to make rooms, run sender/install-tx.sh once more: it leaves a copy of itself for that" >&2
 fi
 systemctl daemon-reload
+if [ -e "$ROOMS.socket" ]; then
+    systemctl enable aoimmersive-rooms.socket
+    systemctl restart aoimmersive-rooms.socket
+fi
 systemctl enable ravenna-player.service
 systemctl restart ravenna-player.service
 
