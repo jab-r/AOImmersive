@@ -37,6 +37,10 @@ ENDPOINT_WORD = b'aoimmersive-endpoint-1 '
 ENDPOINT_GONE_S = 7.0
 ORDER = ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Lw', 'Rw', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
 HELPER = os.environ.get('RAVENNA_ROOM_HELPER', '/run/aoimmersive-rooms.sock')
+# Where each card's sender reads how much headroom a mix gets; see docs/player.md.
+LEVEL_DIR = os.environ.get('RAVENNA_LEVEL_DIR', '/run/aoimmersive')
+LEVELS = (None, 9.0, 6.0, 3.0, 0.0)      # None: the automatic one, which cannot clip
+LEVEL = 3.0                              # until the user says another
 ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
 LAYOUTS = {'9.1.6': ORDER, '7.1.6': ORDER[:8] + ORDER[10:], '7.1.4': ORDER[:8] + ORDER[10:12] + ORDER[14:],
            '7.1': ORDER[:8], '5.1': ORDER[:6], 'quad': ['L', 'R', 'Lss', 'Rss'], 'stereo': ['L', 'R']}
@@ -613,6 +617,59 @@ def taken(card):
 
 # ---- What is playing ------------------------------------------------------
 
+class Levels:
+    """The headroom that a mix into each card gets: remembered here, and said to the card's sender in a file."""
+
+    def __init__(self, remember):
+        self.remember = remember
+        self.lock = threading.Lock()
+        self.said = {}
+        try:
+            with open(remember, encoding='utf-8') as f:
+                kept = json.load(f)
+            self.said = {str(k): v for k, v in kept.items() if v in LEVELS}
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def of(self, card):
+        return self.said.get(card, LEVEL)
+
+    def can(self):
+        return os.access(LEVEL_DIR, os.W_OK)
+
+    def tell(self, cards):
+        """Write what each sender is to read, where it is not there yet."""
+        with self.lock:
+            for name in cards:
+                path = os.path.join(LEVEL_DIR, 'level-' + name)
+                want = self.of(name)
+                text = '' if want is None else '%g\n' % want
+                try:
+                    try:
+                        with open(path, encoding='utf-8') as f:
+                            if f.read() == text:
+                                continue
+                    except OSError:
+                        pass
+                    with open(path + '.new', 'w', encoding='utf-8') as f:
+                        f.write(text)
+                    os.chmod(path + '.new', 0o644)
+                    os.replace(path + '.new', path)
+                except OSError:
+                    pass
+
+    def set(self, card, db, cards):
+        with self.lock:
+            self.said[card] = db
+            try:
+                os.makedirs(os.path.dirname(self.remember), exist_ok=True)
+                with open(self.remember, 'w', encoding='utf-8') as f:
+                    json.dump(self.said, f)
+            except OSError:
+                pass
+        self.tell(cards)
+
+
 class Player:
     """The queue, and the one ravenna-play that plays from it."""
 
@@ -950,6 +1007,9 @@ class Handler(BaseHTTPRequestHandler):
         """What plays, and with each sound card the receivers that have been heard to play it."""
         out = self.server.player.says(have)
         out['scanning'] = self.server.library.indexing
+        levels = self.server.levels
+        levels.tell([c['name'] for c in out['cards']])
+        out['level'] = {'db': levels.of(out['card']), 'can': bool(out['card']) and levels.can()}
         if out['cards']:
             for card, room in zip(out['cards'], rooms(out['cards'], self.server.endpoints.now())['rooms']):
                 card['receivers'] = [{'name': e['name'] or e['address'], 'speakers': e['speakers'],
@@ -1059,6 +1119,16 @@ class Handler(BaseHTTPRequestHandler):
                 player.seek(float(ask['seconds']))
             elif what == '/api/card':
                 player.choose(str(ask['name']))
+            elif what == '/api/level':
+                db = ask['db']
+                db = None if db is None else float(db)
+                card = player.says(-1)['card']
+                if db not in LEVELS or not card:
+                    raise ValueError
+                if not self.server.levels.can():
+                    self.refuse(409, 'the level is said to the sender in %s, which this player cannot write' % LEVEL_DIR)
+                    return
+                self.server.levels.set(card, db, [c['name'] for c in sound_cards()])
             elif what == '/api/room':
                 name, layout = str(ask['name']), str(ask['layout'])
                 if not ROOM_NAME.match(name) or layout not in LAYOUTS:
@@ -1142,12 +1212,15 @@ def main():
 
     library = Library(a.music, os.path.realpath(play), cache)
     player = Player(os.path.realpath(play), a.device, a.card, os.path.join(os.path.dirname(cache), 'card'))
+    levels = Levels(os.path.join(os.path.dirname(cache), 'levels'))
+    levels.tell([c['name'] for c in sound_cards()])
     try:
         server = Server((a.bind, a.port), Handler)
     except OSError as e:
         sys.exit('ravenna-player: port %d: %s' % (a.port, e.strerror))
     server.library, server.player, server.page = library, player, page
     server.endpoints = Endpoints()
+    server.levels = levels
     if server.endpoints.why:
         print('ravenna-player: the receivers of the network cannot be listed: ' + server.endpoints.why, file=sys.stderr)
     host = socket.gethostname().lower()

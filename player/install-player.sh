@@ -117,6 +117,12 @@ if [ $# -gt 0 ]; then
         rm -f "$ROOMS.socket" "$ROOMS@.service" "$LIB/room-helper"
     fi
 fi
+if [ $# -eq 0 ]; then
+    # The service file of this version, for the account it had.
+    user=$(sed -n 's/^User=//p' "$UNIT")
+    [ -n "$user" ] || die "$UNIT names no account; give the folders again"
+    sed "s|@USER@|$user|" "$here/ravenna-player.service" > "$UNIT"
+fi
 # The helper, if it was asked for now or before.
 if [ -e "$ROOMS.socket" ]; then
     install -d "$LIB"
