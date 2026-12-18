@@ -8,7 +8,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *   audio-dump list PATH...          every track with its format and speakers
  *   audio-dump mix ROOMFILE LAYOUT SECONDS PATH...
  *                                    interleaved L24 as sent to each speaker
- *                                    of the room, on stdout
+ *                                    of the room, on stdout; with
+ *                                    AUDIO_DUMP_HEADROOM=dB, a mix gets that
+ *                                    in place of the automatic headroom
  *   audio-dump raw SECONDS PATH...   interleaved L24 in file channel order,
  *                                    on stdout; 0 seconds means everything */
 
@@ -16,6 +18,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "player.hpp"
 #include "speakers.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -63,7 +66,11 @@ int main(int argc, char **argv)
     for (const auto &n : plan.notes) fprintf(stderr, "%s\n", n.c_str());
     if (!cfg.correction.empty()) fprintf(stderr, "audio-dump: without the room correction\n");
     if (mixed) fprintf(stderr, "level %+.2f dB\n", plan.level_db);
-    mixer mix(plan.rows, tracks[0].info.channels);
+    /* AUDIO_DUMP_HEADROOM: the dB that a mix gets in place of the automatic headroom. */
+    static fold_level level;
+    if (const char *h = getenv("AUDIO_DUMP_HEADROOM")) level.headroom_db.store(atof(h));
+    mixer mix(plan.rows, tracks[0].info.channels, plan.spare_db, &level);
+    double lowered = 0.0;
     for (const auto &t : tracks) {
         if (!raw) {
             std::string sp;
@@ -84,6 +91,7 @@ int main(int argc, char **argv)
                 uint8_t *to[64];
                 for (size_t r = 0; r < room.size(); r++) to[r] = one[r];
                 mix.run(b.data(), (int)n, to);
+                lowered = std::max(lowered, level.lowered_db.load());
                 for (long i = 0; i < n; i++)
                     for (size_t r = 0; r < room.size(); r++) fwrite(one[r] + i * 3, 1, 3, stdout);
             } else if (fwrite(b.data(), (size_t)in.channels * 3, (size_t)n, stdout) != (size_t)n) return 1;
@@ -99,5 +107,6 @@ int main(int argc, char **argv)
         }
     }
     if (mixed) fprintf(stderr, "clipped %llu\n", (unsigned long long)mix.clipped());
+    if (mixed && lowered > 0.0) fprintf(stderr, "turned down by %.1f dB for a peak\n", lowered);
     return 0;
 }

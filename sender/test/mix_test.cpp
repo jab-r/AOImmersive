@@ -157,6 +157,72 @@ int main(int argc, char **argv)
     m2.run(in.data(), 2, out);
     check("overload clips and is counted", get(&o0[0]) == 8388607 && get(&o0[3]) == -8388608 && m2.clipped() == 2);
 
+    /* A fold whose headroom is given back: 7.1.4 in stereo, in packets of 48. */
+    {
+        mix_plan fold;
+        mix_make(none, layout_speakers("7.1.4"), layout_speakers("stereo"), fold, err);
+        check("the automatic headroom is what can be given back", std::fabs(fold.spare_db + fold.level_db) < 1e-9 && fold.spare_db > 13.0);
+        const int F = 48, P = 3000;
+        std::vector<uint8_t> music((size_t)F * P * 36), a((size_t)F * P * 3), b(a), a2(a), b2(a);
+        /* Quiet music, with one burst of every channel at full scale. */
+        uint32_t r = 7;
+        for (int i = 0; i < F * P; i++)
+            for (int ch = 0; ch < 12; ch++) {
+                r = r * 1664525u + 1013904223u;
+                const bool burst = i >= F * 1000 + 17 && i < F * 1000 + 40;
+                put(&music[((size_t)i * 12 + (size_t)ch) * 3], burst ? 8388607 : (int32_t)(r >> 12) % 400000 - 200000);
+            }
+        auto play = [&](mixer &mx, std::vector<uint8_t> &l, std::vector<uint8_t> &rr, int from, int to) {
+            for (int k = from; k < to; k++) {
+                uint8_t *o[2] = {&l[(size_t)k * F * 3], &rr[(size_t)k * F * 3]};
+                mx.run(&music[(size_t)k * F * 36], F, o);
+            }
+        };
+        fold_level lv;
+        mixer plain(fold.rows, 12), same(fold.rows, 12, fold.spare_db, &lv);
+        play(plain, a, b, 0, P);
+        play(same, a2, b2, 0, P);
+        check("with nothing asked for, a fold is as it was, bit for bit", a == a2 && b == b2 && same.clipped() == plain.clipped());
+
+        lv.headroom_db.store(3.0);
+        mixer up(fold.rows, 12, fold.spare_db, &lv);
+        play(up, a2, b2, 0, 990);
+        double gain = 0;
+        for (int i = F * 900; i < F * 990; i++) gain += (double)get(&a2[(size_t)i * 3]) / get(&a[(size_t)i * 3]) / (F * 90);
+        printf("  3 dB of headroom in place of %.1f: %+.2f dB\n", fold.spare_db, 20 * std::log10(gain));
+        check("less headroom is that much louder", std::fabs(20 * std::log10(gain) - (fold.spare_db - 3.0)) < 0.05
+              && lv.lowered_db.load() == 0.0);
+        play(up, a2, b2, 990, 2000);
+        bool smooth = true;
+        int32_t top = 0;
+        for (int i = F * 1000; i < F * 1001; i++) top = std::max(top, std::abs(get(&a2[(size_t)i * 3])));
+        for (int i = F * 990 + 1; i < F * 1000 + 17; i++)    /* no step in the level before the burst */
+            smooth &= std::abs(get(&a2[(size_t)i * 3]) - get(&a2[(size_t)(i - 1) * 3])) < 2000000;
+        gain = 0;
+        for (int i = F * 1900; i < F * 2000; i++) gain += (double)get(&a2[(size_t)i * 3]) / get(&a[(size_t)i * 3]) / (F * 100);
+        printf("  after a burst at full scale: %+.2f dB, top %d, lowered by %.1f dB\n", 20 * std::log10(gain), top, lv.lowered_db.load());
+        check("a peak that would clip does not, and turns the level down for good", up.clipped() == 0 && top > 8300000
+              && smooth && std::fabs(20 * std::log10(gain)) < 0.05 && std::fabs(lv.lowered_db.load() - (fold.spare_db - 3.0)) < 0.05);
+        /* A second of silence, and it starts afresh. */
+        std::vector<uint8_t> hush((size_t)F * 36, 0), sink((size_t)F * 3);
+        uint8_t *o[2] = {sink.data(), sink.data()};
+        for (int k = 0; k < 1001; k++) up.run(hush.data(), F, o);
+        play(up, a2, b2, 2000, 3000);
+        gain = 0;
+        for (int i = F * 2900; i < F * 3000; i++) gain += (double)get(&a2[(size_t)i * 3]) / get(&a[(size_t)i * 3]) / (F * 100);
+        check("after a second of silence the level is back", std::fabs(20 * std::log10(gain) - (fold.spare_db - 3.0)) < 0.05);
+        lv.headroom_db.store(NAN);
+        play(up, a2, b2, 2000, 2002);
+        play(up, a2, b2, 2002, 2100);
+        bool back = true;
+        for (int i = F * 2002; i < F * 2100; i++) back &= std::abs(get(&a2[(size_t)i * 3]) - get(&a[(size_t)i * 3])) <= 2;
+        check("and asked for no more, it is the automatic one again", back);
+        mixer fixed({{{0, 0.5}, {1, 0.5}}}, 2, 0.0, &lv);
+        lv.headroom_db.store(0.0);
+        fixed.run(in.data(), 2, out);
+        check("a level that a room file set is left alone", get(&o0[0]) >= 8388606 && get(&o0[0]) <= 8388607);
+    }
+
     printf("mix-test: %s\n", fails ? "FAIL" : "ALL PASS");
     return fails != 0;
 }

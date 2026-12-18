@@ -180,6 +180,8 @@ The streams carry it as DoP, bit for bit, at any rate up to DSD2048.
 
 ### Receivers on Wi-Fi
 
+A sender of a sound card reads the headroom that a mix gets from `/run/aoimmersive/level-CARD`, if the web player has put it there (`--level-file` names another file); see "Mix headroom" in [`player.md`](player.md).
+
 `--unicast` also serves `ravenna-rx --from`: receivers that ask, on UDP port 5104 (`--unicast-port`), get their own copy of the channels they name, and the time.
 The multicast streams go out as before.
 Such a sender also answers receivers that ask the whole network for its sound card by name, at UDP port 5100, so they need be told only the room: `ravenna-rx --room office`.

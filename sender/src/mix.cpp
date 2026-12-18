@@ -217,6 +217,7 @@ bool mix_make(const room_config &cfg, const std::vector<std::string> &file,
             worst = std::max(worst, sum);
         }
         level = 1.0 / worst;
+        out.spare_db = 20.0 * std::log10(worst);
     }
     if (level != 1.0)
         for (auto &row : out.rows)
@@ -225,9 +226,71 @@ bool mix_make(const room_config &cfg, const std::vector<std::string> &file,
     return true;
 }
 
-mixer::mixer(std::vector<std::vector<mix_term>> rows, int file_channels)
-    : rows_(std::move(rows)), file_row_((size_t)file_channels * 3)
+mixer::mixer(std::vector<std::vector<mix_term>> rows, int file_channels, double spare_db, fold_level *level)
+    : spare_(std::pow(10.0, spare_db / 20.0)), level_(spare_db > 0.0 ? level : nullptr), rows_(std::move(rows)),
+      file_row_((size_t)file_channels * 3)
 {
+}
+
+/* The largest sample that dither cannot carry over the top. */
+static const double FULL = 8388606.0;
+
+/* The same sums, raised by `want` at most: by less where a peak would clip,
+ * and then for as long as the music goes on. */
+void mixer::run_lifted(const uint8_t *in, int frames, uint8_t *const *out, double want)
+{
+    const size_t rows = rows_.size();
+    sums_.resize((size_t)frames * rows);
+    double peak = 0.0;
+    for (int i = 0; i < frames; i++, in += file_row_) {
+        for (size_t r = 0; r < rows; r++) {
+            double sum = 0.0;
+            for (const auto &t : rows_[r]) {
+                const uint8_t *s = in + (size_t)t.channel * 3;
+                const int32_t v = (int32_t)((uint32_t)s[0] << 24 | (uint32_t)s[1] << 16
+                                            | (uint32_t)s[2] << 8) >> 8;
+                sum += v * t.gain;
+            }
+            sums_[(size_t)i * rows + r] = sum;
+            peak = std::max(peak, std::fabs(sum));
+        }
+    }
+    /* A pause between two albums: the next one starts afresh. */
+    quiet_ = peak == 0.0 ? quiet_ + frames : 0;
+    if (quiet_ >= 48000) cap_ = 0.0;
+    if (peak * want > FULL && (cap_ == 0.0 || FULL / peak < cap_)) cap_ = FULL / peak;
+    const double to = cap_ != 0.0 && cap_ < want ? cap_ : want;
+    level_->lowered_db.store(to < want ? 20.0 * std::log10(want / to) : 0.0, std::memory_order_relaxed);
+
+    /* Down at once if it must, by the sample that would clip; up slowly. */
+    double from = gain_;
+    int by = frames;
+    if (to > from) {
+        gain_ = std::min(to, from * std::pow(10.0, frames / 48000.0));    /* 20 dB in a second at 48 kHz */
+    } else {
+        gain_ = to;
+        for (int i = 0; i < frames && by == frames; i++)
+            for (size_t r = 0; r < rows; r++)
+                if (std::fabs(sums_[(size_t)i * rows + r]) * from > FULL) by = i;
+    }
+    for (int i = 0; i < frames; i++) {
+        const double g = i >= by ? gain_ : from + (gain_ - from) * ((double)i / by);
+        for (size_t r = 0; r < rows; r++) {
+            uint8_t *o = out[r] + i * 3;
+            if (rows_[r].empty()) {
+                memset(o, 0, 3);
+                continue;
+            }
+            long v = std::lrint(sums_[(size_t)i * rows + r] * g + dither());
+            if (v > 8388607 || v < -8388608) {
+                v = v > 0 ? 8388607 : -8388608;
+                clipped_++;
+            }
+            o[0] = (uint8_t)(v >> 16);
+            o[1] = (uint8_t)(v >> 8);
+            o[2] = (uint8_t)v;
+        }
+    }
 }
 
 /* Triangular, +-1 LSB of 24 bits: the sum of two uniform values. */
@@ -245,6 +308,17 @@ double mixer::dither()
 
 void mixer::run(const uint8_t *in, int frames, uint8_t *const *out)
 {
+    if (level_) {
+        const double headroom = level_->headroom_db.load(std::memory_order_relaxed);
+        /* The automatic headroom is `spare_`; less of it raises the level. */
+        const double want = std::isnan(headroom) ? 1.0
+            : std::min(spare_, std::max(1.0, spare_ * std::pow(10.0, -std::max(0.0, headroom) / 20.0)));
+        if (want != 1.0 || gain_ != 1.0) {
+            run_lifted(in, frames, out, want);
+            return;
+        }
+        cap_ = 0.0;
+    }
     for (int i = 0; i < frames; i++, in += file_row_) {
         for (size_t r = 0; r < rows_.size(); r++) {
             const auto &row = rows_[r];
