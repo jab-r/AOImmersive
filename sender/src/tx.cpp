@@ -19,6 +19,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "live.hpp"
 #include "mix.hpp"
 #include "player.hpp"
+#include "rtp.h"
 #include "rtp_out.h"
 #include "speakers.hpp"
 #include "unicast_server.hpp"
@@ -89,6 +90,8 @@ struct options {
     bool loop = false;
     bool loopback = false;
     int unicast_port = 0;    /* 0: off */
+    bool redundant = false;
+    std::string iface2, group2;
     double seconds = 0.0;
     double lead_in_s = LEAD_IN_S;
 };
@@ -128,6 +131,14 @@ void usage(FILE *f, const tx_platform &pf)
         "  --unicast          also serve receivers that ask for a copy of their own\n"
         "                     and for the time: `ravenna-rx --from`, for Wi-Fi\n"
         "  --unicast-port N   the UDP port they ask at (default %d; implies --unicast)\n"
+        "  --redundant        send every packet twice (SMPTE ST 2022-7): a receiver\n"
+        "                     takes whichever copy arrives, so a packet is missed\n"
+        "                     only if both are lost. The copies go to --group2\n"
+        "  --iface2 IF        send the copies from this interface, into a second\n"
+        "                     network (implies --redundant)\n"
+        "  --group2 ADDR      group of the first channel's copies (default: --group\n"
+        "                     with its second number one higher, where ravenna-rx\n"
+        "                     looks for them; implies --redundant)\n"
         "  --loopback         also deliver the streams to programs on this machine\n"
         "  --lead-in S        silence sent first, so receivers are in sync before\n"
         "                     the audio starts (default 2)\n"
@@ -162,6 +173,9 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"loopback", no_argument, nullptr, 'b'},
         {"unicast", no_argument, nullptr, 'u'},
         {"unicast-port", required_argument, nullptr, 'U'},
+        {"redundant", no_argument, nullptr, 'd'},
+        {"iface2", required_argument, nullptr, 'j'},
+        {"group2", required_argument, nullptr, 'G'},
         {"seconds", required_argument, nullptr, 's'},
         {"lead-in", required_argument, nullptr, 'I'},
         {"help", no_argument, nullptr, 'h'},
@@ -194,6 +208,9 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'b': o.loopback = true; break;
         case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
         case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
+        case 'd': o.redundant = true; break;
+        case 'j': o.iface2 = optarg; o.redundant = true; break;
+        case 'G': o.group2 = optarg; o.redundant = true; break;
         case 's': o.seconds = parse_double("--seconds", optarg, 0.01, 1e7); break;
         case 'I': o.lead_in_s = parse_double("--lead-in", optarg, 0.0, 60.0); break;
         case 'h': usage(stdout, pf); exit(0);
@@ -678,6 +695,23 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         tx_die("--group must be a multicast address with room for every channel");
 
     cfg.if_addr = interface_address(o.iface);
+    if (o.redundant) {
+        cfg.copies = 1;
+        cfg.first_group2.s_addr = htonl(rtp_copy_group(ntohl(cfg.first_group.s_addr)));
+        if (!o.group2.empty()
+            && (inet_pton(AF_INET, o.group2.c_str(), &cfg.first_group2) != 1
+                || !IN_MULTICAST(ntohl(cfg.first_group2.s_addr))))
+            tx_die("--group2 must be a multicast address");
+        if (!IN_MULTICAST(ntohl(cfg.first_group2.s_addr) + (uint32_t)channels - 1u))
+            tx_die("the group of the copies has no room for every channel; see --group2");
+        cfg.if_addr2 = o.iface2.empty() ? cfg.if_addr : interface_address(o.iface2);
+        /* To the same groups from the same interface they would not be
+         * copies that a receiver can tell apart, only twice the load. */
+        const uint32_t apart = ntohl(cfg.first_group2.s_addr) - ntohl(cfg.first_group.s_addr);
+        if (cfg.if_addr2.s_addr == cfg.if_addr.s_addr
+            && (apart < (uint32_t)channels || 0u - apart < (uint32_t)channels))
+            tx_die("--group2 overlaps --group; from one interface the copies need groups of their own");
+    }
     cfg.port = o.port;
     cfg.channels = channels;
     cfg.frames = frames;
@@ -706,12 +740,15 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     session.port = o.port;
     session.payload_type = o.payload_type;
     session.ttl = o.ttl;
+    session.copies = cfg.copies != 0;
+    session.if_addr2 = cfg.if_addr2;
     for (int i = 0; i < channels; i++) {
         char num[16];
         snprintf(num, sizeof(num), "%02d", i + 1);
         tx_stream st;
         st.name = o.name + " " + num + " " + room[(size_t)i];
         st.group.s_addr = htonl(ntohl(cfg.first_group.s_addr) + (uint32_t)i);
+        st.group2.s_addr = htonl(ntohl(cfg.first_group2.s_addr) + (uint32_t)i);
         session.streams.push_back(st);
     }
     pf.start(session);
@@ -719,6 +756,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     for (size_t i = 0; i < session.streams.size(); i++) {
         const tx_stream &st = session.streams[i];
         printf("%-20s %s:%d", st.name.c_str(), address(st.group).c_str(), o.port);
+        if (session.copies) printf(" and %s:%d", address(st.group2).c_str(), o.port);
         if (!now->plan.rows.empty()) {
             const auto &row = now->plan.rows[i];
             printf(row.empty() ? "  silent" : "  file channel");
@@ -734,6 +772,9 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     else
         printf("ravenna-tx: %d x mono L24 at %d Hz, %d samples per packet, from %s (%s)\n",
                channels, o.rate_hz, frames, o.iface.c_str(), address(cfg.if_addr).c_str());
+    if (session.copies)
+        printf("ravenna-tx: every packet is sent twice (ST 2022-7), the copies from %s (%s)\n",
+               o.iface2.empty() ? o.iface.c_str() : o.iface2.c_str(), address(cfg.if_addr2).c_str());
     fflush(stdout);
 
     if (parts.size() > 1)
@@ -790,6 +831,9 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     printf("ravenna-tx: done: packets=%llu late=%llu restarts=%llu underruns=%llu send_errors=%llu%s%s\n",
            sum.packets, sum.late, sum.restarts, sum.underruns, (unsigned long long)out.send_errors,
            out.send_errors ? ", last: " : "", out.send_errors ? strerror(out.last_errno) : "");
+    if (out.copy_errors)
+        printf("ravenna-tx: %llu copies could not be sent, last: %s\n", (unsigned long long)out.copy_errors,
+               strerror(out.copy_errno));
     if (clipped)
         printf("ravenna-tx: %llu samples clipped; raise headroom in the room file\n", (unsigned long long)clipped);
     rtp_out_close(&out);

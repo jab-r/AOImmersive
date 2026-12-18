@@ -6,7 +6,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 /* RTP output: one mono L24 stream per channel, one multicast group each.
  *
  * All channels of a packet time carry the same RTP timestamp, which is what
- * keeps the speakers in phase with each other. */
+ * keeps the speakers in phase with each other.
+ *
+ * Every packet can be sent twice (SMPTE ST 2022-7): the copy has the same
+ * RTP header and payload, and goes to another group, from another interface
+ * if there is one. A receiver takes whichever arrives. */
 
 #include <netinet/in.h>
 #include <stdint.h>
@@ -24,10 +28,14 @@ struct rtp_out {
     int                frames;        /* per packet */
     uint8_t            payload_type;
     struct sockaddr_in dst[RTP_OUT_MAX_CH];
+    int                fd2;           /* for the copies; -1: none, or fd itself */
+    struct sockaddr_in dst2[RTP_OUT_MAX_CH];
     uint32_t           ssrc[RTP_OUT_MAX_CH];
     uint16_t           seq;           /* the same on every channel */
     uint64_t           send_errors;
     int                last_errno;    /* of the last failed send */
+    uint64_t           copy_errors;   /* the same for the copies */
+    int                copy_errno;
 };
 
 struct rtp_out_cfg {
@@ -40,6 +48,9 @@ struct rtp_out_cfg {
     int            ttl;
     int            dscp;
     int            loopback;      /* also deliver to this machine */
+    int            copies;        /* send every packet a second time, */
+    struct in_addr first_group2;  /* channel i to first_group2 + i, */
+    struct in_addr if_addr2;      /* from this interface; 0: the same one */
 };
 
 /* Returns 0, or -1 with errno set. */

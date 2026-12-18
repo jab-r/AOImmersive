@@ -13,7 +13,12 @@
 #
 # FROM=1 has the receiver ask for its own copy (--from, --unicast).
 #
-# usage: [RESTARTS_OK=1] [FROM=1] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
+# REDUNDANT=1 has the sender send every packet twice (--redundant), which the
+# receiver must notice without being told. REDUNDANT=only gives the receiver
+# groups where nothing arrives and the copies as --group2, so that all it
+# plays comes from the copies.
+#
+# usage: [RESTARTS_OK=1] [FROM=1] [REDUNDANT=1|only] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
 
 set -eu
 
@@ -46,20 +51,26 @@ EOC
 export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf:$tmp/asound.conf"
 
 groups=
+copies=
 i=1
 while [ "$i" -le "$channels" ]; do
-    groups="${groups:+$groups,}239.69.252.$i"
+    if [ "${REDUNDANT:-}" = only ]; then
+        groups="${groups:+$groups,}239.69.253.$i"
+        copies="${copies:+$copies,}239.70.252.$i"
+    else
+        groups="${groups:+$groups,}239.69.252.$i"
+    fi
     i=$((i + 1))
 done
 
 "$tx/rtp-check" gen "$tmp/noise.wav" "$channels" "$rate" "$seconds" 24
 addr=$(ip -4 -o addr show dev "$iface" | awk '{ sub(/\/.*/, "", $4); print $4; exit }')
 "$rx/ravenna-rx" ${FROM:+--from "$addr:5198"} --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
-    --link-offset-ms "$offset" --latency-us $((offset * 2000)) 2> "$tmp/rx.log" &
+    --link-offset-ms "$offset" --latency-us $((offset * 2000)) ${copies:+--group2 "$copies"} 2> "$tmp/rx.log" &
 pid=$!
 sleep 0.5
 "$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 ${FROM:+--unicast-port 5198} \
-    --group 239.69.252.1 --ttl 0 --loopback "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 || true
+    --group 239.69.252.1 --ttl 0 --loopback ${REDUNDANT:+--redundant} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 || true
 sleep 1
 kill "$pid"
 wait "$pid" || true
@@ -67,6 +78,12 @@ pid=
 rc=0
 "$tx/rtp-check" rec "$tmp/rec.raw" "$channels" $((rate * seconds)) \
     ${RESTARTS_OK:+restarts-ok} || rc=$?
+if [ -n "${REDUNDANT:-}" ]; then
+    grep 'two ways' "$tmp/rx.log" || rc=1
+    if [ "$REDUNDANT" = only ]; then grep -q 'only the copies are arriving' "$tmp/rx.log" || rc=1
+    else grep -q 'copies of the streams are arriving too' "$tmp/rx.log" || rc=1
+    fi
+fi
 grep '^ravenna-tx: done' "$tmp/tx.log" || cat "$tmp/tx.log"
 [ "$rc" -eq 0 ] || { cat "$tmp/tx.log"; tail -20 "$tmp/rx.log"; }
 exit "$rc"

@@ -14,10 +14,39 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <sys/uio.h>
 #include <unistd.h>
 
+/* A socket that sends from this interface, or -1 with errno set. */
+static int open_socket(const struct rtp_out_cfg *cfg, struct in_addr if_addr)
+{
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+
+    const unsigned char ttl = (unsigned char)cfg->ttl;
+    const unsigned char loop = cfg->loopback ? 1 : 0;
+    const int tos = cfg->dscp << 2;
+    const int sndbuf = 1 << 20;
+    /* Bound to the interface's address, so the packets carry it as source. */
+    struct sockaddr_in src;
+    memset(&src, 0, sizeof(src));
+    src.sin_family = AF_INET;
+    src.sin_addr = if_addr;
+    if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &if_addr, sizeof(if_addr)) != 0
+        || setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) != 0
+        || setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) != 0
+        || setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)) != 0
+        || setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) != 0
+        || bind(fd, (struct sockaddr *)&src, sizeof(src)) != 0) {
+        const int e = errno;
+        close(fd);
+        errno = e;
+        return -1;
+    }
+    return fd;
+}
+
 int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg)
 {
     memset(o, 0, sizeof(*o));
-    o->fd = -1;
+    o->fd = o->fd2 = -1;
     if (cfg->channels < 1 || cfg->channels > RTP_OUT_MAX_CH
         || cfg->frames < 1 || cfg->frames > RTP_OUT_MAX_FRAMES) {
         errno = EINVAL;
@@ -27,35 +56,24 @@ int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg)
     o->frames = cfg->frames;
     o->payload_type = (uint8_t)cfg->payload_type;
 
-    o->fd = socket(AF_INET, SOCK_DGRAM, 0);
+    o->fd = open_socket(cfg, cfg->if_addr);
     if (o->fd < 0) return -1;
-
-    const unsigned char ttl = (unsigned char)cfg->ttl;
-    const unsigned char loop = cfg->loopback ? 1 : 0;
-    const int tos = cfg->dscp << 2;
-    const int sndbuf = 1 << 20;
-    if (setsockopt(o->fd, IPPROTO_IP, IP_MULTICAST_IF, &cfg->if_addr, sizeof(cfg->if_addr)) != 0
-        || setsockopt(o->fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) != 0
-        || setsockopt(o->fd, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) != 0
-        || setsockopt(o->fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)) != 0
-        || setsockopt(o->fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) != 0) {
-        rtp_out_close(o);
-        return -1;
-    }
-    /* Bind to the interface's address so the packets carry it as source. */
-    struct sockaddr_in src;
-    memset(&src, 0, sizeof(src));
-    src.sin_family = AF_INET;
-    src.sin_addr = cfg->if_addr;
-    if (bind(o->fd, (struct sockaddr *)&src, sizeof(src)) != 0) {
-        rtp_out_close(o);
-        return -1;
+    if (cfg->copies && cfg->if_addr2.s_addr != 0 && cfg->if_addr2.s_addr != cfg->if_addr.s_addr) {
+        o->fd2 = open_socket(cfg, cfg->if_addr2);
+        if (o->fd2 < 0) {
+            rtp_out_close(o);
+            return -1;
+        }
+    } else if (cfg->copies) {
+        o->fd2 = o->fd;
     }
 
     for (int i = 0; i < o->channels; i++) {
         o->dst[i].sin_family = AF_INET;
         o->dst[i].sin_port = htons((uint16_t)cfg->port);
         o->dst[i].sin_addr.s_addr = htonl(ntohl(cfg->first_group.s_addr) + (uint32_t)i);
+        o->dst2[i] = o->dst[i];
+        o->dst2[i].sin_addr.s_addr = htonl(ntohl(cfg->first_group2.s_addr) + (uint32_t)i);
     }
     if (getentropy(o->ssrc, (size_t)o->channels * sizeof(o->ssrc[0])) != 0
         || getentropy(&o->seq, sizeof(o->seq)) != 0) {
@@ -68,8 +86,9 @@ int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg)
 void rtp_out_close(struct rtp_out *o)
 {
     const int e = errno;
+    if (o->fd2 >= 0 && o->fd2 != o->fd) close(o->fd2);
     if (o->fd >= 0) close(o->fd);
-    o->fd = -1;
+    o->fd = o->fd2 = -1;
     errno = e;
 }
 
@@ -92,6 +111,12 @@ void rtp_out_send(struct rtp_out *o, uint32_t timestamp,
         if (sendmsg(o->fd, &m, MSG_DONTWAIT) < 0) {
             o->send_errors++;
             o->last_errno = errno;
+        }
+        if (o->fd2 < 0) continue;
+        m.msg_name = &o->dst2[i];
+        if (sendmsg(o->fd2, &m, MSG_DONTWAIT) < 0) {
+            o->copy_errors++;
+            o->copy_errno = errno;
         }
     }
     o->seq++;
