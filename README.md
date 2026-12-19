@@ -44,6 +44,8 @@ sender/        ravenna-tx, a sender for Linux, and the code it shares with the M
 player/        ravenna-player, a web page that chooses files and plays them into the
                sender's sound card (see docs/player.md)
 mac/           ravenna-tx for macOS (first step; see docs/mac-sender.md)
+tools/         network_check.py: PTP accuracy, packet timing and what a network
+               drops, measured on any machine (see docs/network-check.md)
 docs/          driver setup, receiver, mono receiver reference, talker alternative
 hardware/      per-tier bills of materials, wiring and device-tree notes
 third_party/   submodules: aes67-linux-daemon (brings the kernel module with it),
