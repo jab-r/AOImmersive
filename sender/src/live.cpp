@@ -27,11 +27,11 @@ constexpr double SLOW_UNTIL_MS = 5.0;
 
 }  // namespace
 
-live_feed::live_feed(live_source &src, live_format f, block_filter *filter)
+live_feed::live_feed(live_source &src, live_format f, block_filter *filter, double idle_s)
     : src_(src), f_(std::move(f)), filter_(filter), in_row_((size_t)f_.channels * 3),
       row_(filter ? (size_t)filter->outputs() * 3 : in_row_),
       cap_((uint64_t)(std::clamp(BUFFER_BYTES / (double)row_ / f_.rate_hz, BUFFER_MIN_S, BUFFER_S) * f_.rate_hz)), start_((uint64_t)(START_S * f_.rate_hz)),
-      buf_((size_t)cap_ * row_), kind_(src.kind())
+      buf_((size_t)cap_ * row_), idle_s_(idle_s), kind_(src.kind())
 {
     in_.resize(std::max((size_t)CHUNK, filter ? filter->block() : 0) * in_row_);
     if (filter) {
@@ -189,12 +189,21 @@ bool live_feed::take(const live_format &f)
 void live_feed::run()
 {
     host_make_thread_realtime(5000000);
+    uint64_t since_ns = host_now_ns();     /* nobody has played */
     while (!stop_.load()) {
         live_format f;
-        if (!src_.playing(f, WAIT_MS)) continue;
+        if (!src_.playing(f, WAIT_MS)) {
+            if (idle_s_ > 0.0 && (double)(host_now_ns() - since_ns) > idle_s_ * 1e9) {
+                idle_.store(true, std::memory_order_release);
+                other_.store(true, std::memory_order_release);
+                return;
+            }
+            continue;
+        }
         if (f.rate_hz != f_.rate_hz || f.channels != f_.channels || src_.kind() != kind_ || !take(f)) {
             other_.store(true, std::memory_order_release);
             return;
         }
+        since_ns = host_now_ns();
     }
 }

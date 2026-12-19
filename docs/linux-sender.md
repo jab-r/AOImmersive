@@ -156,7 +156,11 @@ HQPlayer Embedded 5.13 on Ubuntu 24.04 has played a 96 kHz track this way, upsam
 - **Delay:** about 0.2 seconds.
   The pause at a change of rate adds to it, but the sound card then runs 15 % slower until the delay is back to normal, which takes about 15 seconds.
   The streams keep their speed, so this cannot be heard; only the time that the program displays runs slower.
-- **Between programs** the streams go on with silence, so that receivers stay in sync.
+- **Between programs** the streams go on with silence, so that receivers stay in sync, for 30 seconds.
+  Then the sender stops sending until a program plays again, and says so: "no program has played for 30 s: sending nothing until one does".
+  Silence is as many packets as music, 1000 a second for each speaker, and multicast goes to every port of the network, an access point's too.
+  What plays after such a pause starts as the first program after the sender's start does, with the lead-in: about two seconds later than it would have.
+  `--idle-stop S` sets the time, and `--idle-stop 0` keeps the streams going for good, as it was before.
 - **Start:** the first few milliseconds that a program plays are lost, before `ravenna-tx` has opened the card.
 - **Samples** of up to 24 bits arrive bit for bit, if no room file changes them.
   Finer ones, 32-bit or floating point, are rounded with dither; the log says so.

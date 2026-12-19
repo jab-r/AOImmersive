@@ -69,6 +69,7 @@ constexpr int64_t RESYNC_NS = 20000000;         /* too late to catch up: restart
 constexpr double PTP_LOST_S = 5.0;
 constexpr uint64_t PAUSE_NS = 500000000ull;     /* for receivers to play out, before a change of format */
 constexpr double LEAD_IN_S = 2.0;       /* for them to find the rate, and for the DAC to settle */
+constexpr double IDLE_STOP_S = 30.0;    /* an input nobody plays to: silence for this long, then nothing */
 constexpr int PLATFORM_OPT = 1000;
 
 std::atomic<bool> g_stop{false};
@@ -132,6 +133,7 @@ struct options {
     int unicast_port = 0;    /* 0: off */
     std::string card;        /* that receivers find it by */
     std::string level_file;  /* where the headroom of a mix is said; see follow_level() */
+    double idle_stop_s = IDLE_STOP_S;    /* an input that nobody plays to is sent as silence for this long; 0: for good */
     std::string play_socket; /* where a player hands over files; see play_queue.hpp */
     bool redundant = false;
     std::string iface2, group2;
@@ -183,6 +185,10 @@ void usage(FILE *f, const tx_platform &pf)
         "  --play-socket PATH a socket at which a player hands over sound files, which\n"
         "                     are sent in place of the input while there are any; see\n"
         "                     play_queue.hpp\n"
+        "  --idle-stop S      with an input: when no program has played for S seconds,\n"
+        "                     stop sending until one does; until then silence is\n"
+        "                     sent, which keeps receivers in sync. 0: never stop\n"
+        "                     (default 30)\n"
         "  --redundant        send every packet twice (SMPTE ST 2022-7): a receiver\n"
         "                     takes whichever copy arrives, so a packet is missed\n"
         "                     only if both are lost. The copies go to --group2\n"
@@ -227,6 +233,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"unicast-port", required_argument, nullptr, 'U'},
         {"card", required_argument, nullptr, 'N'},
         {"level-file", required_argument, nullptr, 900},
+        {"idle-stop", required_argument, nullptr, 910},
         {"play-socket", required_argument, nullptr, 901},
         {"redundant", no_argument, nullptr, 'd'},
         {"iface2", required_argument, nullptr, 'j'},
@@ -264,6 +271,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
         case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
         case 900: o.level_file = optarg; break;
+        case 910: o.idle_stop_s = parse_double("--idle-stop", optarg, 0.0, 86400.0); break;
         case 901: o.play_socket = optarg; break;
         case 'N':
             o.card = optarg;
@@ -589,6 +597,7 @@ struct playing {
     int file_channels = 0;
     int rate_hz = 0;
     bool dsd = false;
+    double idle_stop_s = 0.0;
 
     /* From `input` if there is one, else the files. */
     void start(const part &tracks, bool loop, live_source *input)
@@ -602,7 +611,7 @@ struct playing {
             for (int i = 0; i < speakers; i++) rows[(size_t)i] = {{i, 1.0}};
         }
         const audio_info &info = tracks[0].info;
-        if (input) live = std::make_unique<live_feed>(*input, live_format{info.rate_hz, info.channels, "", dsd}, filter.get());
+        if (input) live = std::make_unique<live_feed>(*input, live_format{info.rate_hz, info.channels, "", dsd}, filter.get(), idle_stop_s);
         else play = std::make_unique<player>(tracks, loop, filter.get());
         mix = std::make_unique<mixer>(rows, file_channels, filter ? 0.0 : plan.spare_db, &g_level);
     }
@@ -721,6 +730,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     }
     std::vector<part> parts;
     auto now = std::make_unique<playing>();
+    now->idle_stop_s = o.idle_stop_s;
     if (!cfg_room.correction.empty() && numbered(o.layout) && (input || !o.paths.empty()))
         tx_die("room correction needs a layout with speaker names, not a channel count");
     if (input) {
@@ -879,7 +889,12 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         if (input) {
             /* A program that plays at another rate does not wait either. */
             while (!ended.load() && !now->live->other()) usleep(1000);
+            if (now->live->idle()) {
+                printf("ravenna-tx: no program has played for %g s: sending nothing until one does\n", o.idle_stop_s);
+                fflush(stdout);
+            }
             next = std::make_unique<playing>();
+            next->idle_stop_s = o.idle_stop_s;
             const part p = now->live->other() ? wait_for_input(o, cfg_room, *input, room, *next) : part();
             if (p.empty()) next = nullptr;
             else next->start(p, false, input);

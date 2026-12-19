@@ -235,6 +235,30 @@ int main()
     check(std::fabs(src2.steered() + 180.0) < 60.0, "after 29 s at +400 ppm, steered by ppm (-176 expected)", src2.steered());
     check(u.underruns == 0 && u.wrong == 0, "  underruns and wrong frames", (double)(u.underruns + u.wrong));
 
+    /* Nobody plays for long enough: the feed ends, after the silence. */
+    {
+        pretend src5(0.0);
+        live_feed q(src5, {RATE, 2, ""}, nullptr, 1.0);
+        taker v{q, RATE};
+        src5.play(RATE, RATE / 2);
+        v.run(1.2);
+        check(!q.other() && !q.idle(), "0.7 s after a program stopped, of 1 s allowed: still sending", q.other());
+        src5.play(RATE, RATE / 2);
+        v.run(1.3);
+        check(!q.other(), "a program that plays again starts the wait anew", q.other());
+        v.run(0.5);
+        feed::result r = feed::OK;
+        for (int i = 0; i < 400 && r == feed::OK; i++) r = v.one();
+        check(q.other() && q.idle() && r == feed::END, "after 1 s without one: the feed ends", r == feed::END);
+        check(v.wrong == 0 && v.good == (uint64_t)RATE, "  and every frame of both programs was sent first", (double)v.good);
+        pretend src6(0.0);
+        live_feed never(src6, {RATE, 2, ""});
+        taker w{never, RATE};
+        src6.play(RATE, RATE / 10);
+        w.run(1.5);
+        check(!never.other(), "without a limit it goes on for good", never.other());
+    }
+
     printf("live-test: %s\n", failures ? "FAIL" : "ALL PASS");
     return failures ? 1 : 0;
 }
