@@ -807,8 +807,8 @@ So test a link for longer than that before relying on it.
 
 ## Behaviour worth knowing
 
-- **Lost packets** are played as silence of exactly the missing length, so later samples keep their place on the timeline.
-  There is no concealment fade; a lost packet is a 1 ms dropout.
+- **Lost packets** are filled with exactly the missing length, so later samples keep their place on the timeline.
+  PCM is carried on through the gap for up to 10 ms, and is silence beyond that or with `--no-conceal`; see "A lost packet (PCM)".
 - **A jump too large to slew** (more than 20 ms: the sender restarted, or its timestamps jumped) restarts playout on the timeline instead of chasing it.
 - **The filter adds 64 samples of delay** (1.3 ms at 48 kHz).
   It comes out of the link offset, so it does not change when sound is heard.
