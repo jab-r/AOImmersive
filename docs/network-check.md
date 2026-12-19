@@ -113,7 +113,7 @@ Two faults found with these measurements on a home network, both of the network 
   Pinging between pairs showed where: the two machines on one switch stayed at 0.2 ms between themselves, the two on the other side at 0.5 ms, and every pair across at 27 to 31 ms.
   72 Mbit/s is no load for a wired link, so the link was being stopped, not filled; Ethernet flow control towards a device that cannot pass a download on to Wi-Fi as fast as it comes is the usual way for that to happen, and it is not verified here.
 
-Not verified: anything on macOS, where the tool has not been run, and `ptp` against a `ptp4l` that logs in a form other than the two that linuxptp 3 and 4 use.
+Not verified: anything on macOS, where the tool has not been run, and `ptp` against a real `ptp4l` other than linuxptp 3.1.1 with its one summary line a second; the `master offset` lines are read too, by the tool's test only.
 
 ## Testing the tool
 
