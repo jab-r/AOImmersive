@@ -486,6 +486,11 @@ The answer also says where the sender is, so neither its address, which can chan
   At its start a receiver waits 1.5 s for a sender of its room that plays before it takes one that does not.
   It also goes to another sender of the room when its own no longer answers.
 - With `--iface` it is the same: the receiver listens for the streams of the sender it found, goes on asking the network who plays to its room, and goes to another sender of it by the same rule, or when its own has not answered for 3 s.
+- A sender on Wi-Fi can have the room of a receiver with `--iface` too, although its streams do not get there: multicast seldom passes an access point.
+  When the receiver's sender has had something to play for 3 s and not one packet has come, the receiver starts itself again as it would be without `--iface`, asks that sender for a copy of the streams and plays by the sender's clock, without PTP.
+  It says so: "its streams do not get here by multicast; asking it for them instead".
+  It stays that way while it is with that sender, and going to another one it starts as it was installed, listening first.
+  So the first three seconds or so are not heard when such a sender begins to play to a receiver that was listening.
 - A sender older than this says nothing of whether it plays and is taken to play always, so receivers do not leave it; a receiver older than this stays where it first found the room.
 - A room's name has letters and digits only and begins with a letter, 15 at most, as `install-tx.sh` makes its sound card of it; the web player makes rooms with small letters and digits only.
   Capitals and small letters are taken as the same when it is looked for.
