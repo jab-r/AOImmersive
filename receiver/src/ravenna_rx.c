@@ -144,12 +144,33 @@ static uint64_t tai_now_ns(void)
 }
 #endif
 
-/* The machine's own crystal, which NTP does not touch. */
+/* The machine's own crystal, which NTP does not touch. Every loop here reads
+ * it on each of its turns, so a reading is also the sign that the receiver
+ * is turning; see stuck(). */
 static uint64_t mono_now_ns(void)
 {
     struct timespec t;
+    announce_alive();
     clock_gettime(CLOCK_MONOTONIC_RAW, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+/* The receiver has not read its clock for STUCK_S seconds while the machine
+ * was awake: it is waiting in a call that does not return. Seen on a Mac that
+ * had just woken, in the send of a request, for hours. Called from the thread
+ * that announces. The receiver starts again as it does for a new room; what
+ * it holds is given back by the system, but a clock part that it steered is
+ * left where it was until the new start takes it over. */
+#define STUCK_S 30.0
+static char **g_argv;
+
+static void stuck(double s)
+{
+    fprintf(stderr, "ravenna-rx: the receiver has not turned for %.0f s (a call that does not return); starting again\n", s);
+    for (int fd = 3; fd < 1024; fd++) close(fd);
+    execvp(g_argv[0], g_argv);
+    perror("ravenna-rx: could not start again");
+    _exit(EXIT_FAILURE);
 }
 
 /* CLOCK_TAI at a recent monotonic time. */
@@ -878,6 +899,8 @@ int main(int argc, char **argv)
     snprintf(me.card, sizeof(me.card), "%s", card_name(&from));
     snprintf(me.speakers, sizeof(me.speakers), "%s", from.speakers ? from.speakers : "");
     if (announce_start(&me) != 0) perror("ravenna-rx: cannot say that it is here (continuing)");
+    g_argv = argv;
+    announce_watch(STUCK_S, stuck);
 
     if (from.host && !group_s) {
         from.by_name = 1;

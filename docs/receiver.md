@@ -815,6 +815,11 @@ So test a link for longer than that before relying on it.
 - **A fixed delay inside the DAC is invisible** to the loop.
   Identical DACs cancel.
   For mixed models, give each speaker its own `--link-offset-ms`; the same option trims for speaker distance.
+- **A receiver that hangs starts again by itself.**
+  The thread that announces the receiver also watches its loop: when the loop has not turned for 30 seconds while the machine was awake, it logs `the receiver has not turned for 30 s (a call that does not return); starting again` and starts the receiver anew, as for a room that has moved.
+  The case it was made for: on a MacBook that had just woken from hibernation, the send of a request to the sender never returned, and the receiver stayed silent for hours while still announcing itself.
+  Why macOS did not return from that send is not known; the watch does not depend on it.
+  Tested with a receiver built to hang on purpose (it started again and played) and in `make check` (`watch-test`); not seen catching the real fault yet, which needs a sleeping Mac.
 - **The audio queue** settles at roughly the link offset minus the network transit time.
   If `--latency-us` is given it must be at least the link offset.
 

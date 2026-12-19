@@ -75,6 +75,14 @@ void announce_packet(uint64_t mono_ns);        /* one arrived, by CLOCK_MONOTONI
 void announce_state(int rate_hz, uint64_t missing_ms, const char *clock);
 void announce_stop(void);
 
+/* The same thread watches the loop that does the work: announce_alive() is
+ * called on every turn of it, and when none has come for limit_s seconds,
+ * stuck(seconds) is called, once, from that thread. Time that the whole
+ * machine slept is not counted. A send has been seen never to return on a
+ * Mac that had just woken; nothing else notices that. */
+void announce_alive(void);
+void announce_watch(double limit_s, void (*stuck)(double s));
+
 #ifdef __cplusplus
 }
 #endif
