@@ -79,6 +79,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define LOOK_EVERY_NS         1000000000ull   /* then: between looks at who plays to it */
 #define LOOK_NS               600000000ull    /* a look: for all its senders to answer */
 #define LOOK_GONE_NS          3000000000ull   /* with --iface: ours has not answered for this long, it has gone */
+#define NOT_HERE_NS           3000000000ull   /* with --iface: ours plays and nothing has come for this long: its
+                                               * streams do not get here, and it is asked for a copy instead */
 
 #define SYNC_MAX_PPM          1000.0
 #define SYNC_UPDATE_NS        100000000ull    /* servo step: 100 ms */
@@ -692,6 +694,7 @@ int main(int argc, char **argv)
     const char *iface2 = NULL, *group2_s = NULL;
     double skew_ms = 0.0;      /* 0: not given */
     int single = 0;
+    int asking = 0;            /* --asking: see NOT_HERE_NS */
 
     static const struct option opts[] = {
         { "iface",          required_argument, 0, 'i' },
@@ -718,6 +721,7 @@ int main(int argc, char **argv)
         { "group2",         required_argument, 0, 1015 },
         { "skew-ms",        required_argument, 0, 1016 },
         { "single",         no_argument,       0, 1017 },
+        { "asking",         no_argument,       0, 1018 },    /* by itself: see NOT_HERE_NS */
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
     };
@@ -764,6 +768,7 @@ int main(int argc, char **argv)
         case 1007: from.host = optarg; break;
         case 1012: from.find.card = optarg; break;
         case 1013: from.speakers = optarg; break;
+        case 1018: asking = 1; break;
         case 1014: iface2 = optarg; break;
         case 1015: group2_s = optarg; break;
         case 1016: skew_ms = atof(optarg); break;
@@ -784,7 +789,21 @@ int main(int argc, char **argv)
     }
     /* A room by its name alone: whoever on the network has it is the sender.
      * With an interface its streams are listened for; without one, on Wi-Fi,
-     * the sender is asked for a copy of them. */
+     * the sender is asked for a copy of them.
+     *
+     * A sender on Wi-Fi may have the room as well, and its streams do not get
+     * to a receiver with an interface: multicast seldom passes an access
+     * point. Such a receiver then starts itself again with --asking, which is
+     * the room without the interface, for as long as it is with that sender;
+     * going to another one, it starts as it was told to. */
+    if (asking && iface && !from.host && !group_s && from.find.card) {
+        iface = iface2 = NULL;
+        group2_s = NULL;
+        skew_ms = 0.0;
+        single = 0;
+    } else {
+        asking = 0;
+    }
     const int wired_room = iface && !from.host && !group_s && from.find.card;
     struct asking look;
     memset(&look, 0, sizeof(look));
@@ -1132,6 +1151,9 @@ int main(int argc, char **argv)
     unsigned clock_changes = 0;
     int said_clock = 0, said_flight = 0, rc = 0;
     int again = 0;                       /* go to another sender of the room */
+    int ask_it = 0;                      /* ask this one for its streams, which do not get here */
+    uint64_t plays_ns = 0;               /* with --iface: since when ours has had something to play; 0: it has not */
+    int came = 0;                        /* a packet has, from it */
     int64_t age_min_ns = INT64_MAX, age_max_ns = INT64_MIN;    /* since the last log line */
     uint64_t log_ns = mono_now_ns(), lost_logged = 0;
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
@@ -1277,6 +1299,16 @@ int main(int argc, char **argv)
                 fprintf(stderr, "ravenna-rx: the sound cards of the sender have changed; stopping, start me again\n");
                 rc = EXIT_RATE_CHANGED;
                 break;
+            }
+            if (wired_room && !came) {
+                if (look.idle) plays_ns = 0;
+                else if (!plays_ns) plays_ns = now;
+                if (plays_ns && now - plays_ns > NOT_HERE_NS) {
+                    fprintf(stderr, "ravenna-rx: %s plays to the room %s, and its streams do not get here by multicast; "
+                            "asking it for them instead, without PTP\n", look.at, card_name(&look));
+                    ask_it = 1;
+                    break;
+                }
             }
             const int64_t next = from.host ? (int64_t)(from.next_ns - now) : wait_ns;
             if (next < wait_ns) wait_ns = next > 0 ? next : 0;
@@ -1465,6 +1497,7 @@ int main(int argc, char **argv)
             const int lead = !second || at_ns - first_ns >= COPIES_QUIET_NS;
             rtp_swap24_inplace(payload, bytes / 3);
             rx++;
+            came = 1;
             announce_packet(at_ns);
             if (rate_ok && lead) rx_clock_packet(&clock, pkt_ts, at_ns);
             else if (one_dac) {
@@ -1815,10 +1848,16 @@ int main(int argc, char **argv)
         si5345_restore(&clk);
         si5345_i2c_close(&clk_io);
     }
-    if (again) {
-        /* As if started again: everything is as it was found, and the room is looked for anew. */
+    if (again || ask_it) {
+        /* As if started again: everything is as it was found, and the room is looked for anew;
+         * with --asking or, from there, without it. */
+        char **to = calloc((size_t)argc + 2, sizeof(*to));
+        int n = 0;
+        for (int i = 0; to && i < argc; i++)
+            if (strcmp(argv[i], "--asking") != 0) to[n++] = argv[i];
+        if (to && ask_it) to[n++] = "--asking";
         for (int fd = 3; fd < 1024; fd++) close(fd);
-        execvp(argv[0], argv);
+        execvp(argv[0], to ? to : argv);
         perror("ravenna-rx: could not start again");
         return EXIT_RATE_CHANGED;
     }
