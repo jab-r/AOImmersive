@@ -50,7 +50,7 @@ TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 vpath %.c   src linux test $(RX)
 vpath %.cpp src linux test
 
-.PHONY: all check check-stream check-receiver check-input check-phase check-player install clean FORCE
+.PHONY: all check check-stream check-receiver check-input check-phase check-player check-network install clean FORCE
 all: $(BUILD)/ravenna-tx $(PLAY)
 
 # What the web player (player/) plays files with; it needs a sound card.
@@ -147,6 +147,10 @@ check-input: $(BUILD)/ravenna-tx $(BUILD)/card-play $(TOOLS)
 # The web player, with the sound going into a file. Needs python3.
 check-player: $(PLAY)
 	../player/test/player_test.py
+
+# The network checking tool, against logs and packets whose figures are known.
+check-network:
+	../tools/test/network_check_test.py
 
 # Several receivers against each other, one behind a pretend Wi-Fi link. As root.
 check-phase: $(BUILD)/ravenna-tx
