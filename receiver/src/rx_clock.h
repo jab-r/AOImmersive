@@ -24,7 +24,18 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * cannot say whether anybody is steering it, but the stream shows it: the
  * soonest packets keep arriving the same short time after their timestamps.
  * If that shifts, ARRIVAL takes over, set to the delay seen while PTP was
- * good, so that the change is small; and back again when PTP is. */
+ * good, so that the change is small; and back again when PTP is.
+ *
+ *   HOLD      CLOCK_TAI as it ran while PTP was good, carried on by this
+ *             machine's crystal. A network that holds PTP's packets for
+ *             milliseconds has ptp4l steer the clock after them, by more in
+ *             a second than a crystal moves in a day; the crystal cannot
+ *             have done that, so it is believed and CLOCK_TAI is not, until
+ *             CLOCK_TAI runs steadily again and the stream agrees with it.
+ *             The stream's packets are held by the same network then, which
+ *             is why ARRIVAL is no help.
+ *
+ * While PTP is good CLOCK_TAI is used as it is: HOLD only watches. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -39,7 +50,9 @@ struct steady {
     int      misfits;           /* readings in a row that cannot be noise */
 };
 
-enum rx_clock_source { RX_CLOCK_NONE, RX_CLOCK_PTP, RX_CLOCK_SENDER, RX_CLOCK_ARRIVAL };
+enum rx_clock_source { RX_CLOCK_NONE, RX_CLOCK_PTP, RX_CLOCK_SENDER, RX_CLOCK_ARRIVAL, RX_CLOCK_HOLD };
+
+#define RX_CLOCK_SNAPS 16
 
 struct rx_clock {
     /* Set before use, after rx_clock_init(). */
@@ -73,9 +86,27 @@ struct rx_clock {
     double   base_age_ns;       /* age of the soonest packets while PTP is good */
     int      base_n;
     int      votes;             /* windows in a row that speak for a change */
+
+    /* HOLD, and its watch on CLOCK_TAI */
+    struct steady sys;          /* CLOCK_TAI by the crystal, while PTP is good */
+    struct steady snap[RX_CLOCK_SNAPS];    /* as it was in the seconds before */
+    int      snap_i, sys_n;     /* readings in it, up to a few */
+    uint64_t watch_ns, sys_open_ns;        /* last look; start of the window */
+    uint64_t hold_ns;           /* since when */
+    uint64_t held_ns;           /* how long the last one was that ended with PTP; 0: none */
+    int64_t  held_dev_ns;       /* CLOCK_TAI ahead of the held time when it ended */
+    int64_t  dev_ns, run_dev_ns;           /* CLOCK_TAI ahead of the held time: now, and when it became steady */
+    int64_t  win_dev_ns;        /* the same at the soonest packet of the window */
+    int      steady_n;          /* windows in a row in which CLOCK_TAI ran as a crystal does */
+    int64_t  step_ns;           /* how far it moved against the held time in the last one */
+    int      even_n;            /* windows in a row in which it moved as far as in the one before */
+    int      against, astray;   /* windows in which the stream disagreed with CLOCK_TAI though steady, and with the held time */
 };
 
 void rx_clock_init(struct rx_clock *c, enum rx_clock_source source, int rate_hz, int64_t link_ns);
+
+/* Call often, packets or none: it watches CLOCK_TAI. */
+void rx_clock_tick(struct rx_clock *c, uint64_t mono_ns);
 
 /* An audio packet with this timestamp arrived at `mono_ns`. */
 void rx_clock_packet(struct rx_clock *c, uint32_t ts, uint64_t mono_ns);
