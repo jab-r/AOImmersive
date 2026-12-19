@@ -47,9 +47,9 @@ if(EXISTS ${CONVOLVER}/src/convolver.cpp)
     target_link_libraries(txcore PUBLIC convolver)
 endif()
 
-add_executable(ravenna-tx src/ravenna_tx.cpp)
+add_executable(ravenna-tx src/ravenna_tx.cpp src/coreaudio_input.cpp)
 target_compile_options(ravenna-tx PRIVATE ${WARN})
-target_link_libraries(ravenna-tx PRIVATE txcore ravennakit)
+target_link_libraries(ravenna-tx PRIVATE txcore ravennakit "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation")
 
 add_executable(ptp-test-master test/ptp_test_master.c)
 target_include_directories(ptp-test-master PRIVATE ${TX}/test)

@@ -4,14 +4,14 @@ ALL RIGHTS RESERVED
 -->
 # The Mac sender
 
-`ravenna-tx` sends WAV, W64, AIFF, FLAC or Apple Lossless (M4A) files or a test tone from a Mac as mono Ravenna / AES67 streams, one multicast group per speaker.
+`ravenna-tx` sends WAV, W64, AIFF, FLAC or Apple Lossless (M4A) files, a test tone, or what other programs on the Mac play, as mono Ravenna / AES67 streams, one multicast group per speaker.
 The groups and stream names match what `driver/provision.sh` sets up on Linux, so a receiver does not care which sender it hears.
 
 **Status: step 1 of 3. It works on one Mac; it has not been tried on a network.**
 Sending is tested on macOS 27 (Apple silicon) against a test PTP grandmaster and a checker on the same machine; see "Measured".
 It has seen a real grandmaster (`ptp4l` on a ConnectX-4 Lx), but only over Wi-Fi, where it could not lock; see "Use".
 A wired network, and `ravenna-rx` on another machine, have not been tried.
-Next come a virtual sound card, so that any Mac app can play into it, and a test through to `ravenna-rx` and a DAC.
+Any Mac program can play into it through a loopback device; see "Sending what other programs play".
 
 ## Build
 
@@ -100,6 +100,43 @@ Ltr: Lrs -3 | Lss -3 | L -3
   The web player sets it that way on Linux; see [`player.md`](player.md).
 - An Atmos decoder that renders the original to the room's layout can do better than any fold-down, because it still has the objects' positions.
 
+### Sending what other programs play
+
+Programs that play to a sound device, such as Music, can play to the streams through [BlackHole](https://github.com/ExistentialAudio/BlackHole), a loopback device: what is played into its output comes out of its input, where `ravenna-tx` takes it.
+
+```sh
+mac/build/ravenna-tx --iface en0 --layout 7.1.4 --input "BlackHole 16ch"
+```
+
+Choose the device as the Mac's sound output, or in the program.
+`--input` takes its name as Audio MIDI Setup shows it, or its UID.
+The layout is stereo unless `--layout` or a room file says otherwise.
+
+- **The speakers are those that the device is set to.**
+  "Configure Speakers" in Audio MIDI Setup says which channel of the device is which speaker, and programs that render to the speakers there are, as Music does with Dolby Atmos, go by it.
+  `ravenna-tx` reads the same setting, takes the channels that have a speaker this project knows, and says which.
+  A device that names none is taken as left and right on its first two channels.
+  A file's rules apply from there: speakers the room lacks are folded down, with the headroom of "Albums with more speakers than the room".
+- **The rate is the one the device is set to**, in Audio MIDI Setup.
+  When that is changed, the streams pause and go on at the new rate, as between files.
+- **Nothing is resampled.**
+  BlackHole has a clock whose speed can be set, by up to one part in a hundred.
+  `ravenna-tx` chooses that clock ("Internal Adjustable") and keeps it at PTP's speed, so the program that plays follows PTP as it would follow any sound card.
+  When it ends it puts the device's clock back as it was.
+  A device without such a clock is refused.
+- **Bit for bit, if the program allows.**
+  CoreAudio carries 32-bit float, which holds 24 bits as they are, and those are sent unchanged.
+  Anything finer, such as a program's own volume control or a rendered mix leaves, is rounded to 24 bits with dither, and `ravenna-tx` says so once.
+  BlackHole turns down what goes through it by its own volume; `ravenna-tx` sets that to the top, on both sides, and says so if it was not.
+- **It does not know whether a program plays.**
+  Unlike the Linux sender's sound card, the device does not say, so it is taken all the time and silence is sent where nobody plays.
+  What waits in the buffer after a pause of the streams is left out in one piece, since the device cannot be slowed enough to use it up.
+- **Sound that the program has is 0.2 seconds behind**, besides the receivers' own delay; fine for music, too much for a film's picture.
+- macOS asks once whether the program that starts `ravenna-tx`, such as Terminal, may use the microphone, since the device's input is one to it.
+  Without that the streams are silent and nothing says why.
+- Ltm and Rtm, the middle height pair of 7.1.6 and 9.1.6, cannot be sent from an input yet; where they are the only height speakers, they are sent as the front pair.
+- `--card NAME` gives the sender a room's name for receivers to find it by; the device's name is not used for that.
+
 ### Room correction
 
 A room file can also name correction filters: see [`room-correction.md`](room-correction.md).
@@ -155,6 +192,30 @@ Loopback on one Mac (M1 Max, macOS 27), 2026-12-15, with the test grandmaster ru
   The silent lead-in covers this.
 - **Grandmaster jump:** a 300 ms jump caused one restart.
 - **Announcements:** the streams appeared in Bonjour and the SDP was served correctly over RTSP.
+
+Sending what plays into a loopback device, on the same Mac, 2026-12-18, with the test grandmaster 20 ppm off the Mac's clock and `ffmpeg` playing a file of noise into BlackHole 2ch (0.6.1):
+
+| What | Result |
+|---|---|
+| 8 s of 24-bit stereo noise at 48 kHz, the streams taken from the network and compared | 384 000 of 384 000 frames equal to the file, three times |
+| The sender waited 25 s for PTP before it sent | the noise came within half a second of being played, not after the ten that had gathered |
+| The clock of BlackHole | moved by `ravenna-tx` while it ran, and back to "Internal Fixed" when it ended |
+| BlackHole 16ch with the speakers it had | 13 of its 16 channels named and taken into a 7.1.4 room, the wides folded |
+
+Then Music (Apple's, with Dolby Atmos "Always On") playing into BlackHole 16ch, set to 48 kHz and to 7.1.4 in "Configure Speakers", sent with `--layout stereo --level-file` at 3 dB of headroom to `ravenna-rx --room` on the same Mac and a USB DAC with headphones:
+
+| What | Result |
+|---|---|
+| The speakers of the device | 12 of its 16 channels named and taken: L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltr Rtr |
+| An Atmos track, 10 s of the device's channels recorded beside the sender | sound in all 12, each with a level of its own; the four unnamed channels were silent |
+| "Speak to Me" into "Breathe" of the 2023 Atmos mix of The Dark Side of the Moon, 40 s recorded | the top rear pair fell by 16 dB and rose by 38 dB while the front pair rose steadily; left and right differed by 8 dB in the top rears and in the side surrounds at moments; the correlation between top front and top rear was 0.45, between top front and front 0.39 |
+| The fold to stereo, by ear | heard by one listener over about seven minutes of two albums |
+| Sender and receiver over those seven minutes | no late packet, underrun, restart or send error; the mix was never turned down; the receiver stayed locked, within 2 us at the end |
+
+So Music gives a loopback device the mix rendered for the speakers it is set to, and sound overhead that moves by itself is not something a 5.1 stream has.
+It is rounded to 24 bits with dither, as any rendered mix is.
+
+Not verified: that each channel is the speaker it is taken for, which takes a room with the speakers or a track that names them; whether a track is the Atmos one, other than by what was measured; lossless stereo from Music bit for bit; any program other than Music and `ffmpeg`; more than seven minutes; rates other than 48 kHz with sound; a change of the device's rate while it is sent; a device of several streams; a real grandmaster and receivers on other machines.
 
 ## Tests
 

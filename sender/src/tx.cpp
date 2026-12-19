@@ -613,8 +613,8 @@ struct playing {
     uint64_t clipped() const { return (mix ? mix->clipped() : 0) + (filter ? filter->clipped() : 0); }
 };
 
-/* The channels of a program that plays into the input. Sound cards have no
- * names for them, so this is the order of a WAV file with as many. */
+/* The channels of a program that plays into the input, where the input has
+ * no names for them: the order of a WAV file with as many. */
 uint32_t usual_mask(int channels)
 {
     switch (channels) {
@@ -648,7 +648,7 @@ part wait_for_input(const options &o, const room_config &cfg, live_source &in,
         track t{"input", {}};
         t.info.rate_hz = f.rate_hz;
         t.info.channels = f.channels;
-        t.info.mask = usual_mask(f.channels);
+        t.info.mask = f.mask ? f.mask : usual_mask(f.channels);
         const part one{t};
         std::string err;
         if (in.held.empty()) {

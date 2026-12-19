@@ -10,7 +10,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * instead the input is told to run at PTP's speed, and the program that
  * plays into it follows, as it would follow any sound card. After a pause of
  * the streams there is more in the buffer than needed; then the input runs
- * slower until that is used up, which nobody hears. */
+ * slower until that is used up, which nobody hears. An input that cannot
+ * run that slow has what is too much left out instead, in one piece. */
 
 #include "dop.hpp"
 #include "player.hpp"
@@ -26,6 +27,7 @@ struct live_format {
     int channels = 0;
     std::string sample;        /* for people to read */
     bool dsd = false;          /* as DoP; playing() cannot know */
+    uint32_t mask = 0;         /* its speakers, as in a WAV file; 0: the usual ones for so many */
 };
 
 /* Where the sound comes from. Only one thread at a time uses it. */
@@ -48,6 +50,10 @@ public:
 
     /* Run this many parts per million faster than the system's clock. */
     virtual void steer(double ppm) = 0;
+
+    /* Whether it can be made to run far slower, so that what is too much in
+     * the buffer is used up. Where it cannot, that much is left out. */
+    virtual bool can_slow() const { return true; }
 
     /* Frames that were read to see what they are, for the next feed to
      * begin with. The source is open while there are any. */
