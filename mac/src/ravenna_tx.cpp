@@ -15,6 +15,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "ravennakit/ravenna/ravenna_node.hpp"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 
 #include <cstdlib>
 #include <memory>
@@ -71,8 +73,15 @@ public:
 
     void start(const tx_session &s) override
     {
-        const auto net = rav::parse_network_interface_config_from_string(s.iface);
+        auto net = rav::parse_network_interface_config_from_string(s.iface);
         if (!net) tx_die("unknown interface " + s.iface);
+        if (s.copies && announce_) {
+            /* The copies are announced as the second leg of each stream. */
+            const std::string name2 = interface_of(s.if_addr2);
+            const auto *second = rav::NetworkInterfaceList::get_system_interfaces().find_by_string(name2);
+            if (!second) tx_die("cannot find the interface of the copies to announce them; use --no-announce");
+            net->set_interface(rav::rank::secondary, second->get_identifier());
+        }
         node_ = std::make_unique<rav::RavennaNode>();
         node_->set_network_interface_config(*net).wait();
         rav::ptp::Instance::Configuration ptp_cfg;
@@ -95,11 +104,15 @@ public:
             sc.audio_format.byte_order = rav::AudioFormat::ByteOrder::be;
             sc.audio_format.sample_rate = (uint32_t)s.rate_hz;
             sc.audio_format.num_channels = 1;
-            sc.packet_time = rav::aes67::PacketTime::ms_1();
+            sc.packet_time = packet_time(s.rate_hz);
             sc.payload_type = (uint8_t)s.payload_type;
             sc.ttl = (uint8_t)s.ttl;
             sc.enabled = true;
             sc.destinations.push_back({rav::rank::primary, {group, (uint16_t)s.port}, true});
+            if (s.copies) {
+                const boost::asio::ip::address_v4 group2(ntohl(st.group2.s_addr));
+                sc.destinations.push_back({rav::rank::secondary, {group2, (uint16_t)s.port}, true});
+            }
             const auto r = node_->create_sender(sc).get();
             if (!r) tx_die(st.name + ": " + r.error());
             announced_.emplace_back(*r, sc);
@@ -110,6 +123,7 @@ public:
     {
         for (auto &[id, sc] : announced_) {
             sc.audio_format.sample_rate = (uint32_t)rate_hz;
+            sc.packet_time = packet_time(rate_hz);
             if (const auto r = node_->update_sender_configuration(id, sc).get(); !r)
                 fprintf(stderr, "ravenna-tx: %s: still announced at the old rate: %s\n",
                         sc.session_name.c_str(), r.error().c_str());
@@ -137,6 +151,33 @@ public:
     }
 
 private:
+    /* The packet time to announce: 1 ms as RAVENNAKIT counts it (48 frames
+     * at 44.1 kHz), and less above 384 kHz, where a packet holds fewer
+     * frames than that. At 705.6 kHz no packet time that RAVENNAKIT can
+     * write gives the 384 frames that are sent; it announces 360. */
+    static rav::aes67::PacketTime packet_time(int rate_hz)
+    {
+        rav::aes67::PacketTime t = rav::aes67::PacketTime::ms_1();
+        while (t.framecount((uint32_t)rate_hz) > (uint32_t)tx_packet_frames(rate_hz) && t.fraction.denominator < 64)
+            t.fraction.denominator *= 2;
+        return t;
+    }
+
+    static std::string interface_of(in_addr a)
+    {
+        std::string name;
+        ifaddrs *all = nullptr;
+        if (getifaddrs(&all) != 0) return name;
+        for (const ifaddrs *i = all; i; i = i->ifa_next)
+            if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET
+                && ((const sockaddr_in *)i->ifa_addr)->sin_addr.s_addr == a.s_addr) {
+                name = i->ifa_name;
+                break;
+            }
+        freeifaddrs(all);
+        return name;
+    }
+
     std::unique_ptr<live_source> input_;
     int domain_ = 0;
     bool announce_ = true;

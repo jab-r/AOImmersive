@@ -33,6 +33,19 @@ if [ ! -x "$vcpkg/vcpkg" ]; then
     "$vcpkg/bootstrap-vcpkg.sh" -disableMetrics
 fi
 
+# The project's changes to RAVENNAKIT are patches, applied to the submodule's
+# files here; the submodule itself stays at upstream's commit.
+for p in "$here"/patches/*.patch; do
+    [ -f "$p" ] || continue
+    if git -C "$rk" apply --reverse --check "$p" 2>/dev/null; then
+        continue    # already applied
+    fi
+    git -C "$rk" apply "$p" || {
+        echo "build.sh: $p does not apply to third_party/ravennakit" >&2
+        exit 1
+    }
+done
+
 VCPKG_DISABLE_METRICS=1
 export VCPKG_DISABLE_METRICS
 
