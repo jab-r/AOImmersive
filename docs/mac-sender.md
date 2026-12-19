@@ -136,7 +136,7 @@ Its page is the one of the Linux web player, with the same program behind it; se
 
 Each room has one source, chosen at "Source" beside "Plays to", or beside the room on "This Mac":
 
-- **Library**, which every room has until another is chosen: the music of the page, and silence while none plays.
+- **Library**, which every room has until another is chosen: the music of the page, and nothing while none plays.
 - **This Mac's sound**: what its programs play, Apple Music for one. Choosing it makes the room the Mac's sound output and pauses the library there. The Mac's sound goes to one room at a time, so a room that had it has the library again.
 
 Playing music from the page to a room makes the library its source again.
@@ -145,7 +145,9 @@ Nothing is restarted for the change and PTP stays locked; receivers follow a cha
 "This Mac", at the foot of the page, is what Linux has no page for:
 
 - **Its rooms**: whether each room's sender waits for PTP or sends, what it sends at the moment, and its counts of late packets, underruns and restarts.
-  A room's sender runs whether or not anything plays to it, and sends silence then, so that the room is there for its receivers and music starts at once; the page says "Idle" for that, and "Sending" while something plays.
+  A room's sender runs whether or not anything plays to it, so that the room is there for its receivers; the page says "Sending" while something plays.
+  For 30 seconds after the last sound it sends silence, which keeps receivers in sync ("Idle: nothing is playing to it"), and then nothing ("Idle: sending nothing until something is played to it"): silence is as many packets as music, 1000 a second for each speaker, to every port of the network.
+  What is played after that starts about two seconds later, after the lead-in, and none of it is left out.
   A room that receivers ask for and this Mac does not have is listed here as well, to be made with one click.
   Its source is chosen there as well.
   A room is removed here, and its sound device with it.
@@ -170,7 +172,7 @@ How the files get to the sender: `ravenna-tx --play-socket PATH` listens at a so
 `mac/build/ravenna-play` is that player for the page, called as the `ravenna-play` of Linux is.
 A file is read only as fast as the streams take it, so none of it is lost while the sender still waits for PTP.
 It is read up to 8 s ahead of what is sent, and the file that follows is opened while the last seconds of the one before play, so that a folder on the network, over Wi-Fi even, can stall without a gap.
-While a file named as the socket with `.files` after it exists, the sender sends nothing but the player's files, and silence between them, so that it is on PTP time and found by receivers before the first file; that is how the page's choice of the library reaches it.
+While a file named as the socket with `.files` after it exists, the sender sends nothing but the player's files, and between them it is as with an input that nobody plays to: silence for 30 seconds, then nothing, while it stays on PTP time and answers receivers; that is how the page's choice of the library reaches it.
 
 ### Another loopback device
 
@@ -201,7 +203,10 @@ The layout is stereo unless `--layout` or a room file says otherwise.
   Anything finer, such as a program's own volume control or a rendered mix leaves, is rounded to 24 bits with dither, and `ravenna-tx` says so once.
   BlackHole turns down what goes through it by its own volume; `ravenna-tx` sets that to the top, on both sides, and says so if it was not.
 - **It does not know whether a program plays.**
-  Unlike the Linux sender's sound card, the device does not say, so it is taken all the time and silence is sent where nobody plays.
+  Unlike the Linux sender's sound card, the device does not say, and gives zeros where nobody plays: so it is listened to all the time, and a program counts as playing from the first sample that is not zero until two seconds of nothing but zeros.
+  When no program has played for 30 seconds the sender stops sending until one does (`--idle-stop S`; 0: never), as the Linux sender does.
+  A program does not wait for the two seconds of lead-in that follow, as it would at a sound card: what it plays meanwhile is kept, and in a room of the project's device the surplus is used up with nothing left out, by running the device one part in a hundred slower, over about four minutes; until then the room is that much behind the program, which matters with a film and not with music.
+  With another device, such as BlackHole, those first seconds are left out instead.
   What waits in the buffer after a pause of the streams is left out in one piece, since the device cannot be slowed enough to use it up.
 - **Sound that the program has is 0.2 seconds behind**, besides the receivers' own delay; fine for music, too much for a film's picture.
 - macOS asks once whether the program that starts `ravenna-tx`, such as Terminal, may use the microphone, since the device's input is one to it.

@@ -22,6 +22,7 @@ namespace {
 
 constexpr double PERIOD_S = 0.005;
 constexpr double RING_S = 0.5;
+constexpr double QUIET_S = 2.0;            /* nothing but zeros for this long: no program plays */
 constexpr int STOPPED_MS = 500;            /* nothing comes: the device has changed or gone */
 constexpr double LOOK_EVERY_S = 0.2;       /* at the rate the device is set to */
 constexpr double STEER_EVERY_S = 0.1;
@@ -231,7 +232,7 @@ class coreaudio_input : public live_source {
 public:
     ~coreaudio_input() override
     {
-        close();
+        stop();
         /* As it was found, for the programs that use it after this one. */
         if (ours_) set_speed(0.0);
         if (pitch_) {
@@ -393,13 +394,30 @@ public:
         f.dsd = false;
         f.sample = "whatever plays into " + name_ + ": " + std::to_string(f.rate_hz) + " Hz, " + std::to_string(f.channels)
                  + " of its " + std::to_string(channels) + " channels (" + named + ")";
+        /* A device is there whether or not a program plays to it, and gives
+         * zeros when none does: a program plays when there is anything else. */
+        std::string err;
+        if (!listen(f.rate_hz, err)) {
+            if (err != refused_) fprintf(stderr, "ravenna-tx: input: %s\n", err.c_str());
+            refused_ = err;
+            usleep((useconds_t)ms * 1000);
+            return false;
+        }
+        refused_.clear();
+        for (int waited = 0; !sounds(); waited += 5) {
+            if (waited >= ms) return false;
+            usleep(5000);
+        }
         return true;
     }
 
-    bool open(const live_format &f, std::string &err) override
+    /* Listens to the device from now on, whether or not anything is taken:
+     * what a program begins with is then there when it is asked for. */
+    bool listen(long rate, std::string &err)
     {
-        close();
-        rate_ = f.rate_hz;
+        if (proc_ && rate == rate_ && pick_ == heard_pick_ && in_ == heard_in_) return true;
+        stop();
+        rate_ = rate;
         const std::vector<uint8_t> streams = get_all(dev_, kAudioDevicePropertyStreams, IN);
         for (size_t i = 0; i + sizeof(AudioObjectID) <= streams.size(); i += sizeof(AudioObjectID)) {
             AudioObjectID s;
@@ -433,14 +451,16 @@ public:
 
         cap_ = (uint64_t)std::max(RING_S * rate_, 4.0 * (double)period_);
         ring_.assign((size_t)cap_ * pick_.size(), 0.0f);
+        quiet_ = (uint64_t)(QUIET_S * rate_);
         written_.store(0);
         taken_.store(0);
-        read_ = 0;
+        sound_at_.store(0);
+        began_.store(0);
+        read_ = closed_at_ = 0;
         lost_.store(0);
         told_lost_ = 0;
-        convert_ = to_l24();
-        told_ = false;
-        looked_ = seconds();
+        heard_pick_ = pick_;
+        heard_in_ = in_;
         if (AudioDeviceCreateIOProcID(dev_, on_io, this, &proc_) != noErr || !proc_) {
             proc_ = nullptr;
             err = name_ + " cannot be listened to";
@@ -448,15 +468,35 @@ public:
         }
         if (AudioDeviceStart(dev_, proc_) != noErr) {
             err = name_ + " cannot be started";
-            close();
+            stop();
             return false;
         }
         return true;
     }
 
+    bool open(const live_format &f, std::string &err) override
+    {
+        close();
+        if (!listen(f.rate_hz, err)) return false;
+        /* From where the sound began, or where the last taking ended; no
+         * further back than is sure to be there still. */
+        const uint64_t w = written_.load(std::memory_order_acquire);
+        read_ = std::max({began_.load(std::memory_order_acquire), closed_at_, w > cap_ / 2 ? w - cap_ / 2 : 0});
+        taken_.store(read_, std::memory_order_release);
+        lost_.store(0);
+        told_lost_ = 0;
+        convert_ = to_l24();
+        told_ = false;
+        looked_ = seconds();
+        open_.store(true, std::memory_order_release);
+        return true;
+    }
+
     long read(uint8_t *out, long max) override
     {
-        if (!proc_ || max <= 0) return -1;
+        if (!proc_ || !open_.load(std::memory_order_relaxed) || max <= 0) return -1;
+        /* Zeros for long enough: the program has stopped. The device is listened to still. */
+        if (read_ >= sound_at_.load(std::memory_order_acquire) + quiet_) return 0;
         /* A few milliseconds of it at a time, as it comes. */
         const uint64_t want = (uint64_t)std::min(max, period_);
         uint64_t have = 0;
@@ -492,16 +532,20 @@ public:
         return (long)n;
     }
 
+    /* Nothing is taken from here on; the device is listened to still. */
     void close() override
     {
-        if (!proc_) return;
-        AudioDeviceStop(dev_, proc_);
-        AudioDeviceDestroyIOProcID(dev_, proc_);
-        proc_ = nullptr;
+        if (!open_.load(std::memory_order_relaxed)) return;
+        closed_at_ = read_;
+        open_.store(false, std::memory_order_release);
     }
 
-    /* One part in a hundred is all the device's clock gives. */
-    bool can_slow() const override { return false; }
+    /* A room of the project's own device is slowed by the one part in a
+     * hundred that its clock gives, and what is too much in the buffer is
+     * used up over some minutes with nothing left out: the first seconds of
+     * what a program plays after a silence are of that kind. Another
+     * device's clock is not ours to hold back for so long. */
+    bool can_slow() const override { return ours_; }
 
     void steer(double ppm) override
     {
@@ -520,6 +564,22 @@ public:
     }
 
 private:
+    void stop()
+    {
+        open_.store(false, std::memory_order_release);
+        if (!proc_) return;
+        AudioDeviceStop(dev_, proc_);
+        AudioDeviceDestroyIOProcID(dev_, proc_);
+        proc_ = nullptr;
+    }
+
+    /* Something other than zeros came within the last seconds. */
+    bool sounds() const
+    {
+        const uint64_t s = sound_at_.load(std::memory_order_acquire);
+        return s != 0 && written_.load(std::memory_order_acquire) - s < quiet_;
+    }
+
     void set_speed(double ppm)
     {
         char b[40];
@@ -541,8 +601,11 @@ private:
         const uint64_t frames = in->mBuffers[0].mDataByteSize / (in->mBuffers[0].mNumberChannels * sizeof(float));
         const size_t ch = self->where_.size();
         const uint64_t w = self->written_.load(std::memory_order_relaxed);
-        const uint64_t space = self->cap_ - (w - self->taken_.load(std::memory_order_acquire));
+        /* While nothing is taken, the oldest is written over. */
+        const uint64_t space = self->open_.load(std::memory_order_acquire)
+                             ? self->cap_ - (w - self->taken_.load(std::memory_order_acquire)) : self->cap_;
         const uint64_t n = std::min(frames, space);
+        bool sound = false;
         for (size_t c = 0; c < ch; c++) {
             const place p = self->where_[c];
             const AudioBuffer *b = (UInt32)p.buffer < in->mNumberBuffers ? &in->mBuffers[p.buffer] : nullptr;
@@ -552,9 +615,15 @@ private:
             const size_t step = there ? b->mNumberChannels : 0;
             uint64_t at = w % self->cap_;
             for (uint64_t i = 0; i < n; i++) {
-                self->ring_[(size_t)at * ch + c] = from ? from[(size_t)i * step] : 0.0f;
+                const float v = from ? from[(size_t)i * step] : 0.0f;
+                self->ring_[(size_t)at * ch + c] = v;
+                if (v != 0.0f) sound = true;
                 if (++at == self->cap_) at = 0;
             }
+        }
+        if (sound) {
+            if (w > self->sound_at_.load(std::memory_order_relaxed) + self->quiet_) self->began_.store(w, std::memory_order_release);
+            self->sound_at_.store(w + n, std::memory_order_release);
         }
         self->written_.store(w + n, std::memory_order_release);
         if (n < frames) self->lost_.fetch_add(frames - n, std::memory_order_relaxed);
@@ -565,12 +634,15 @@ private:
     bool ours_ = false;
     UInt32 fixed_ = 0;
     int was_adjustable_ = 0;
-    std::string name_, noted_;
+    std::string name_, noted_, refused_;
     std::vector<int> in_, pick_;       /* channels of each stream; the device's channel for each one sent */
+    std::vector<int> heard_in_, heard_pick_;   /* those that are listened to */
     std::vector<place> where_;
     AudioDeviceIOProcID proc_ = nullptr;
     long rate_ = 0, period_ = 0;
-    uint64_t cap_ = 1, read_ = 0, told_lost_ = 0;
+    uint64_t cap_ = 1, read_ = 0, told_lost_ = 0, quiet_ = 0, closed_at_ = 0;
+    std::atomic<bool> open_{false};    /* it is taken, not only listened to */
+    std::atomic<uint64_t> sound_at_{0}, began_{0};     /* after the last frame that was not zeros; where such began */
     std::vector<float> ring_;          /* frames of the channels taken */
     std::atomic<uint64_t> written_{0}, taken_{0}, lost_{0};
     to_l24 convert_;

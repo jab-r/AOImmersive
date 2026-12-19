@@ -153,10 +153,11 @@ function sender_line(r) {
     if (said.error) return ["Not sending: " + said.error, true];
     if (said.state === "sending") {
         const trouble = st && (st.late || st.underruns || st.restarts || st.send_errors);
-        // It sends silence while nothing plays to it, so that its receivers stay with it.
+        // For half a minute after the last sound it sends silence, so that its receivers stay in sync.
         if (said.idle !== false) return ["Idle: nothing is playing to it" + (trouble ? ` · ${st.late} late, ${st.underruns} underruns, ${st.restarts} restarts, ${st.send_errors} not sent` : ""), false];
         return ["Sending" + (st ? trouble ? ` · ${st.late} late, ${st.underruns} underruns, ${st.restarts} restarts, ${st.send_errors} not sent` : " · no late packets" : ""), false];
     }
+    if (said.state === "quiet") return ["Idle: sending nothing until something is played to it", false];
     if (said.state === "waiting") return ["Waiting " + (said.waiting || "for PTP"), false];
     if (said.state === "starting") return ["Starting", false];
     return [last.settings.iface ? "Not sending" : "Not sending: choose a network below", !last.settings.iface];
