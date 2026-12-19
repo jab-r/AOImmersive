@@ -1023,7 +1023,8 @@ class Handler(BaseHTTPRequestHandler):
         if out['cards']:
             for card, room in zip(out['cards'], rooms(out['cards'], self.server.endpoints.now())['rooms']):
                 card['receivers'] = [{'name': e['name'] or e['address'], 'speakers': e['speakers'],
-                                      'receiving': e['receiving']} for e in room['endpoints']]
+                                      'receiving': e['receiving'], 'elsewhere': bool(e.get('elsewhere'))}
+                                     for e in room['endpoints']]
         return out
 
     def ours(self):

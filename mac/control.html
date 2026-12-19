@@ -84,7 +84,7 @@ summary { cursor: pointer; color: var(--dim); }
     <div id="rooms"></div>
     <div id="wanted"></div>
     <p class="dim" id="norooms" hidden style="margin:0">No rooms yet. A room is named by its receivers: start one with <code>ravenna-rx --room NAME --speakers L,R --dac …</code> and the room is offered here, to be made with one click. It is then a sound device of this Mac.</p>
-    <p class="dim" style="margin:12px 0 0;font-size:13px">A room sends what this Mac plays to it, and the files of the music page in place of that while they play.</p>
+    <p class="dim" style="margin:12px 0 0;font-size:13px">Each room has one source: the library of the music page, or this Mac's sound, which is what its programs play, and goes to one room at a time.</p>
 </section>
 
 <section aria-labelledby="h-music">
@@ -167,9 +167,14 @@ function room_card(r) {
     return el("div", { class: "room" }, ...[
         el("div", { style: "display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap" },
             el("div", { style: "display:flex;gap:10px;align-items:baseline" }, el("h3", { text: r.name }), el("span", { class: "dim", text: r.layout }),
-                r.plays ? el("span", { class: "tag", text: "This Mac plays here" }) : null,
-                r.source === "library" ? el("span", { class: "dim", text: "sends only the music of the page" }) : null),
-            r.plays ? null : el("button", { class: "pill small", type: "button", text: "Play this Mac's sound here", onclick: () => act("output", { name: r.name }) })),
+                r.source === "mac" && !r.plays ? el("span", { class: "bad", text: "this Mac's sound output is another device now" }) : null),
+            (() => {
+                const pick = el("select", { "aria-label": "Source of " + r.name, style: "width:auto" },
+                    el("option", { value: "library", text: "Source: library" }), el("option", { value: "mac", text: "Source: this Mac's sound" }));
+                pick.value = r.source;
+                pick.addEventListener("change", () => act("source", { name: r.name, source: pick.value }));
+                return pick;
+            })()),
         el("div", { class: bad ? "bad" : "dim", style: "margin-top:4px", text: line }),
         r.said.input ? el("div", { class: "dim", style: "font-size:13px", text: "Now: " + r.said.input }) : null,
         el("div", { class: "line" }, el("span", { style: "flex:1" }),
@@ -184,7 +189,7 @@ function show(s) {
     $("notice").hidden = !problems.length;
     $("problem").textContent = problems.join(" · ");
 
-    $("rooms").replaceChildren(...s.rooms.map(room_card));
+    if (!$("rooms").contains(document.activeElement) || document.activeElement.tagName !== "SELECT") $("rooms").replaceChildren(...s.rooms.map(room_card));
     $("norooms").hidden = s.rooms.length > 0 || (s.wanted || []).length > 0;
     if (!$("wanted").contains(document.activeElement)) $("wanted").replaceChildren(...(s.wanted || []).map(w => {
         const pick = el("select", { "aria-label": "Layout of " + w.name, style: "width:auto" },

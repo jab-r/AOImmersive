@@ -427,7 +427,7 @@ function take(said) {
         /* Each card with the receivers that have been heard to play it. */
         $('card').replaceChildren(...cards.map(c => {
             const who = (c.receivers || []).map(r => r.name + (r.speakers.length ? ' (' + r.speakers.join(', ') + ')' : '')
-                                                         + (r.receiving ? '' : ', waiting'));
+                                                         + (r.elsewhere ? ', with another sender now' : r.receiving ? '' : ', waiting'));
             return el('option', { value: c.name }, c.name + ' · ' + (c.layout || 'no sender') + ' — '
                                                    + (who.length ? who.join('; ') : 'no receiver heard'));
         }));
