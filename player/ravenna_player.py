@@ -541,7 +541,9 @@ def fitting_layout(speakers):
 
 def rooms(cards, endpoints):
     """The rooms: each sound card here with the receivers that play it and the speakers of its layout
-    that none of them plays, and each room that receivers ask for and this machine does not have."""
+    that none of them plays, and each room that receivers ask for and this machine does not have.
+    A room is its receivers', and another sender may have it too: a receiver is in its room whichever
+    of them it is with at the moment, and is with the one that plays (receiver/src/unicast.h)."""
     out, others, wanted = [], [], collections.OrderedDict()
     for c in cards:
         out.append({'name': c['name'], 'layout': c['layout'], 'speakers': LAYOUTS.get(c['layout']),
@@ -564,16 +566,19 @@ def rooms(cards, endpoints):
             count = len(r['speakers']) if r['speakers'] else 64
             if e['card'].lower() == c['name'].lower() or (not e['card'] and groups and first <= groups[0] < first + count):
                 room = r
+                # With another sender of the room, while that one plays.
+                shown['elsewhere'] = bool(e['receiving'] and groups and not first <= groups[0] < first + count)
                 # One that was given groups knows no names; the layout has them.
-                if not shown['speakers'] and r['speakers']:
+                if not shown['elsewhere'] and not shown['speakers'] and r['speakers']:
                     shown['speakers'] = [r['speakers'][g - first] for g in groups if 0 <= g - first < count]
                 break
         if not shown['speakers']:
             shown['speakers'] = [str(ipaddress.IPv4Address(g)) for g in groups]
         if room:
             room['endpoints'].append(shown)
-        elif e['card'] and not e['receiving']:
-            # It waits for a room that no sender has: one to be made here, perhaps.
+        elif e['card']:
+            # A room that this machine does not have: one to be made here, whether or not another sender has it.
+            shown['elsewhere'] = bool(e['receiving'])
             wanted.setdefault(e['card'].lower(), []).append(shown)
         else:
             others.append(shown)
@@ -604,6 +609,11 @@ def make_room(name, layout):
         return 'the helper that makes rooms does not answer: %s' % (e.strerror or e)
     last = (said.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]
     return '' if last == 'ok' else last.replace('error: ', '', 1) or 'the helper that makes rooms said nothing'
+
+
+def device_of(card):
+    """What ravenna-play is to play into for a card of install-tx.sh. On a Mac it is another: mac/ravenna_control.py."""
+    return 'hw:CARD=%s,DEV=0' % card
 
 
 def taken(card):
@@ -739,7 +749,7 @@ class Player:
         self.current, self.state = index, 'playing'
         self.position, self.position_at = max(0.0, seconds), time.monotonic()
         self.since = self.position_at
-        device = self.device or 'hw:CARD=%s,DEV=0' % self.card
+        device = self.device or device_of(self.card)
         try:
             self.proc = subprocess.Popen([self.play, '--device', device, '--start', '%.3f' % self.position,
                                           '--queue'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

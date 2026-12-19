@@ -59,7 +59,7 @@ FILES := $(addprefix $(BUILD)/,audio_file.o m4a.o) \
 $(BUILD)/ravenna-play: $(BUILD)/ravenna_play.o $(FILES)
 	$(CXX) $(LDFLAGS) $^ -o $@ -lFLAC -lasound -lm
 
-$(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/live.o $(BUILD)/host_time_linux.o \
+$(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/live.o $(BUILD)/play_queue.o $(BUILD)/host_time_linux.o \
                      $(BUILD)/ravenna_tx.o $(INPUT)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS) $(INPUT_LIBS)
 

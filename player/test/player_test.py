@@ -108,7 +108,12 @@ def main():
     check('a room that receivers wait for, with the layout that fits them',
           kitchen.get('wanted') and kitchen['suggested'] == '7.1.4' and kitchen['can_be_made']
           and [e['name'] for e in kitchen['endpoints']] == ['k1', 'k2'], str(kitchen))
-    check('a room of another sender is not one to make', [e['name'] for e in r['others']] == ['away'])
+    away = next(x for x in r['rooms'] if x['name'] == 'elsewhere')
+    check('a room that another sender has is one to make here too: it is its receivers\'',
+          away.get('wanted') and away['endpoints'][0]['elsewhere'] and r['others'] == [])
+    r2 = rp.rooms(cards, [said(name='gone', card='den', speakers='L,R', receiving=True, groups='239.69.200.10,239.69.200.11')])
+    check('a receiver of a room here that is with another sender of it',
+          [(e['name'], e['elsewhere']) for e in next(x for x in r2['rooms'] if x['name'] == 'den')['endpoints']] == [('gone', True)])
     check('a name that cannot be a sound card', not next(x for x in r['rooms'] if x['name'] == 'bad_name')['can_be_made'])
     check('the layout that fits', rp.fitting_layout([]) == 'stereo' and rp.fitting_layout(['C']) == '5.1'
           and rp.fitting_layout(['Lw']) == '9.1.6' and rp.fitting_layout(['Ltm', 'L']) == '7.1.6')

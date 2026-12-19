@@ -11,7 +11,7 @@ The groups and stream names match what `driver/provision.sh` sets up on Linux, s
 Sending is tested on macOS 27 (Apple silicon) against a test PTP grandmaster and a checker on the same machine; see "Measured".
 It has seen a real grandmaster (`ptp4l` on a ConnectX-4 Lx), but only over Wi-Fi, where it could not lock; see "Use".
 A wired network, and `ravenna-rx` on another machine, have not been tried.
-Any Mac program can play into it through a loopback device; see "Sending what other programs play".
+Any Mac program can play to a room: each room is a sound device of the Mac, made by the project's virtual audio device; see "Rooms as sound devices".
 
 ## Build
 
@@ -100,9 +100,76 @@ Ltr: Lrs -3 | Lss -3 | L -3
   The web player sets it that way on Linux; see [`player.md`](player.md).
 - An Atmos decoder that renders the original to the room's layout can do better than any fold-down, because it still has the objects' positions.
 
-### Sending what other programs play
+### Rooms as sound devices
 
-Programs that play to a sound device, such as Music, can play to the streams through [BlackHole](https://github.com/ExistentialAudio/BlackHole), a loopback device: what is played into its output comes out of its input, where `ravenna-tx` takes it.
+The AOImmersive virtual audio device (VAD, a virtual sound card) gives each room a sound device of the Mac, named after the room and with the room's speakers.
+It appears in the Sound menu and in every program's list of outputs; what is played to it is sent to the receivers that ask for the room.
+
+```sh
+sudo mac/install-vad.sh       # once; the Mac's sound stops for a few seconds
+mac/ravenna_control.py        # then open http://localhost:8091
+```
+
+The driver is installed once.
+Rooms are made and taken away afterwards without a password and without disturbing what plays, on the page, and are there again after a restart; `mac/build/sound-devices rooms "office=7.1.4;den=stereo"` does it by hand.
+
+- A room's device has as many channels as the room has speakers, and says which they are, so a program that mixes for the speakers there are, such as Music with Dolby Atmos, mixes for the room with nothing to set in Audio MIDI Setup.
+  A stereo room gets the program's stereo.
+- It has no volume and no mute: nothing between the program and the streams changes a sample.
+- Its clock is the Mac's, made faster or slower by `ravenna-tx` by up to one part in a hundred, to stay with PTP time.
+- The signature that `install-vad.sh` gives the driver is good for this Mac only; giving it to others takes Apple's Developer ID and notarization, which is not done.
+
+It is `mac/vad/vad.cpp`, built on libASPL.
+`ravenna-tx --input` takes a room's device by its name or as `AOImmersive:NAME`.
+
+### The page
+
+`mac/ravenna_control.py` is the Mac's web player and keeps a `ravenna-tx` running for each room.
+Its page is the one of the Linux web player, with the same program behind it; see [`player.md`](player.md) for what it does.
+
+- **Music** and **Queue**: the folders of sound files, played to the room chosen at "Plays to".
+  No folder is taken for granted: they are named under "This Mac", or with `--music FOLDER`, and kept.
+  The files go to the room's sender as they are, not through the room's sound device: bit for bit, at their own rate, with as many channels as they have, and folded to the room's speakers with the mix headroom chosen beside it.
+- **Rooms**: each with its receivers and the speakers nobody plays.
+  A room's name is its receivers' to give, and the page has no field for one: a receiver started with `ravenna-rx --room den --speakers L,R` says so on the network, the page lists the room with the smallest layout that has its receivers' speakers, and makes it with one click: the sound device, and its sender.
+  It is not made without the click, so that a stray receiver cannot add sound devices to the Mac.
+
+A room sends either what the Mac plays to its sound device, or the files of the page, and "Sends", beside "Plays to", says which.
+"The music of this page" is only the files, with silence when they are paused or at their end.
+"This Mac's sound" is what its programs play: choosing it pauses the page's music and makes the room the Mac's sound output, so Apple Music is heard there.
+Playing music from the page to a room puts it back to the first by itself.
+Nothing is restarted for the change and PTP stays locked; receivers follow a change of rate as they do between files.
+
+"This Mac", at the foot of the page, is what Linux has no page for:
+
+- **Its rooms**: whether each room's sender waits for PTP or sends, what it sends at the moment, and its counts of late packets, underruns and restarts.
+  "Play this Mac's sound here" makes the room the Mac's sound output; a program that chooses its own output can play to another room at the same time.
+  A room is removed here, and its sound device with it.
+- **Folders of music**: added and removed by their path, in a browser on the Mac itself only, since any folder the Mac can read can be named.
+- **Network**: the interface and the PTP domain, for all rooms.
+  The addresses are not asked for: room N has its streams from 239.69.(100+N).10, apart from those of a Linux sender's rooms, and answers receivers at port 5103+N.
+- **Volume of this Mac's sound devices**, since the volume keys reach only the one that the Mac plays to, and a receiver on the same Mac plays through another.
+
+A room's name has small letters and digits, as on Linux.
+A room that another sender has as well, a Linux player's for one, is offered all the same: the room is its receivers', and they are with whichever sender plays to it (see "A room by its name" in [`receiver.md`](receiver.md)).
+The page shows such a receiver in its room, as being with the other sender for the time.
+What the Mac plays to a room's sound device counts as playing only while it is not silence.
+
+It answers only on the Mac itself.
+`--bind 0.0.0.0` lets the whole network open it, and with it play music, make rooms and set the volume, since it has no password; `--port N` is its port, and `--tx-option=OPTION` passes another option to every `ravenna-tx`, such as `--tx-option=--ttl --tx-option=1`.
+What is chosen is kept in `~/Library/Application Support/AOImmersive`.
+It needs only the Python 3 that comes with Xcode's command line tools, and `ravenna-play` and `sound-devices` of `mac/build`.
+It does not start itself at login, so the senders run only while it does, and it does not start receivers.
+
+How the files get to the sender: `ravenna-tx --play-socket PATH` listens at a socket for a player, which names the files one at a time and is told where it is in them (`sender/src/play_queue.hpp`).
+`mac/build/ravenna-play` is that player for the page, called as the `ravenna-play` of Linux is.
+A file is read only as fast as the streams take it, so none of it is lost while the sender still waits for PTP.
+It is read up to 8 s ahead of what is sent, and the file that follows is opened while the last seconds of the one before play, so that a folder on the network, over Wi-Fi even, can stall without a gap.
+While a file named as the socket with `.files` after it exists, the sender sends nothing but the player's files; that is how the page's choice reaches it.
+
+### Another loopback device
+
+Without the virtual audio device, programs can play to the streams through [BlackHole](https://github.com/ExistentialAudio/BlackHole), a loopback device: what is played into its output comes out of its input, where `ravenna-tx` takes it.
 
 ```sh
 mac/build/ravenna-tx --iface en0 --layout 7.1.4 --input "BlackHole 16ch"
@@ -212,6 +279,24 @@ Then Music (Apple's, with Dolby Atmos "Always On") playing into BlackHole 16ch, 
 | The fold to stereo, by ear | heard by one listener over about seven minutes of two albums |
 | Sender and receiver over those seven minutes | no late packet, underrun, restart or send error; the mix was never turned down; the receiver stayed locked, within 2 us at the end |
 
+The virtual audio device, the same day and Mac (macOS 27, Apple silicon), installed by `install-vad.sh`:
+
+| What | Result |
+|---|---|
+| `vad-test`, the driver loaded without the sound server | rooms made, taken away and kept; 24-bit samples back bit for bit, across the end of its buffer; silence where nothing was played; its clock the Mac's, and 5000 ppm faster when told |
+| A room "office" of 7.1.4 made while the sound server ran | a device of 12 channels at once, no password, nothing else interrupted |
+| Music with Dolby Atmos playing to it, 5 s of the device recorded | sound in L R C, both pairs of surrounds and the top front pair, each with its own level, with nothing set in Audio MIDI Setup |
+| A second room "desk" of stereo beside it | two senders at once on one PTP clock, each locked, no late packet or underrun in the minutes watched |
+| `ravenna-rx --room desk` on the same Mac | found the room by its name, played Music to a USB DAC, locked within 20 us |
+| The page | made "desk", set the Mac's output to it and showed its receiver; looked at in a headless Chrome, not used by hand in a browser |
+| Two files of 24-bit noise handed to `ravenna-tx --play-socket` by `ravenna-play`, the streams compared with the files joined | 768000 of 768000 frames the same in both channels, no gap between the files |
+| The same two files with the files read ahead, as they are now | 768000 of 768000 frames the same, no gap |
+| A 7.1.4 album from a folder on the network (SMB, over Wi-Fi), which had gaps when files were read only as they were sent | no gap heard with the files read ahead; by ear, not measured |
+| The same before PTP had locked | the file began when the streams did, nothing of it lost |
+| Files of the Music folder played from the page to "desk" while Music played to its device | the files were sent in place of Music, at their 44.1 kHz; the receiver and its DAC followed; when the player stopped, Music was sent again at 48 kHz |
+
+Not verified: the choice of "Sends" with a running sender, which the page's test makes only with a stand-in for it. Not verified with the virtual audio device: that what a program plays arrives bit for bit through the real sound server, which `vad-test` shows only of the driver by itself; rates of the device other than 48 kHz; files with more channels than two from the page, and their fold; a long queue, pausing, seeking and skipping by hand; FLAC and Apple Lossless from the page; a restart of the Mac; a Mac other than this one; removing a room while a program plays to it; a room of 7.1.6 or 9.1.6, whose channels `ravenna-tx --input` takes in the room's order since a speaker mask has no word for the top middle pair.
+
 So Music gives a loopback device the mix rendered for the speakers it is set to, and sound overhead that moves by itself is not something a 5.1 stream has.
 It is rounded to 24 bits with dither, as any rendered mix is.
 
@@ -227,6 +312,8 @@ mac/build/mix-test sender/rooms/example.conf   # room file and fold-down arithme
 mac/build/find-card-test      # receivers find a sender's rooms, by its address and by asking the network
 mac/build/audio-dump list DIR # what would be played, with format and speakers
 mac/test/loopback_test.sh     # 16 streams sent and checked on this Mac
+mac/test/control_test.py      # the pages' requests, with stand-ins for the sender, the player's program and the devices
+mac/build/vad-test mac/build/AOImmersive.driver/Contents/MacOS/AOImmersive   # the virtual audio device, loaded without installing it
 ```
 
 The loopback test runs a small PTP grandmaster, `ravenna-tx`, and a checker that compares every sample and measures packet timing against the true PTP time.
@@ -237,7 +324,7 @@ A firewall such as Little Snitch has to allow `ptp-test-master`, `ravenna-tx` an
 ## Licences
 
 `mac/` and `sender/` are GPLv3 like the rest of this repository.
-RAVENNAKIT is AGPLv3 and libASPL (for the sound card, not used yet) is MIT; both are unmodified submodules.
+RAVENNAKIT is AGPLv3 and libASPL (for the virtual audio device) is MIT; both are unmodified submodules.
 libFLAC is BSD-licensed.
 Apple's lossless decoder, in `third_party/alac` with one change, is under the Apache License 2.0, which GPLv3 allows.
 GPLv3 section 13 allows the combination; the built `ravenna-tx` as a whole also carries the AGPL's network clause.
