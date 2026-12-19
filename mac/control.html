@@ -74,7 +74,7 @@ summary { cursor: pointer; color: var(--dim); }
 </head>
 <body>
 <main>
-<p style="margin:4px 0 10px"><a href="/" style="color:var(--dim)">‹ Music and rooms</a></p>
+<p style="margin:4px 0 10px"><a href="/" style="color:var(--dim)">‹ Music</a> · <a href="/#rooms" style="color:var(--dim)">Rooms and their receivers</a></p>
 <h1>This Mac</h1>
 
 <section id="notice" hidden><p class="bad" id="problem" role="alert" style="margin:0"></p></section>
@@ -82,7 +82,8 @@ summary { cursor: pointer; color: var(--dim); }
 <section aria-labelledby="h-rooms">
     <h2 id="h-rooms">Its rooms</h2>
     <div id="rooms"></div>
-    <p class="dim" id="norooms" hidden style="margin:0">No rooms yet. A room is named by its receivers: start one with <code>ravenna-rx --room NAME --speakers L,R --dac …</code> and the room is offered under Rooms on the music page, to be made with one click. It is then a sound device of this Mac.</p>
+    <div id="wanted"></div>
+    <p class="dim" id="norooms" hidden style="margin:0">No rooms yet. A room is named by its receivers: start one with <code>ravenna-rx --room NAME --speakers L,R --dac …</code> and the room is offered here, to be made with one click. It is then a sound device of this Mac.</p>
     <p class="dim" style="margin:12px 0 0;font-size:13px">A room sends what this Mac plays to it, and the files of the music page in place of that while they play.</p>
 </section>
 
@@ -152,6 +153,8 @@ function sender_line(r) {
     if (said.error) return ["Not sending: " + said.error, true];
     if (said.state === "sending") {
         const trouble = st && (st.late || st.underruns || st.restarts || st.send_errors);
+        // It sends silence while nothing plays to it, so that its receivers stay with it.
+        if (said.idle !== false) return ["Idle: nothing is playing to it" + (trouble ? ` · ${st.late} late, ${st.underruns} underruns, ${st.restarts} restarts, ${st.send_errors} not sent` : ""), false];
         return ["Sending" + (st ? trouble ? ` · ${st.late} late, ${st.underruns} underruns, ${st.restarts} restarts, ${st.send_errors} not sent` : " · no late packets" : ""), false];
     }
     if (said.state === "waiting") return ["Waiting " + (said.waiting || "for PTP"), false];
@@ -182,7 +185,29 @@ function show(s) {
     $("problem").textContent = problems.join(" · ");
 
     $("rooms").replaceChildren(...s.rooms.map(room_card));
-    $("norooms").hidden = s.rooms.length > 0;
+    $("norooms").hidden = s.rooms.length > 0 || (s.wanted || []).length > 0;
+    if (!$("wanted").contains(document.activeElement)) $("wanted").replaceChildren(...(s.wanted || []).map(w => {
+        const pick = el("select", { "aria-label": "Layout of " + w.name, style: "width:auto" },
+            ...s.layouts.map(l => { const o = el("option", { value: l, text: l }); o.selected = l === w.suggested; return o; }));
+        const go = el("button", { class: "pill small", type: "button", text: "Create this room",
+            onclick: async () => {
+                go.disabled = true;
+                go.textContent = "Making…";
+                try {
+                    const r = await fetch("/api/room", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                         body: JSON.stringify({ name: w.name, layout: pick.value }) });
+                    if (!r.ok) throw new Error((await r.json()).error || "it could not be made");
+                } catch (e) { fail(e); }
+                document.activeElement.blur();
+                act("state");
+            } });
+        return el("div", { class: "room", style: "padding:12px 0;border-top:1px solid var(--line)" },
+            el("div", { style: "display:flex;gap:10px;align-items:baseline;flex-wrap:wrap" },
+                el("h3", { text: w.name }), el("span", { class: "dim", text: "asked for by " + w.receivers.join(", ") + "; not a room of this Mac yet" })),
+            w.can_be_made
+                ? el("div", { style: "display:flex;gap:10px;align-items:center;margin-top:8px" }, el("span", { class: "dim", text: "Layout" }), pick, go)
+                : el("div", { class: "bad", text: "This name cannot be a room here: small letters and digits, 15 at most, a letter first." }));
+    }));
 
     $("music").replaceChildren(...s.music.map(m => el("li", {}, el("div", { class: "top" },
         el("span", { class: m.there ? "" : "bad", text: m.folder + (m.there ? "" : " · not there at the moment") }),

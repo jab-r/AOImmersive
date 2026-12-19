@@ -78,6 +78,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define LOOK_FIRST_NS         1500000000ull   /* at first: for a sender of the room that plays, before one that does not */
 #define LOOK_EVERY_NS         1000000000ull   /* then: between looks at who plays to it */
 #define LOOK_NS               600000000ull    /* a look: for all its senders to answer */
+#define LOOK_GONE_NS          3000000000ull   /* with --iface: ours has not answered for this long, it has gone */
 
 #define SYNC_MAX_PPM          1000.0
 #define SYNC_UPDATE_NS        100000000ull    /* servo step: 100 ms */
@@ -471,6 +472,7 @@ struct asking {
     int                    idle;         /* ours has nothing to play */
     int                    same;         /* ours has answered this look */
     int                    lost;         /* ours does not answer */
+    int                    wired;        /* it is not asked for the streams, only looked for */
     uint64_t               look_ns;      /* next look at who plays to the room */
     uint64_t               until_ns;     /* end of this one */
     uint32_t               epoch;
@@ -556,6 +558,8 @@ static int has_moved(struct asking *a, uint64_t now_ns)
     int port;
     if (a->discover && !a->check && now_ns >= a->look_ns) a->check = 1;
     if (a->check && !a->until_ns) a->until_ns = now_ns + LOOK_NS;
+    /* One that is only listened to shows that it has gone by not answering here. */
+    if (a->wired && a->check && !a->same && now_ns > a->until_ns + LOOK_GONE_NS) a->lost = 1;
     while (a->check && card_find(&a->find, now_ns, &c, &port)) {
         /* Asked of everyone, other senders answer too, with cards of their own. */
         const int there = !a->discover || a->find.addr.s_addr == a->addr.s_addr;
@@ -574,6 +578,7 @@ static int has_moved(struct asking *a, uint64_t now_ns)
             || memcmp(g, a->req.group, sizeof(g[0]) * (size_t)a->req.channels) != 0) return 1;
         a->idle = c.idle;
         a->same = 1;
+        if (a->wired) a->lost = 0;
     }
     /* Asked of everyone, the others are given time to answer as well. */
     if (a->check && a->same && (!a->discover || now_ns >= a->until_ns)) {
@@ -781,6 +786,8 @@ int main(int argc, char **argv)
      * With an interface its streams are listened for; without one, on Wi-Fi,
      * the sender is asked for a copy of them. */
     const int wired_room = iface && !from.host && !group_s && from.find.card;
+    struct asking look;
+    memset(&look, 0, sizeof(look));
     if (!iface && !from.host && !group_s && from.find.card && dac) {
         from.discover = 1;
         from.host = "the network";
@@ -855,9 +862,10 @@ int main(int argc, char **argv)
         snprintf(me.speakers, sizeof(me.speakers), "%s", from.names);
     }
     if (wired_room) {
-        /* Ask once which streams the room's speakers are, then listen for them. */
-        struct asking look = from;
-        look.discover = look.by_name = 1;
+        /* Ask which streams the room's speakers are, then listen for them, and
+         * go on looking at who plays to the room (unicast.h). */
+        look = from;
+        look.discover = look.by_name = look.wired = 1;
         look.host = "the network";
         look.find.host = NULL;
         look.find.fd = -1;
@@ -1253,14 +1261,15 @@ int main(int argc, char **argv)
 
         int64_t wait_ns = join_wait_ns(join, mono_now_ns());
         if (wait_ns < 0 || wait_ns > POLL_MAX_NS) wait_ns = POLL_MAX_NS;
-        if (from.host) {
+        if (from.host || wired_room) {
+            struct asking *const a = from.host ? &from : &look;
             const uint64_t now = mono_now_ns();
-            keep_asking(&from, &sk, now);
-            const int moved = has_moved(&from, now);
+            if (from.host) keep_asking(&from, &sk, now);
+            const int moved = has_moved(a, now);
             if (moved >= 2) {
-                fprintf(stderr, "ravenna-rx: %s %s, and another sender %s the room %s; going there\n", from.host,
+                fprintf(stderr, "ravenna-rx: %s %s, and another sender %s the room %s; going there\n", a->host,
                         moved == 2 ? "has nothing to play" : "does not answer", moved == 2 ? "plays to" : "has",
-                        card_name(&from));
+                        card_name(a));
                 again = 1;
                 break;
             }
@@ -1269,7 +1278,7 @@ int main(int argc, char **argv)
                 rc = EXIT_RATE_CHANGED;
                 break;
             }
-            const int64_t next = (int64_t)(from.next_ns - now);
+            const int64_t next = from.host ? (int64_t)(from.next_ns - now) : wait_ns;
             if (next < wait_ns) wait_ns = next > 0 ? next : 0;
         }
         if (start_ns) {

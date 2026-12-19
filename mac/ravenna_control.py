@@ -225,6 +225,8 @@ class Sender:
                 elif text.startswith('PTP locked'):
                     said['state'] = 'sending'
                     said.pop('waiting', None)
+                elif text in ('something plays to the room', 'nothing plays to the room'):
+                    said['idle'] = text.startswith('nothing')
                 elif text.startswith('input: a program plays, '):
                     said['input'] = text[len('input: a program plays, '):]
                 elif text.startswith('input: ') and 'rounded' not in text and 'stopped' not in text:
@@ -267,6 +269,7 @@ class Rooms:
         self.making = threading.Lock()       # one change of the rooms at a time
         self.senders = {}
         self.player = None                   # the player, once there is one
+        self.running, self.ended = threading.Lock(), False
         self.file = os.path.join(folder, 'control.json')
         self.settings = {'iface': '', 'domain': 0, 'numbers': {}, 'music': []}
         try:
@@ -344,7 +347,10 @@ class Rooms:
 
     def keep_running(self):
         while True:
-            self.look()
+            with self.running:
+                if self.ended:
+                    return
+                self.look()
             time.sleep(1.0)
 
     def look(self):
@@ -407,6 +413,9 @@ class Rooms:
             self.keep()
 
     def stop(self):
+        # Not while a sender is being started, which would be left behind with its port.
+        with self.running:
+            self.ended = True
         for sender in list(self.senders.values()):
             sender.stop()
 
@@ -518,6 +527,11 @@ class Handler(P.Handler):
     def mac_state(self):
         made, devices = self.server.rooms, self.server.devices
         out = {'rooms': made.now()}
+        # The rooms that receivers ask for and this Mac does not have, to be made here as on the music page.
+        out['wanted'] = [{'name': r['name'], 'suggested': r['suggested'], 'can_be_made': r['can_be_made'],
+                          'receivers': [e['name'] or e['address'] for e in r['endpoints']]}
+                         for r in P.rooms(P.sound_cards(), self.server.endpoints.now())['rooms'] if r.get('wanted')]
+        out['layouts'] = list(LAYOUTS)
         with made.lock:
             out['settings'] = {k: made.settings[k] for k in ('iface', 'domain')}
         out['installed'] = devices.rooms() is not None

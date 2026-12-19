@@ -70,6 +70,7 @@ private:
     uint32_t epoch0_ = 0;
     unicast_card card_{};
     std::atomic<uint64_t> sound_ns_{0};      /* when there was last something to hear */
+    bool said_idle_ = true;                  /* of the answering thread */
     std::atomic<bool> stop_{false};
     std::atomic<unsigned long long> errors_{0};
     std::thread thread_;
