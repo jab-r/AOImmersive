@@ -131,6 +131,9 @@ static struct {
     atomic_int       rate_hz;
     _Atomic uint64_t missing_ms;
     atomic_int       clock;            /* index into clocks[] */
+    _Atomic uint64_t turns;            /* of the loop that is watched */
+    _Atomic uint64_t limit_ns;         /* 0: not watched */
+    void             (*stuck)(double);
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 static const char *const clocks[] = { "", "PTP", "sender", "arrival", "PTP, held" };
@@ -148,6 +151,7 @@ static uint64_t mono_ns(void)
 static void *say(void *arg)
 {
     (void)arg;
+    uint64_t seen = 0, still_ns = 0;
     while (!atomic_load(&g.stop)) {
         pthread_mutex_lock(&g.lock);
         struct endpoint e = g.fixed;
@@ -162,8 +166,25 @@ static void *say(void *arg)
         discover_send(g.fd, line, endpoint_put(line, &e));
         /* In short naps, so that stopping does not wait. */
         for (int i = 0; i < 20 && !atomic_load(&g.stop); i++) {
-            const struct timespec nap = { 0, (long)(ENDPOINT_EVERY_NS / 20) };
+            const uint64_t nap_ns = ENDPOINT_EVERY_NS / 20;
+            const struct timespec nap = { 0, (long)nap_ns };
+            const uint64_t before = mono_ns();
             nanosleep(&nap, NULL);
+            /* The loop is stuck for as long as this thread ran and saw no
+             * turn of it. A nap that took far longer than it should was the
+             * machine asleep, or this thread kept waiting: not counted. */
+            const uint64_t turns = atomic_load(&g.turns), limit = atomic_load(&g.limit_ns);
+            const uint64_t took = mono_ns() - before;
+            if (turns != seen || limit == 0) {
+                seen = turns;
+                still_ns = 0;
+            } else {
+                still_ns += took < 2 * nap_ns ? took : nap_ns;
+                if (still_ns >= limit) {
+                    g.stuck((double)still_ns * 1e-9);
+                    still_ns = 0;
+                }
+            }
         }
     }
     return NULL;
@@ -183,6 +204,17 @@ int announce_start(const struct endpoint *e)
     }
     g.running = 1;
     return 0;
+}
+
+void announce_alive(void)
+{
+    atomic_fetch_add_explicit(&g.turns, 1, memory_order_relaxed);
+}
+
+void announce_watch(double limit_s, void (*stuck)(double s))
+{
+    g.stuck = stuck;
+    atomic_store(&g.limit_ns, stuck ? (uint64_t)(limit_s * 1e9) : 0);
 }
 
 void announce_text(const struct endpoint *e)

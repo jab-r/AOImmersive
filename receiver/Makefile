@@ -56,6 +56,9 @@ $(BUILD)/join-test: test/join_test.c src/join.c src/join.h | $(BUILD)
 $(BUILD)/conceal-test: test/conceal_test.c src/conceal.c src/conceal.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/conceal_test.c src/conceal.c -o $@ -lm
 
+$(BUILD)/watch-test: test/watch_test.c src/discover.c src/discover.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/watch_test.c src/discover.c -o $@ -pthread
+
 $(BUILD)/clock-test: test/clock_test.c $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/clock_test.c src/rx_clock.c src/unicast.c src/rtp.c -o $@ -lm
 
@@ -89,13 +92,14 @@ check-stream: $(BUILD)/ravenna-rx $(BUILD)/stream-tool
 $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
-check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/copies-test $(BUILD)/clock-test $(BUILD)/conceal-test \
+check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/copies-test $(BUILD)/clock-test $(BUILD)/conceal-test $(BUILD)/watch-test \
        $(BUILD)/dac-pos-test $(BUILD)/rate-find-test $(BUILD)/imxpll-test $(BUILD)/dop-test
 	$(BUILD)/rtp-ts-test
 	$(BUILD)/join-test
 	$(BUILD)/copies-test
 	$(BUILD)/clock-test
 	$(BUILD)/conceal-test
+	$(BUILD)/watch-test
 	$(BUILD)/dac-pos-test
 	$(BUILD)/rate-find-test
 	$(BUILD)/dop-test
