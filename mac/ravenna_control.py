@@ -95,6 +95,7 @@ AGAIN_S = 3.0                            # before a sender that ended is started
 ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
 IFACE_NAME = re.compile(r'[a-z]+[0-9]+$')
 LOG_LINES = 200
+GROUP = re.compile(r'\d+\.\d+\.\d+\.\d+:\d+$')
 STATS = re.compile(r'packets=(\d+) late=(\d+) .*restarts=(\d+) underruns=(\d+) send_errors=(\d+)')
 
 
@@ -213,8 +214,10 @@ class Sender:
                 m = STATS.search(text)
                 if line.startswith('AOImmersive '):
                     part = line.split()
-                    if len(part) >= 4:
-                        said['streams'].append({'speaker': part[2], 'group': part[3]})
+                    # the name may hold the card's name too, and more may follow the group
+                    at = next((i for i, x in enumerate(part) if GROUP.match(x)), 0)
+                    if at >= 2:
+                        said['streams'].append({'speaker': part[at - 1], 'group': part[at]})
                 elif m:
                     said['stats'] = dict(zip(('packets', 'late', 'restarts', 'underruns', 'send_errors'), map(int, m.groups())))
                     if not text.startswith('done'):

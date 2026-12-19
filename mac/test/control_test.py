@@ -22,7 +22,7 @@ fails = 0
 TX = r'''#!/bin/sh
 echo "$@" > "$(dirname "$0")/tx.args"
 echo "AOImmersive 01 L     239.69.100.10:5004"
-echo "AOImmersive 02 R     239.69.100.11:5004"
+echo "AOImmersive desk 02 R 239.69.100.11:5004 and 239.69.101.11:5004  file channel 2"
 echo "ravenna-tx: waiting for PTP"
 case "$*" in *"--card broken"*) echo "ravenna-tx: no PTP today" >&2; exit 1 ;; esac
 echo "ravenna-tx: input: a program plays, whatever plays into Loop 16ch: 48000 Hz, 2 of its 16 channels (L R)"
