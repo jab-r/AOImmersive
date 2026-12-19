@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
-# ravenna-tx for Linux. Needs g++ and libflac-dev, and libasound2-dev for
-# --input; without that it builds too. The Mac version is built
+# ravenna-tx for Linux. Needs g++ and libflac-dev, libasound2-dev for
+# --input and libavahi-client-dev to announce the streams over Bonjour;
+# without those two it builds too. The Mac version is built
 # by ../mac/build.sh from the same src/.
 CC       ?= cc
 CXX      ?= c++
@@ -13,7 +14,7 @@ PREFIX   ?= /usr/local
 BUILD := build
 RX    := ../receiver/src
 ALAC  := ../third_party/alac
-DEFS  := -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Isrc -I$(RX) -MMD -MP
+DEFS  := -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Isrc -Ilinux -I$(RX) -MMD -MP
 C     := $(CC) $(CFLAGS) $(WARN) -std=c11 $(DEFS)
 CPP   := $(CXX) $(CXXFLAGS) $(WARN) -std=c++17 -pthread $(DEFS)
 LIBS  := -lFLAC -lm -pthread
@@ -26,6 +27,15 @@ INPUT_LIBS := -lasound
 PLAY := $(BUILD)/ravenna-play
 else
 INPUT := $(BUILD)/alsa_input-none.o
+endif
+
+# AVAHI= builds without announcing the streams over Bonjour.
+AVAHI ?= $(wildcard /usr/include/avahi-client/client.h)
+ifneq ($(strip $(AVAHI)),)
+DNSSD := $(BUILD)/dnssd-avahi.o
+DNSSD_LIBS := -lavahi-client -lavahi-common
+else
+DNSSD := $(BUILD)/dnssd-none.o
 endif
 
 # Room correction comes from the Convolver project, if it is checked out
@@ -44,7 +54,7 @@ endif
 CORE  := $(addprefix $(BUILD)/,audio_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o discover.o mix.o player.o speakers.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
          $(CORRECT)
-TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test live-test find-card-test)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test live-test find-card-test announce-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
@@ -60,8 +70,8 @@ $(BUILD)/ravenna-play: $(BUILD)/ravenna_play.o $(FILES)
 	$(CXX) $(LDFLAGS) $^ -o $@ -lFLAC -lasound -lm
 
 $(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/live.o $(BUILD)/play_queue.o $(BUILD)/host_time_linux.o \
-                     $(BUILD)/ravenna_tx.o $(INPUT)
-	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS) $(INPUT_LIBS)
+                     $(BUILD)/ravenna_tx.o $(BUILD)/announce.o $(DNSSD) $(INPUT)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LIBS) $(INPUT_LIBS) $(DNSSD_LIBS)
 
 $(BUILD)/ptp-track-test: $(BUILD)/ptp_track_test.o $(CORE)
 $(BUILD)/audio-file-test: $(BUILD)/audio_file_test.o $(CORE)
@@ -70,6 +80,7 @@ $(BUILD)/mix-test: $(BUILD)/mix_test.o $(CORE)
 $(BUILD)/correct-test: $(BUILD)/$(CORRECT_TEST).o $(CORE)
 $(BUILD)/find-card-test: $(BUILD)/find_card_test.o $(BUILD)/find_card.o $(BUILD)/unicast_server.o $(BUILD)/host_time_linux.o $(CORE)
 $(BUILD)/live-test: $(BUILD)/live_test.o $(BUILD)/live.o $(BUILD)/host_time_linux.o $(CORE)
+$(BUILD)/announce-test: $(BUILD)/announce_test.o $(BUILD)/announce.o $(BUILD)/dnssd-none.o $(CORE)
 $(BUILD)/audio-dump: $(BUILD)/audio_dump.o $(CORE)
 $(BUILD)/rtp-check: $(BUILD)/rtp_check.o
 $(TESTS) $(BUILD)/audio-dump:
@@ -83,9 +94,11 @@ $(BUILD)/card-play: test/card_play.c | $(BUILD)
 $(BUILD)/clock-shim.so: test/clock_shim.c test/test_clock.h | $(BUILD)
 	$(C) -shared -fPIC $< -o $@ -ldl -lm
 
-# Named apart, so that changing CONVOLVER or ALSA rebuilds them.
+# Named apart, so that changing CONVOLVER, ALSA or AVAHI rebuilds them.
 $(BUILD)/%-alsa.o: %.cpp | $(BUILD)
 	$(CPP) -DHAVE_ALSA -c $< -o $@
+$(BUILD)/%-avahi.o: %.cpp | $(BUILD)
+	$(CPP) -DHAVE_AVAHI -c $< -o $@
 $(BUILD)/%-fir.o: %.cpp | $(BUILD)
 	$(CPP) -DHAVE_CONVOLVER -I$(CONVOLVER)/src -c $< -o $@
 $(BUILD)/%-none.o: %.cpp | $(BUILD)
@@ -118,6 +131,7 @@ check: $(TESTS) all
 	$(BUILD)/correct-test
 	$(BUILD)/live-test
 	$(BUILD)/find-card-test
+	$(BUILD)/announce-test
 	@# Every option a card's service starts it with is taken, up to looking for the card.
 	@if [ -x $(BUILD)/ravenna-tx ] && $(BUILD)/ravenna-tx --help 2>&1 | grep -q -e '--input'; then \
 	    $(BUILD)/ravenna-tx --iface lo --input no-such-card --layout stereo --unicast 2>&1 \

@@ -78,4 +78,7 @@ public:
 [[noreturn]] void tx_die(const std::string &msg);
 long tx_parse_int(const char *opt, const char *s, long lo, long hi);
 
+/* Frames in a packet at this rate, or 0 if the rate is not supported. */
+int tx_packet_frames(int rate_hz);
+
 int tx_main(int argc, char **argv, tx_platform &platform);

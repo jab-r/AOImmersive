@@ -127,7 +127,7 @@ struct options {
     int payload_type = 98;
     int ttl = 15;
     int dscp = 34;
-    std::string name = "AOImmersive";
+    std::string name;        /* "": AOImmersive, and the card if there is one */
     bool loop = false;
     bool loopback = false;
     int unicast_port = 0;    /* 0: off */
@@ -172,7 +172,9 @@ void usage(FILE *f, const tx_platform &pf)
         "  --ttl N            multicast TTL; 0 keeps packets on this machine\n"
         "                     (default 15)\n"
         "  --dscp N           DSCP of the audio packets (default 34)\n"
-        "  --name PREFIX      stream name prefix (default AOImmersive)\n"
+        "  --name PREFIX      stream name prefix (default AOImmersive, followed by the\n"
+        "                     card's name if there is one, which keeps the streams of\n"
+        "                     several senders apart where they are announced)\n"
         "  --unicast          also serve receivers that ask for a copy of their own\n"
         "                     and for the time: `ravenna-rx --from`, for Wi-Fi\n"
         "  --unicast-port N   the UDP port they ask at (default %d; implies --unicast)\n"
@@ -707,6 +709,8 @@ part wait_for_input(const options &o, const room_config &cfg, live_source &in,
 
 }  // namespace
 
+int tx_packet_frames(int rate_hz) { return packet_frames(rate_hz); }
+
 int tx_main(int argc, char **argv, tx_platform &pf)
 {
     options o = parse_args(argc, argv, pf);
@@ -807,8 +811,10 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     if (o.level_file.empty() && !pf.card().empty()) o.level_file = std::string(LEVEL_DIR "/level-") + pf.card();
     if (!o.level_file.empty()) std::thread(follow_level, o.level_file).detach();
 
+    const std::string card = o.card.empty() ? pf.card() : o.card;
+    if (o.name.empty()) o.name = card.empty() ? "AOImmersive" : "AOImmersive " + card;
     unicast_server uni;
-    uni.describe(o.card.empty() ? pf.card() : o.card, room);
+    uni.describe(card, room);
     if (o.unicast_port
         && !uni.start(cfg.if_addr, o.unicast_port, cfg.first_group, channels, o.rate_hz, frames,
                       o.payload_type, o.dscp))

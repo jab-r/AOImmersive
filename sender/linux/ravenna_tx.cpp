@@ -9,9 +9,12 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *
  * Reading the clock directly also means that ptp4l, master or not, can run
  * on the same machine and port; a PTP follower would never hear it, because
- * ptp4l's packets are not looped back. */
+ * ptp4l's packets are not looped back.
+ *
+ * The streams are announced as Ravenna sessions (announce.hpp). */
 
 #include "alsa_input.hpp"
+#include "announce.hpp"
 #include "host_time.h"
 #include "tx.hpp"
 
@@ -69,7 +72,10 @@ public:
     std::vector<option> options() const override
     {
         return {{"ptp-clock", required_argument, nullptr, 0},
-                {"input", required_argument, nullptr, 0}};
+                {"input", required_argument, nullptr, 0},
+                {"no-announce", no_argument, nullptr, 0},
+                {"rtsp-port", required_argument, nullptr, 0},
+                {"ptp-socket", required_argument, nullptr, 0}};
     }
 
     const char *options_help() const override
@@ -81,10 +87,16 @@ public:
             "  --ptp-clock C      the clock that ptp4l keeps on PTP time: a device such\n"
             "                     as /dev/ptp0, or `system` for the system clock's TAI\n"
             "                     time (default: the interface's own hardware clock)\n"
+            "  --no-announce      do not announce the streams to Ravenna equipment\n"
+            "  --rtsp-port N      the TCP port at which such equipment asks for a stream's\n"
+            "                     SDP (default: the first free one from 8554)\n"
+            "  --ptp-socket PATH  where ptp4l is asked who the grandmaster is, for the\n"
+            "                     SDP (default /var/run/ptp4lro, its uds_ro_address)\n"
             "\n"
             "ptp4l must be running, as the grandmaster or following one; ravenna-tx\n"
-            "only reads the clock and cannot tell whether it is. The streams are not\n"
-            "announced yet: give receivers the multicast addresses.\n";
+            "reads the clock and cannot tell whether it is. The streams are announced\n"
+            "over Bonjour as Ravenna sessions, with their SDP served over RTSP;\n"
+            "ravenna-rx needs neither and finds senders by itself.\n";
     }
 
     const char *usage_line() const override
@@ -96,6 +108,18 @@ public:
     {
         if (name == "ptp-clock") {
             name_ = value;
+            return;
+        }
+        if (name == "no-announce") {
+            announce_ = false;
+            return;
+        }
+        if (name == "rtsp-port") {
+            rtsp_port_ = (int)tx_parse_int("--rtsp-port", value, 1, 65535);
+            return;
+        }
+        if (name == "ptp-socket") {
+            ptp_socket_ = value;
             return;
         }
         std::string err;
@@ -132,7 +156,15 @@ public:
         uint64_t host = 0, ptp = 0;
         if (!read_clock(host, ptp)) tx_die(name_ + ": not a clock: " + strerror(errno));
         printf("ravenna-tx: PTP time from %s\n", name_.c_str());
+        if (!announce_) return;
+        /* Without the announcements the streams are sent all the same. */
+        std::string err, no_dns;
+        std::unique_ptr<dnssd> dns = dnssd::make(no_dns);
+        if (!announcer_.start(s, tx_packet_frames(s.rate_hz), rtsp_port_, ptp_socket_, std::move(dns), no_dns, err))
+            fprintf(stderr, "ravenna-tx: the streams are not announced: %s\n", err.c_str());
     }
+
+    void rate_changed(int rate_hz) override { announcer_.rate_changed(rate_hz, tx_packet_frames(rate_hz)); }
 
     bool poll() override
     {
@@ -180,6 +212,10 @@ private:
     clockid_t id_ = CLOCK_TAI;
     uint64_t last_try_ns_ = 0;
     bool readable_ = true, sane_ = true;
+    bool announce_ = true;
+    int rtsp_port_ = 0;
+    std::string ptp_socket_;
+    announcer announcer_;
 };
 
 }  // namespace
