@@ -809,6 +809,11 @@ So test a link for longer than that before relying on it.
 
 - **Lost packets** are filled with exactly the missing length, so later samples keep their place on the timeline.
   PCM is carried on through the gap for up to 10 ms, and is silence beyond that or with `--no-conceal`; see "A lost packet (PCM)".
+- **An underrun is logged when it happens.**
+  When the DAC runs out of audio because the packets came later than the link offset allows, the receiver says so at once, with how late the packets had been arriving, and says again when sound is back, with how long that took and how much audio was left out to start in phase.
+  The remedy is a larger `--link-offset-ms`; the line says so when the lateness was near or past what is allowed.
+  Tested on a Linux PC by holding a test sender back for 150 and 70 ms with 40 ms allowed: both were logged, with 152 and 72 ms of lateness, and sound was back after 89 and 53 ms.
+  A receiver that was itself held up does not log this: it restarts on the timeline and says that.
 - **A jump too large to slew** (more than 20 ms: the sender restarted, or its timestamps jumped) restarts playout on the timeline instead of chasing it.
 - **The filter adds 64 samples of delay** (1.3 ms at 48 kHz).
   It comes out of the link offset, so it does not change when sound is heard.

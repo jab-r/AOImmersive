@@ -1191,6 +1191,9 @@ int main(int argc, char **argv)
     uint64_t mended_frames = 0, mended_logged = 0;    /* of lost_frames: carried on, not silent */
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
     uint64_t rx = 0, dropped = 0, lost_frames = 0, underruns = 0, restarts = 0;
+    /* An underrun is said when it happens, and again when sound is back. */
+    uint64_t ran_out_ns = 0, ran_out_skipped = 0;
+    unsigned ran_out_again = 0;
 
     /* Copies of the streams: see copies.h. */
     static struct copies cp;
@@ -1811,6 +1814,19 @@ int main(int argc, char **argv)
         if (w < 0) {
             if (w == -EPIPE) {
                 underruns++;
+                if (ran_out_ns) {
+                    ran_out_again++;
+                } else {
+                    char why[160] = "";
+                    if (age_max_ns != INT64_MIN)
+                        snprintf(why, sizeof(why), "; packets were arriving up to %.1f ms after their timestamps, "
+                                 "of %.1f ms allowed%s", (double)age_max_ns * 1e-6, link_offset_ms,
+                                 age_max_ns > link_ns * 3 / 4 ? ": a larger --link-offset-ms would help" : "");
+                    fprintf(stderr, "ravenna-rx: the DAC ran out of audio (an underrun)%s\n", why);
+                    ran_out_ns = mono_now_ns();
+                    ran_out_skipped = skipped;
+                    ran_out_again = 0;
+                }
                 dac_prepare(pcm);
             } else if (dac_recover(pcm, w) < 0) {
                 break;
@@ -1850,6 +1866,16 @@ int main(int argc, char **argv)
                             ? " Otherwise CLOCK_TAI is not on the sender's PTP "
                               "clock (check ptp4l and phc2sys)." : "");
                 start_playout(pcm, &clock, 0);
+            }
+            if (ran_out_ns) {
+                char more[64] = "";
+                if (ran_out_again) snprintf(more, sizeof(more), "; it ran out %u more time%s meanwhile",
+                                            ran_out_again, ran_out_again == 1 ? "" : "s");
+                fprintf(stderr, "ravenna-rx: playing again, %.0f ms after the DAC ran out; %.1f ms of audio were "
+                                "left out to start in phase%s\n",
+                        (double)(mono_now_ns() - ran_out_ns + (uint64_t)(aligned && lead_ns > 0 ? lead_ns : 0)) * 1e-6,
+                        (double)(skipped - ran_out_skipped) * 1e3 / rate_hz, more);
+                ran_out_ns = 0;
             }
             primed = 1;
             sync_last_ns = 0;
