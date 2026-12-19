@@ -14,6 +14,11 @@ DIR=/etc/aoimmersive
 BIN=/usr/local/bin/ravenna-tx
 UNIT=/etc/systemd/system/ravenna-tx@.service
 PTP_RULE=/etc/udev/rules.d/60-aoimmersive-ptp.rules
+# Whom the senders run as: nobody else, with no rights but those of the unit.
+# It is a user of its own and not one that systemd makes up while a sender
+# runs (DynamicUser), because the system's D-Bus turns those away on some
+# machines, and Bonjour is asked for over D-Bus.
+RUN_AS=aoimmersive-tx
 # Of the version that knew only one card.
 OLD_CONF=$DIR/ravenna-tx.conf
 OLD_UNIT=/etc/systemd/system/ravenna-tx.service
@@ -226,6 +231,11 @@ esac
 [ "${#card}" -le 15 ] || die "a card's name has at most 15 characters"
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
 
+if [ "$action" = install ] && ! getent passwd "$RUN_AS" >/dev/null; then
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$RUN_AS" \
+        || die "could not make the user $RUN_AS, whom the senders run as"
+fi
+
 # From the version that knew only one card.
 if [ -e "$OLD_UNIT" ]; then
     systemctl disable --now ravenna-tx.service 2>/dev/null || true
@@ -268,6 +278,7 @@ if [ "$action" = remove ]; then
         rm -f "$UNIT" "$BIN" "$PTP_RULE"
         rm -rf "$LIB/sender" "$LIB/third_party"
         rmdir "$LIB" "$DIR" 2>/dev/null || true
+        ! getent passwd "$RUN_AS" >/dev/null || userdel "$RUN_AS" || true
         systemctl daemon-reload
         udevadm control --reload
     fi
