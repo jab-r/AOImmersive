@@ -70,10 +70,12 @@ public:
 
 /* What programs play in one format. Where nobody plays, it is silence, so
  * that receivers stay in sync; END comes when a program plays in another
- * format, or DSD after PCM or the other way round. */
+ * format, or DSD after PCM or the other way round, or when nobody has played
+ * for `idle_s` seconds, if that is more than 0: silence without end is
+ * thousands of packets a second to every port of the network. */
 class live_feed : public feed {
 public:
-    live_feed(live_source &src, live_format f, block_filter *filter = nullptr);
+    live_feed(live_source &src, live_format f, block_filter *filter = nullptr, double idle_s = 0.0);
     ~live_feed() override;
     live_feed(const live_feed &) = delete;
     live_feed &operator=(const live_feed &) = delete;
@@ -85,6 +87,10 @@ public:
     /* A program plays in another format, and the input is free for another
      * feed. This one still has sound to send. */
     bool other() const { return other_.load(std::memory_order_acquire); }
+
+    /* It was that nobody played for long enough: the next program may be in
+     * this format as well. */
+    bool idle() const { return idle_.load(std::memory_order_acquire); }
 
 private:
     void run();
@@ -102,7 +108,8 @@ private:
     std::atomic<uint64_t> ended_{0};   /* everything before this frame can be played out */
     std::atomic<bool> heard_{false};   /* a program is, and the buffer is not filling up */
     std::atomic<double> clock_ppm_{0.0};
-    std::atomic<bool> other_{false}, stop_{false};
+    std::atomic<bool> other_{false}, stop_{false}, idle_{false};
+    double idle_s_;
     bool slow_ = false;
     uint64_t kind_;
     std::thread thread_;
