@@ -3,6 +3,7 @@
 `ravenna-player` is a web page on which music is chosen and played, from a phone or any other browser on the network.
 It plays sound files into a sound card of [`install-tx.sh`](linux-sender.md), bit for bit and with as many channels as they have, and `ravenna-tx` sends what arrives there.
 It is for the files that other players do not take, such as a 7.1.4 mix in twelve channels, and for a machine that has no player of its own.
+On a Mac the same page and program are run by `mac/ravenna_control.py`, with the Mac's rooms in place of the sound cards; see "The page" in [`mac-sender.md`](mac-sender.md).
 
 ```
 browser ── web page ──> ravenna-player ── ravenna-play ──> sound card ──> ravenna-tx ──> streams

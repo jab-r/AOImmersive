@@ -171,6 +171,7 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
     if (unicast_get_find(msg, len, &seq) == 0) {
         uint8_t out[UNICAST_MAX_CARD];
         card_.seq = seq;
+        card_.idle = at_ns - sound_ns_.load() > UNICAST_IDLE_NS;
         sendto(fd_, out, unicast_put_card(out, &card_), MSG_DONTWAIT,
                reinterpret_cast<const sockaddr *>(&from), sizeof(from));
         return;
@@ -245,8 +246,22 @@ bool unicast_server::put(const sockaddr_in &to, const uint8_t *pkt, size_t len)
     return true;
 }
 
+/* Whether a packet time of audio has more in it than dither. */
+static bool sounds(const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3], int channels, int frames)
+{
+    for (int c = 0; c < channels; c++)
+        for (const uint8_t *p = payload[c], *end = p + frames * 3; p < end; p += 3) {
+            const int32_t v = (int32_t)((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8) >> 8;
+            if (v > 2 || v < -2) return true;
+        }
+    return false;
+}
+
 void unicast_server::send(uint32_t timestamp, const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3])
 {
+    /* Those who look for the room are told whether anything plays to it. */
+    const uint64_t now_ns = host_now_ns();
+    if (now_ns - sound_ns_.load() > 100000000ull && sounds(payload, channels_, frames_)) sound_ns_.store(now_ns);
     const std::lock_guard<std::mutex> g(lock_);
     for (receiver &x : receivers_) {
         /* These receivers allow for delay, so late is better than never. */

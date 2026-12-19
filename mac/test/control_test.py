@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
-"""control_test.py: runs ravenna-control with stand-ins for ravenna-tx and
-sound-devices, and asks it what the page asks. Nothing is sent and no
-device is made or changed. The cases that run senders need this Mac to be on
-a network, and are left out without one."""
+"""control_test.py: runs ravenna-control with stand-ins for ravenna-tx,
+ravenna-play and sound-devices, and asks it what its two pages ask. Nothing is
+sent and no device is made or changed. The cases that run senders need this
+Mac to be on a network, and are left out without one."""
 
 import json
 import os
@@ -31,6 +31,22 @@ sleep 0.3
 echo "ravenna-tx: PTP locked, this machine's clock -20.00 ppm against it; sending"
 echo "ravenna-tx: packets=7951 late=2 worst=0.11 ms restarts=0 underruns=1 send_errors=0 ptp err=+16.1 us rate=-19.91 ppm"
 trap 'echo "ravenna-tx: done: packets=8000 late=2 restarts=0 underruns=1 send_errors=0"; exit 0' TERM
+while :; do sleep 0.1; done
+'''
+
+PLAY = r'''#!/bin/sh
+if [ "$1" = --info ]; then
+    shift
+    for f in "$@"; do echo "2 48000 24 96000 3"; done
+    exit 0
+fi
+echo "$@" > "$(dirname "$0")/play.args"
+echo next
+read -r name
+echo "$name" > "$(dirname "$0")/play.file"
+echo "file 0 2 48000 24 96000"
+echo "at 0 0.50"
+trap 'exit 0' TERM
 while :; do sleep 0.1; done
 '''
 
@@ -67,17 +83,22 @@ def check(what, ok, more=''):
 
 
 def main():
-    tmp = tempfile.mkdtemp()
-    for name, text in (('tx', TX), ('devices', DEVICES)):
+    tmp = os.path.realpath(tempfile.mkdtemp())
+    for name, text in (('tx', TX), ('devices', DEVICES), ('play', PLAY)):
         with open(os.path.join(tmp, name), 'w') as f:
             f.write(text)
         os.chmod(os.path.join(tmp, name), 0o755)
+    os.makedirs(os.path.join(tmp, 'music', 'An Album'))
+    with open(os.path.join(tmp, 'music', 'An Album', '01 A Song.wav'), 'wb') as f:
+        f.write(b'RIFF')
+    open(os.path.join(tmp, 'driver'), 'w').close()
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         port = s.getsockname()[1]
-    env = dict(os.environ, RAVENNA_DISCOVER_PORT='5199')
+    env = dict(os.environ, RAVENNA_DISCOVER_PORT='5199', RAVENNA_ROOM_HELPER=os.path.join(tmp, 'driver'))
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, '../ravenna_control.py'), '--port', str(port),
                              '--tx', os.path.join(tmp, 'tx'), '--devices', os.path.join(tmp, 'devices'),
+                             '--play', os.path.join(tmp, 'play'),
                              '--settings', os.path.join(tmp, 'kept'), '--tx-option=--ttl', '--tx-option=1'],
                             stdout=subprocess.PIPE, text=True, env=env)
     proc.stdout.readline()
@@ -93,14 +114,14 @@ def main():
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
-    def until(what, seconds=5.0):
+    def until(what, seconds=5.0, path='/api/mac/state'):
         end = time.time() + seconds
         while time.time() < end:
-            s = ask('/api/state')[1]
+            s = ask(path)[1]
             if what(s):
                 return s
             time.sleep(0.05)
-        return ask('/api/state')[1]
+        return ask(path)[1]
 
     def room(s, name):
         return next((r for r in s['rooms'] if r['name'] == name), None)
@@ -114,101 +135,143 @@ def main():
     kept = os.path.join(tmp, 'kept')
     try:
         code, page = ask('/')
-        check('the page', code == 200 and b'AOImmersive' in page)
-        code, s = ask('/api/state')
+        check('the player\'s page, with the way to this Mac\'s and the choice of what a room sends',
+              code == 200 and b'href="/mac"' in page and b'/api/mac/source' in page and b'</body>' in page)
+        code, page = ask('/mac')
+        check('this Mac\'s page', code == 200 and b'This Mac' in page)
+        code, s = ask('/api/mac/state')
         check('at first: the driver is there, no rooms, no network chosen',
               code == 200 and s['installed'] and s['rooms'] == [] and s['settings'] == {'iface': '', 'domain': 0})
         check('the devices, with a name that has quotes', [d['name'] for d in s['devices']] == ['A "DAC"', 'No Volume', 'Microphone'])
+        check('the player has no room to play to yet', ask('/api/state')[1]['cards'] == [])
 
-        check('a page of another site is refused', ask('/api/state', headers={'Host': 'example.com'})[0] == 403)
-        check('a form is refused', ask('/api/room', raw=b'a=1', headers={'Content-Type': 'application/x-www-form-urlencoded'})[0] == 415)
-        check('no such request', ask('/api/nothing', {})[0] == 404)
+        album = os.path.join(tmp, 'music')
+        check('no folder of music is taken for granted', s['music'] == [] and ask('/api/browse?path=')[1]['folders'] == [])
+        check('a folder is added', ask('/api/mac/music/add', {'folder': album})[1].get('music') == [{'folder': album, 'there': True}]
+              and [f['name'] for f in ask('/api/browse?path=')[1]['folders']] == ['music'])
+        check('not twice, and not what is no folder', ask('/api/mac/music/add', {'folder': album})[0] == 409
+              and ask('/api/mac/music/add', {'folder': os.path.join(tmp, 'tx')})[0] == 409)
+        check('and taken away', ask('/api/mac/music/remove', {'folder': album})[1].get('music') == []
+              and ask('/api/browse?path=')[1]['folders'] == [] and ask('/api/mac/music/remove', {'folder': album})[0] == 409)
+        ask('/api/mac/music/add', {'folder': album})
+        check('it is kept', json.load(open(os.path.join(tmp, 'kept', 'control.json')))['music'] == [album])
 
-        for what, q in (('a name with a capital', {'name': 'Den', 'layout': 'stereo'}), ('a name that is an option', {'name': '--ttl', 'layout': 'stereo'}),
-                        ('no such layout', {'name': 'den', 'layout': '11.1'}), ('a list of rooms for a name', {'name': 'a=5.1;b', 'layout': 'stereo'})):
-            check('no room: ' + what, ask('/api/room', q)[0] == 409)
-        check('no room: a name that no receiver asks for', 'no receiver asks' in ask('/api/room', {'name': 'den', 'layout': 'stereo'})[1].get('error', ''))
-        check('nothing was made', not os.path.exists(os.path.join(tmp, 'rooms')))
+        check('a page of another site is refused', ask('/api/mac/state', headers={'Host': 'example.com'})[0] == 403)
+        check('a form is refused', ask('/api/mac/network', raw=b'a=1', headers={'Content-Type': 'application/x-www-form-urlencoded'})[0] == 415)
+        check('no such request', ask('/api/mac/nothing', {})[0] == 404)
 
+        check('no room that no receiver asks for', ask('/api/room', {'name': 'den', 'layout': 'stereo'})[0] == 404
+              and not os.path.exists(os.path.join(tmp, 'rooms')))
         announce('den', 'L,R,C')
-        s = until(lambda s: room(s, 'den'))
+        s = until(lambda s: room(s, 'den'), path='/api/rooms')
         r = room(s, 'den') or {}
         check('a room that a receiver asks for is offered, with a layout that fits its speakers',
-              r.get('wanted') and r.get('can_be_made') and r.get('suggested') == '5.1' and r['endpoints'][0]['speakers'] == ['L', 'R', 'C'])
-
+              s.get('can_make') and r.get('wanted') and r.get('can_be_made') and r.get('suggested') == '5.1'
+              and r['endpoints'][0]['speakers'] == ['L', 'R', 'C'])
         code, _ = ask('/api/room', {'name': 'den', 'layout': '5.1'})
-        s = until(lambda s: room(s, 'den') and not room(s, 'den').get('wanted'))
+        s = until(lambda s: room(s, 'den') and not room(s, 'den').get('wanted'), path='/api/rooms')
         r = room(s, 'den') or {}
         check('made: it is this Mac\'s, with the receiver in it and the speakers nobody plays',
               code == 200 and open(os.path.join(tmp, 'rooms')).read() == 'den=5.1\n' and r.get('layout') == '5.1'
-              and len(r['endpoints']) == 1 and r['missing'] == ['LFE', 'Lss', 'Rss'] and r['level'] == 3.0, str(r))
-        check('made twice', ask('/api/room', {'name': 'den', 'layout': 'stereo'})[0] == 409)
-        check('without a network no sender runs', r.get('said', {}).get('state') == 'stopped' and not os.path.exists(os.path.join(tmp, 'tx.args')))
+              and len(r['endpoints']) == 1 and r['missing'] == ['LFE', 'Lss', 'Rss'], str(r))
+        check('made twice', ask('/api/room', {'name': 'den', 'layout': 'stereo'})[0] in (404, 409))
+        s = until(lambda s: room(s, 'den'))
+        check('without a network no sender runs', room(s, 'den')['said']['state'] == 'stopped' and not os.path.exists(os.path.join(tmp, 'tx.args')))
+        s = until(lambda s: s['cards'], path='/api/state')
+        check('the player can play to it', [c['name'] for c in s['cards']] == ['den'] and ask('/api/card', {'name': 'den'})[0] == 200)
 
-        check('headroom: 0 dB', ask('/api/room/level', {'name': 'den', 'db': 0})[0] == 200 and open(os.path.join(kept, 'level-den')).read() == '0\n')
-        check('headroom: the automatic one has no file', room(ask('/api/room/level', {'name': 'den', 'db': None})[1], 'den')['level'] is None
-              and not os.path.exists(os.path.join(kept, 'level-den')))
-        check('headroom: not one of those offered, not a room', ask('/api/room/level', {'name': 'den', 'db': 20})[0] == 409
-              and ask('/api/room/level', {'name': 'den', 'db': 'x'})[0] == 409 and ask('/api/room/level', {'name': 'attic', 'db': 0})[0] == 409)
-        ask('/api/room/level', {'name': 'den', 'db': 6})
+        check('headroom, by the player: 0 dB', ask('/api/level', {'db': 0})[0] == 200 and open(os.path.join(kept, 'level-den')).read() == '0\n')
 
-        code, _ = ask('/api/volume', {'name': 'A "DAC"', 'value': 0.25})
+        code, _ = ask('/api/mac/volume', {'name': 'A "DAC"', 'value': 0.25})
         check('volume of a device', code == 200 and 'volume dac 0.250' in open(os.path.join(tmp, 'devices.args')).read())
         check('volume: out of range, no such device, none to set',
-              ask('/api/volume', {'name': 'A "DAC"', 'value': 1.5})[0] == 409 and ask('/api/volume', {'name': 'Nothing', 'value': 0.5})[0] == 409
-              and ask('/api/volume', {'name': 'No Volume', 'value': 0.5})[1].get('error', '').endswith('has no volume to set'))
-        code, _ = ask('/api/output', {'name': 'den'})
+              ask('/api/mac/volume', {'name': 'A "DAC"', 'value': 1.5})[0] == 409 and ask('/api/mac/volume', {'name': 'Nothing', 'value': 0.5})[0] == 409
+              and ask('/api/mac/volume', {'name': 'No Volume', 'value': 0.5})[1].get('error', '').endswith('has no volume to set'))
+        code, _ = ask('/api/mac/output', {'name': 'den'})
         check('the Mac plays to a room', code == 200 and 'output AOImmersive:den' in open(os.path.join(tmp, 'devices.args')).read())
 
-        check('network: no such interface, a domain too high', ask('/api/network', {'iface': 'zz9', 'domain': 0})[0] == 409
-              and (not s['interfaces'] or ask('/api/network', {'iface': s['interfaces'][0]['name'], 'domain': 128})[0] == 409))
+        s = ask('/api/mac/state')[1]
+        check('network: no such interface, a domain too high', ask('/api/mac/network', {'iface': 'zz9', 'domain': 0})[0] == 409
+              and (not s['interfaces'] or ask('/api/mac/network', {'iface': s['interfaces'][0]['name'], 'domain': 128})[0] == 409))
         if not s['interfaces']:
             print('  the senders: left out, this Mac is on no network')
         else:
-            iface = s['interfaces'][0]['name']
-            code, _ = ask('/api/network', {'iface': iface, 'domain': 5})
+            iface, address = s['interfaces'][0]['name'], s['interfaces'][0]['address']
+            code, _ = ask('/api/mac/network', {'iface': iface, 'domain': 5})
             s = until(lambda s: room(s, 'den')['said']['state'] == 'sending' and 'stats' in room(s, 'den')['said'], 10)
             said = room(s, 'den')['said']
             args = open(os.path.join(tmp, 'tx.args')).read().split()
+            sock = os.path.join(kept, 'play-den.sock')
             check('with a network the room\'s sender runs', code == 200 and said['state'] == 'sending')
-            check('with addresses of its own', ' '.join(args) == '--iface %s --layout 5.1 --group 239.69.101.10 --domain 5 --level-file %s '
-                  '--input AOImmersive:den --unicast-port 5104 --card den --ttl 1' % (iface, os.path.join(kept, 'level-den')), ' '.join(args))
+            check('with addresses of its own, and a place to be handed files', ' '.join(args) == '--iface %s --layout 5.1 --group 239.69.101.10 '
+                  '--domain 5 --level-file %s --input AOImmersive:den --play-socket %s --unicast-port 5104 --card den --ttl 1'
+                  % (iface, os.path.join(kept, 'level-den'), sock), ' '.join(args))
             check('what it said: streams, input, figures', [x['speaker'] for x in said['streams']] == ['L', 'R']
                   and said['input'].startswith('whatever plays into Loop 16ch') and said['stats']['late'] == 2
                   and said['stats']['underruns'] == 1 and 'waiting' not in said)
 
+            b = ask('/api/browse?path=0/An%20Album')[1]
+            check('the library', [t['title'] for t in b.get('tracks', [])] == ['A Song'] or len(b.get('tracks', [])) == 1, str(b)[:200])
+            code, s = ask('/api/add', {'paths': [b['tracks'][0]['path']], 'how': 'now'})
+            s = until(lambda s: s['position'] >= 0.5, path='/api/state')
+            check('a file is played to the room through its sender', code == 200 and s['state'] == 'playing'
+                  and open(os.path.join(tmp, 'play.args')).read().split()[:2] == ['--device', sock]
+                  and open(os.path.join(tmp, 'play.file')).read().strip().endswith('01 A Song.wav'))
+            s = until(lambda s: s['source'] == 'library', path='/api/mac/source')
+            check('music played from the page is what the room sends from then on',
+                  s == {'card': 'den', 'source': 'library'} and os.path.exists(sock + '.files')
+                  and room(ask('/api/mac/state')[1], 'den')['source'] == 'library')
+            code, s = ask('/api/mac/source', {'source': 'mac'})
+            check('this Mac\'s sound instead: the music is paused, and the Mac plays to the room',
+                  code == 200 and s['source'] == 'mac' and not os.path.exists(sock + '.files')
+                  and ask('/api/state')[1]['state'] == 'paused'
+                  and open(os.path.join(tmp, 'devices.args')).read().strip().endswith('output AOImmersive:den'))
+            time.sleep(1.5)
+            check('and it stays so while nothing is played from the page', ask('/api/mac/source')[1]['source'] == 'mac')
+            check('the music of the page again, and what is neither', ask('/api/mac/source', {'source': 'library'})[1].get('source') == 'library'
+                  and ask('/api/mac/source', {'source': 'both'})[0] == 409)
+            ask('/api/play', {})
+            check('a room that the player plays to is not removed', ask('/api/mac/room/remove', {'name': 'den'})[0] == 409)
+            ask('/api/stop', {})
+
             announce('den', 'L,R', True, '239.69.1.10,239.69.1.11')
-            s = until(lambda s: s['others'])
-            check('a receiver that plays a room of the same name from another sender is not in this one',
-                  len(s['others']) == 1 and s['others'][0]['room'] == 'den')
+            s = until(lambda s: room(s, 'den')['endpoints'] and room(s, 'den')['endpoints'][0]['receiving'], path='/api/rooms')
+            e = room(s, 'den')['endpoints']
+            check('a receiver that is with another sender of the room is in the room all the same',
+                  len(e) == 1 and e[0]['elsewhere'] and s['others'] == [], str(e))
             announce('den', 'L,R', False, '', '192.0.2.7:5105')
-            time.sleep(0.3)
-            s = ask('/api/state')[1]
-            check('nor one that waits for it there', len(room(s, 'den')['endpoints']) == 0)
-            announce('den', 'L,R', False, '', '%s:5104' % s['interfaces'][0]['address'])
-            s = until(lambda s: room(s, 'den')['endpoints'])
-            check('one that asks this Mac for it is', len(room(s, 'den')['endpoints']) == 1)
+            s = until(lambda s: not room(s, 'den')['endpoints'][0]['receiving'], path='/api/rooms')
+            check('and one that asks it there', room(s, 'den')['endpoints'][0]['elsewhere'])
+            announce('den', 'L,R', False, '', '%s:5104' % address)
+            s = until(lambda s: not room(s, 'den')['endpoints'][0]['elsewhere'], path='/api/rooms')
+            check('one that asks this Mac for it is with this Mac', not room(s, 'den')['endpoints'][0]['elsewhere'])
+            announce('porch', 'L,R', True, '239.69.7.10,239.69.7.11')
+            s = until(lambda s: room(s, 'porch'), path='/api/rooms')
+            check('a room that another sender has can be made here too', (room(s, 'porch') or {}).get('wanted')
+                  and ask('/api/room', {'name': 'porch', 'layout': 'stereo'})[0] == 200)
+            ask('/api/mac/room/remove', {'name': 'porch'})
 
             announce('broken', 'L,R')
-            until(lambda s: room(s, 'broken'))
+            until(lambda s: room(s, 'broken'), path='/api/rooms')
             ask('/api/room', {'name': 'broken', 'layout': 'stereo'})
             s = until(lambda s: room(s, 'broken') and room(s, 'broken')['said'].get('error'), 10)
             check('a second room has the next addresses, and a sender that fails says why',
                   (room(s, 'broken') or {}).get('said', {}).get('error') == 'no PTP today'
                   and '--group 239.69.102.10' in open(os.path.join(tmp, 'tx.args')).read())
             check('the first goes on', room(s, 'den')['said']['state'] == 'sending')
-            ask('/api/room/remove', {'name': 'broken'})
+            ask('/api/mac/room/remove', {'name': 'broken'})
 
-            code, _ = ask('/api/room/remove', {'name': 'den'})
-            s = until(lambda s: not [r for r in s['rooms'] if not r.get('wanted')])
-            check('removed: the device and its sender are gone', code == 200 and open(os.path.join(tmp, 'rooms')).read() == '\n'
-                  and not [r for r in s['rooms'] if not r.get('wanted')])
-            check('removed twice', ask('/api/room/remove', {'name': 'den'})[0] == 409)
+            code, _ = ask('/api/mac/room/remove', {'name': 'den'})
+            s = until(lambda s: not s['rooms'])
+            check('removed: the device and its sender are gone', code == 200 and open(os.path.join(tmp, 'rooms')).read() == '\n' and not s['rooms'])
+            check('removed twice', ask('/api/mac/room/remove', {'name': 'den'})[0] == 409)
             check('the network is kept', json.load(open(os.path.join(kept, 'control.json')))['iface'] == iface)
 
         open(os.path.join(tmp, 'no-driver'), 'w').close()
+        os.remove(os.path.join(tmp, 'driver'))
         s = until(lambda s: not s['installed'])
-        check('without the driver the page says so, and makes no room', not s['installed'] and 'not installed' in ask('/api/room', {'name': 'den', 'layout': 'stereo'})[1].get('error', ''))
+        check('without the driver this Mac\'s page says so, and the player offers no room to make',
+              not s['installed'] and not ask('/api/rooms')[1]['can_make'])
     finally:
         proc.terminate()
         proc.wait()

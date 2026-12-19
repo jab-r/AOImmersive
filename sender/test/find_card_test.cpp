@@ -80,6 +80,23 @@ int main()
     check("no name: the usual port", look("127.0.0.1", nullptr, c) == UNICAST_PORT);
     check("a port given", look("127.0.0.1:5107", nullptr, c) == UNICAST_PORT + 3);
 
+    /* Whether anything plays to the room: its receivers go by it (unicast.h). */
+    static uint8_t sound[2][RTP_OUT_MAX_FRAMES * 3];
+    look("127.0.0.1", "ravenna", c);
+    check("a sender that has sent nothing says it has nothing to play", c.idle == 1);
+    sound[1][5] = 2;
+    sound[0][3] = sound[0][4] = 0xFF;
+    sound[0][5] = 0xFE;
+    a.send(0, sound);
+    look("127.0.0.1", "ravenna", c);
+    check("nor has one that sends dither", c.idle == 1);
+    sound[1][4] = 1;
+    a.send(48, sound);
+    look("127.0.0.1", "ravenna", c);
+    check("one that sends sound has", c.idle == 0);
+    look("127.0.0.1", "atmos", c);
+    check("which the other sender has not", c.idle == 1);
+
     /* Without a host: on a network that this machine is on, if there is one. */
     in_addr net{};
     ifaddrs *all = nullptr;

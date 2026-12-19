@@ -340,13 +340,14 @@ function showQueue() {
 
 function endpointRow(e) {
     const rate = e.rate ? (Number.isInteger(e.rate / 1000) ? e.rate / 1000 : (e.rate / 1000).toFixed(1)) + ' kHz' : '';
-    const how = e.receiving ? ['receiving', rate, e.clock ? 'clock: ' + e.clock : null]
+    const how = e.elsewhere ? ['with another sender of this room, until this one plays and that one does not']
+              : e.receiving ? ['receiving', rate, e.clock ? 'clock: ' + e.clock : null]
                             : ['waiting for the sender'];
     if (e.missing_ms) how.push((e.missing_ms >= 1000 ? (e.missing_ms / 1000).toFixed(1) + ' s' : e.missing_ms + ' ms') + ' missing');
-    return el('li', { class: e.receiving ? '' : 'bad' },
+    return el('li', { class: e.receiving || e.elsewhere ? '' : 'bad' },
         el('span', { class: 'what' },
             el('b', {}, (e.name || e.address) + (e.speakers.length ? ' · ' + e.speakers.join(', ') : '')),
-            el('small', {}, [e.dac, e.address, e.receiving ? (e.asks ? 'asks the sender' : 'multicast') : null, ...how].filter(Boolean).join(' · '))),
+            el('small', {}, [e.dac, e.address, e.receiving && !e.elsewhere ? (e.asks ? 'asks the sender' : 'multicast') : null, ...how].filter(Boolean).join(' · '))),
         el('span', { class: 'time' }, e.up_s ? 'up ' + clock(e.up_s) : ''));
 }
 /* A room that receivers wait for and this machine does not have. */

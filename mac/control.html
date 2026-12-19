@@ -2,14 +2,14 @@
 <!--
 Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
-The page of ravenna-control: the rooms this Mac sends to, with their receivers, and its sound devices.
+The page of ravenna-control at /mac: what a Mac has of its own beside the web player's page, which is its rooms' senders, where its own sound goes, the network and its sound devices.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
-<title>AOImmersive on this Mac</title>
+<title>This Mac · AOImmersive</title>
 <style>
 :root {
     --bg: #111418; --panel: #1a1f26; --line: #2a313b; --text: #e8ebef; --dim: #96a0ad;
@@ -74,14 +74,27 @@ summary { cursor: pointer; color: var(--dim); }
 </head>
 <body>
 <main>
-<h1>AOImmersive on this Mac</h1>
+<p style="margin:4px 0 10px"><a href="/" style="color:var(--dim)">‹ Music and rooms</a></p>
+<h1>This Mac</h1>
 
 <section id="notice" hidden><p class="bad" id="problem" role="alert" style="margin:0"></p></section>
 
 <section aria-labelledby="h-rooms">
-    <h2 id="h-rooms">Rooms</h2>
+    <h2 id="h-rooms">Its rooms</h2>
     <div id="rooms"></div>
-    <p class="dim" id="norooms" hidden style="margin:0">No rooms yet. A room is named by its receivers: start one with <code>ravenna-rx --room NAME --speakers L,R --dac …</code> and the room is offered here, to be made with one click. It is then a sound device of this Mac, and what is played to it is sent to the receivers that ask for it.</p>
+    <p class="dim" id="norooms" hidden style="margin:0">No rooms yet. A room is named by its receivers: start one with <code>ravenna-rx --room NAME --speakers L,R --dac …</code> and the room is offered under Rooms on the music page, to be made with one click. It is then a sound device of this Mac.</p>
+    <p class="dim" style="margin:12px 0 0;font-size:13px">A room sends what this Mac plays to it, and the files of the music page in place of that while they play.</p>
+</section>
+
+<section aria-labelledby="h-music">
+    <h2 id="h-music">Folders of music</h2>
+    <ul class="rows" id="music"></ul>
+    <p class="dim" id="nomusic" hidden style="margin:0 0 10px">None yet, so the music page is empty. Name a folder of sound files: WAV, FLAC, AIFF or Apple Lossless.</p>
+    <form id="addmusic" style="display:flex;gap:10px;margin-top:10px">
+        <input id="folder" type="text" placeholder="/Volumes/Music/Albums" aria-label="A folder of sound files" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <button class="pill small" type="submit">Add</button>
+    </form>
+    <p class="dim" id="nothere" hidden style="margin:10px 0 0;font-size:13px">Folders are chosen in a browser on the Mac itself.</p>
 </section>
 
 <section aria-labelledby="h-net">
@@ -100,18 +113,12 @@ summary { cursor: pointer; color: var(--dim); }
     <div id="volumes" role="group" aria-labelledby="h-volume"></div>
     <p class="dim" style="margin:10px 0 0;font-size:13px">A receiver on this Mac plays through one of them. A room has no volume: what is played to it is sent as it is.</p>
 </section>
-
-<section aria-labelledby="h-others" id="others-section" hidden>
-    <h2 id="h-others">Other receivers on this network</h2>
-    <ul class="rows" id="others"></ul>
-</section>
 </main>
 
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 let last = null, refused = "", refusedUntil = 0, dragging = null;
-const chosen = {};      // the layout picked for a room that is asked for, until it is made
 
 function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -123,7 +130,7 @@ function el(tag, props, ...kids) {
 }
 
 async function ask(path, body) {
-    const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await fetch("/api/mac/" + path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "it could not be done");
     return j;
@@ -140,8 +147,6 @@ function options(select, list, value) {
     if (document.activeElement !== select) select.value = value;
 }
 
-const LEVEL_NAMES = { "null": "automatic: never clips", "9": "9 dB", "6": "6 dB", "3": "3 dB", "0": "0 dB: loudest" };
-
 function sender_line(r) {
     const said = r.said, st = said.stats;
     if (said.error) return ["Not sending: " + said.error, true];
@@ -154,47 +159,19 @@ function sender_line(r) {
     return [last.settings.iface ? "Not sending" : "Not sending: choose a network below", !last.settings.iface];
 }
 
-function receivers(list, room) {
-    return el("ul", { class: "rows" }, ...list.map(e => el("li", {},
-        el("div", { class: "top" },
-            el("span", { text: e.name + (e.dac ? " · " + e.dac : "") }),
-            el("span", { class: e.receiving ? "" : "dim", text: e.receiving ? "playing " + e.speakers.join(" ") : room ? "waiting" : "not receiving" })),
-        el("small", { text: [e.room ? "room " + e.room : "", e.address, e.clock ? "clock: " + e.clock : "", e.rate ? e.rate + " Hz" : ""].filter(Boolean).join(" · ") }))));
-}
-
-function room_card(r, s) {
-    const card = el("div", { class: "room" });
-    if (r.wanted) {
-        const pick = el("select", { "aria-label": "Speakers of " + r.name });
-        options(pick, s.layouts.map(l => [l, l]), chosen[r.name] || r.suggested);
-        pick.addEventListener("change", () => { chosen[r.name] = pick.value; });
-        card.append(
-            el("div", { class: "top", style: "display:flex;gap:10px;align-items:baseline;flex-wrap:wrap" },
-                el("h3", { text: r.name }), el("span", { class: "dim", text: "asked for by receivers, not on this Mac yet" })),
-            r.can_be_made
-                ? el("div", { class: "line" }, pick, el("button", { class: "pill main small", type: "button", text: "Make this room",
-                      onclick: () => act("/api/room", { name: r.name, layout: pick.value }) }))
-                : el("p", { class: "dim", text: "Its name cannot be a room's here: small letters and digits only." }),
-            receivers(r.endpoints, true));
-        return card;
-    }
+function room_card(r) {
     const [line, bad] = sender_line(r);
-    const level = el("select", { "aria-label": "Mix headroom of " + r.name });
-    options(level, s.levels.map(v => [String(v), LEVEL_NAMES[String(v)] || v + " dB"]), String(r.level));
-    level.addEventListener("change", () => act("/api/room/level", { name: r.name, db: level.value === "null" ? null : Number(level.value) }));
-    card.append(...[
+    return el("div", { class: "room" }, ...[
         el("div", { style: "display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap" },
             el("div", { style: "display:flex;gap:10px;align-items:baseline" }, el("h3", { text: r.name }), el("span", { class: "dim", text: r.layout }),
-                r.plays ? el("span", { class: "tag", text: "This Mac plays here" }) : null),
-            r.plays ? null : el("button", { class: "pill small", type: "button", text: "Play this Mac's sound here", onclick: () => act("/api/output", { name: r.name }) })),
-        el("div", { class: bad ? "bad" : "dim", style: "margin-top:4px", text: line + (r.said.note ? " · " + r.said.note : "") }),
-        el("div", { class: "line" }, el("span", { class: "dim", text: "Mix headroom" }), level,
-            el("span", { style: "flex:1" }),
-            el("button", { class: "link", type: "button", text: "Remove room", onclick: () => { if (confirm("Remove the room " + r.name + "? Its sound device goes away.")) act("/api/room/remove", { name: r.name }); } })),
-        r.endpoints.length ? receivers(r.endpoints, true)
-            : el("p", { class: "dim", style: "margin:10px 0 0;font-size:13px" }, "No receivers yet. One joins with ", el("code", { text: "ravenna-rx --room " + r.name + " --speakers L,R --dac …" })),
-        r.missing.length ? el("p", { class: "bad", style: "margin:8px 0 0;font-size:13px", text: "No receiver plays " + r.missing.join(" ") }) : null].filter(Boolean));
-    return card;
+                r.plays ? el("span", { class: "tag", text: "This Mac plays here" }) : null,
+                r.source === "library" ? el("span", { class: "dim", text: "sends only the music of the page" }) : null),
+            r.plays ? null : el("button", { class: "pill small", type: "button", text: "Play this Mac's sound here", onclick: () => act("output", { name: r.name }) })),
+        el("div", { class: bad ? "bad" : "dim", style: "margin-top:4px", text: line }),
+        r.said.input ? el("div", { class: "dim", style: "font-size:13px", text: "Now: " + r.said.input }) : null,
+        el("div", { class: "line" }, el("span", { style: "flex:1" }),
+            el("button", { class: "link", type: "button", text: "Remove room", onclick: () => { if (confirm("Remove the room " + r.name + "? Its sound device goes away.")) act("room/remove", { name: r.name }); } })),
+    ].filter(Boolean));
 }
 
 function show(s) {
@@ -204,10 +181,15 @@ function show(s) {
     $("notice").hidden = !problems.length;
     $("problem").textContent = problems.join(" · ");
 
-    // Not while a choice in it is open, which a new list would close.
-    const busy = $("rooms").contains(document.activeElement) && document.activeElement.tagName === "SELECT";
-    if (!busy) $("rooms").replaceChildren(...s.rooms.map(r => room_card(r, s)));
+    $("rooms").replaceChildren(...s.rooms.map(room_card));
     $("norooms").hidden = s.rooms.length > 0;
+
+    $("music").replaceChildren(...s.music.map(m => el("li", {}, el("div", { class: "top" },
+        el("span", { class: m.there ? "" : "bad", text: m.folder + (m.there ? "" : " · not there at the moment") }),
+        s.here ? el("button", { class: "link", type: "button", text: "Remove", onclick: () => act("music/remove", { folder: m.folder }) }) : null))));
+    $("nomusic").hidden = s.music.length > 0;
+    $("addmusic").hidden = !s.here;
+    $("nothere").hidden = s.here;
 
     options($("iface"), [["", "choose…"]].concat(s.interfaces.map(i => [i.name, i.name + " · " + i.address])), s.settings.iface);
     if (document.activeElement !== $("domain")) $("domain").value = s.settings.domain;
@@ -221,7 +203,7 @@ function show(s) {
             const slider = el("input", { type: "range", min: 0, max: 100, step: 1, id });
             slider.addEventListener("pointerdown", () => { dragging = d.name; });
             slider.addEventListener("input", () => { slider.nextSibling.textContent = slider.value + "%"; });
-            slider.addEventListener("change", () => { dragging = null; act("/api/volume", { name: d.name, value: slider.value / 100 }); });
+            slider.addEventListener("change", () => { dragging = null; act("volume", { name: d.name, value: slider.value / 100 }); });
             return el("div", { class: "volume" }, el("label", { for: id, text: d.name }), slider, el("output", {}));
         }));
     }
@@ -232,17 +214,18 @@ function show(s) {
             slider.nextSibling.textContent = slider.value + "%";
         }
     });
-
-    $("others-section").hidden = !s.others.length;
-    $("others").replaceChildren(...receivers(s.others, false).children);
 }
 
-function network() { act("/api/network", { iface: $("iface").value, domain: Number($("domain").value) }); }
+$("addmusic").addEventListener("submit", e => {
+    e.preventDefault();
+    act("music/add", { folder: $("folder").value }).then(() => { if (Date.now() >= refusedUntil) $("folder").value = ""; });
+});
+function network() { act("network", { iface: $("iface").value, domain: Number($("domain").value) }); }
 $("iface").addEventListener("change", network);
 $("domain").addEventListener("change", network);
 
 async function poll() {
-    try { last = await ask("/api/state"); show(last); } catch (e) { $("notice").hidden = false; $("problem").textContent = "This page has lost ravenna-control: is it still running?"; }
+    try { last = await ask("state"); show(last); } catch (e) { $("notice").hidden = false; $("problem").textContent = "This page has lost ravenna-control: is it still running?"; }
     setTimeout(poll, 1000);
 }
 poll();

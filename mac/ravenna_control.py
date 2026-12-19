@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 # GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
-"""ravenna-control: a web page for the rooms that a Mac sends to.
+"""ravenna-control: the web player and the rooms of a Mac.
+
+The page is that of the Linux web player (player/, docs/player.md): folders
+of sound files, a queue, and the rooms to play to. Beside it, at /mac, is
+what a Mac has of its own.
+
 
 A room is a sound device of the virtual audio device (install-vad.sh) with a
 ravenna-tx of its own, which this program keeps running. The page shows the
@@ -26,12 +31,45 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-DISCOVER_PORT = int(os.environ.get('RAVENNA_DISCOVER_PORT', '5100'))
-DISCOVER_GROUP = '239.69.0.1'
-ENDPOINT_WORD = b'aoimmersive-endpoint-1 '
-ENDPOINT_GONE_S = 7.0
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'player'))
+import ravenna_player as P      # noqa: E402  the web player of Linux, whose page and library this Mac has too
+
+DRIVER = '/Library/Audio/Plug-Ins/HAL/AOImmersive.driver'
+LINK = (b'<p style="text-align:center;margin:28px 0"><a href="/mac" style="color:inherit">'
+        b'This Mac: its rooms, network and sound devices</a></p>')
+# What the room sends is chosen beside the room, on the player's page.
+SOURCE = b"""<script>
+(function () {
+    const to = document.getElementById('to');
+    if (!to) return;
+    const label = document.createElement('label'), pick = document.createElement('select');
+    label.htmlFor = pick.id = 'source';
+    label.textContent = 'Sends';
+    label.style.marginLeft = '14px';
+    for (const [v, t] of [['library', 'the music of this page'], ['mac', "this Mac's sound"]]) pick.append(new Option(t, v));
+    pick.title = "The music of this page: only its files, and silence between them. This Mac's sound: what its programs play; "
+               + "the room becomes the Mac's sound output, and the page's music is paused.";
+    label.hidden = pick.hidden = true;
+    to.append(label, pick);
+    async function look() {
+        try {
+            const s = await (await fetch('/api/mac/source')).json();
+            label.hidden = pick.hidden = !s.card;
+            if (document.activeElement !== pick && s.source) pick.value = s.source;
+        } catch (e) { /* the next time */ }
+    }
+    pick.addEventListener('change', async () => {
+        await fetch('/api/mac/source', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                         body: JSON.stringify({ source: pick.value }) });
+        pick.blur();
+        look();
+    });
+    look();
+    setInterval(look, 2000);
+})();
+</script>"""
 # The speakers of each layout, in the order of sender/src/speakers.cpp.
 LAYOUTS = collections.OrderedDict((
     ('stereo', ['L', 'R']),
@@ -42,8 +80,6 @@ LAYOUTS = collections.OrderedDict((
     ('7.1.6', ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']),
     ('9.1.6', ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Lw', 'Rw', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']),
 ))
-LEVELS = (None, 9.0, 6.0, 3.0, 0.0)      # None: the automatic one, which cannot clip
-LEVEL = 3.0
 UID = 'AOImmersive:'                     # of a room's sound device, before its name (vad/vad.cpp)
 MAX_ROOMS = 16
 # A room's streams begin at 239.69.(100+N).10, apart from those that
@@ -53,65 +89,12 @@ MAX_ROOMS = 16
 GROUPS_FROM = 100
 PORTS_FROM = 5103
 NUMBERS = 20
+MAX_FOLDERS = 32
 AGAIN_S = 3.0                            # before a sender that ended is started again
 ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
 IFACE_NAME = re.compile(r'[a-z]+[0-9]+$')
 LOG_LINES = 200
 STATS = re.compile(r'packets=(\d+) late=(\d+) .*restarts=(\d+) underruns=(\d+) send_errors=(\d+)')
-
-
-class Endpoints:
-    """Hears what receivers say of themselves (receiver/src/discover.h); as in player/ravenna_player.py."""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.seen = collections.OrderedDict()      # (address, name, DAC) -> what it said last
-        self.why = ''
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            if hasattr(socket, 'SO_REUSEPORT'):
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-            s.bind(('', DISCOVER_PORT))
-        except OSError as e:
-            self.why = 'port %d: %s' % (DISCOVER_PORT, e.strerror)
-            return
-        try:                                       # without the group the broadcasts still arrive
-            s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                         socket.inet_aton(DISCOVER_GROUP) + socket.inet_aton('0.0.0.0'))
-        except OSError:
-            pass
-        threading.Thread(target=self.hear, args=(s,), daemon=True).start()
-
-    def hear(self, s):
-        while True:
-            try:
-                msg, (address, _) = s.recvfrom(2000)
-            except OSError:
-                time.sleep(0.5)
-                continue
-            if not msg.startswith(ENDPOINT_WORD) or len(msg) > 1400:
-                continue
-            try:
-                said = json.loads(msg[len(ENDPOINT_WORD):])
-                e = {'address': address, 'heard': time.monotonic()}
-                for key in ('name', 'dac', 'card', 'speakers', 'groups', 'sender', 'clock'):
-                    e[key] = str(said.get(key, ''))[:400]
-                e['receiving'] = said.get('receiving') is True
-                for key in ('rate', 'missing_ms', 'up_s'):
-                    e[key] = int(said.get(key, 0))
-            except (ValueError, TypeError, AttributeError):
-                continue
-            with self.lock:
-                self.seen[(address, e['name'], e['dac'])] = e
-                while len(self.seen) > 200:
-                    self.seen.popitem(last=False)
-
-    def now(self):
-        with self.lock:
-            for key in [k for k, e in self.seen.items() if time.monotonic() - e['heard'] > ENDPOINT_GONE_S]:
-                del self.seen[key]
-            return [{k: v for k, v in e.items() if k != 'heard'} for e in self.seen.values()]
 
 
 def interfaces():
@@ -283,8 +266,9 @@ class Rooms:
         self.lock = threading.Lock()         # of the settings
         self.making = threading.Lock()       # one change of the rooms at a time
         self.senders = {}
+        self.player = None                   # the player, once there is one
         self.file = os.path.join(folder, 'control.json')
-        self.settings = {'iface': '', 'domain': 0, 'levels': {}, 'numbers': {}}
+        self.settings = {'iface': '', 'domain': 0, 'numbers': {}, 'music': []}
         try:
             with open(self.file) as f:
                 kept = json.load(f)
@@ -292,7 +276,7 @@ class Rooms:
                 self.settings['iface'] = kept['iface']
             if type(kept.get('domain')) is int and 0 <= kept['domain'] <= 127:
                 self.settings['domain'] = kept['domain']
-            self.settings['levels'] = {str(k): v for k, v in kept.get('levels', {}).items() if v in LEVELS}
+            self.settings['music'] = [m for m in kept.get('music', []) if isinstance(m, str)][:MAX_FOLDERS]
             self.settings['numbers'] = {str(k): v for k, v in kept.get('numbers', {}).items() if type(v) is int and 1 <= v <= NUMBERS}
         except (OSError, ValueError, AttributeError, TypeError):
             pass
@@ -306,25 +290,16 @@ class Rooms:
         except OSError:
             pass
 
-    def level_of(self, name):
-        return self.settings['levels'].get(name, LEVEL)
-
     def level_file(self, name):
+        """Where the player says the headroom of a mix to the room's ravenna-tx (Levels there)."""
         return os.path.join(self.folder, 'level-' + name)
 
-    def tell_level(self, name):
-        """The file that the room's ravenna-tx reads the headroom from; without it, the automatic one."""
-        db, path = self.level_of(name), self.level_file(name)
-        try:
-            if db is None:
-                if os.path.exists(path):
-                    os.remove(path)
-            else:
-                with open(path + '.new', 'w') as f:
-                    f.write('%g\n' % db)
-                os.replace(path + '.new', path)
-        except OSError:
-            pass
+    def socket_of(self, name):
+        """Where the room's ravenna-tx takes files from ravenna-play. Such a name has 100 bytes at most."""
+        path = os.path.join(self.folder, 'play-%s.sock' % name)
+        if len(path.encode()) > 100:
+            path = '/tmp/aoimmersive-%d-play-%s.sock' % (os.getuid(), name)
+        return path
 
     def number_of(self, name):
         """Which block of addresses the room's streams have: its own for good, and the lowest free one at first."""
@@ -348,7 +323,24 @@ class Rooms:
             s = self.settings
             return [self.tx, '--iface', s['iface'], '--layout', layout, '--group', '239.69.%d.10' % (GROUPS_FROM + n),
                     '--domain', str(s['domain']), '--level-file', self.level_file(name), '--input', UID + name,
+                    '--play-socket', self.socket_of(name),
                     '--unicast-port', str(PORTS_FROM + n), '--card', name] + self.more
+
+    def source(self, name):
+        """What the room sends: 'library', only the files of the page; or 'mac', what the Mac's programs play to
+        its sound device, and the page's files in place of that while they play (sender/src/play_queue.hpp)."""
+        return 'library' if os.path.exists(self.socket_of(name) + '.files') else 'mac'
+
+    def set_source(self, name, source):
+        path = self.socket_of(name) + '.files'
+        try:
+            if source == 'library':
+                open(path, 'w').close()
+            elif os.path.exists(path):
+                os.remove(path)
+        except OSError as e:
+            return '%s: %s' % (path, e.strerror)
+        return ''
 
     def keep_running(self):
         while True:
@@ -358,6 +350,10 @@ class Rooms:
     def look(self):
         """Start what should run, with the settings there are now, and stop what should not."""
         rooms = dict(self.devices.rooms() or [])
+        # Music that is played from the page to a room is what the room sends from then on.
+        player = self.player
+        if player and player.state == 'playing' and player.card in rooms and self.source(player.card) == 'mac':
+            self.set_source(player.card, 'library')
         with self.lock:
             iface = self.settings['iface']
         ready = iface in [i['name'] for i in interfaces()]
@@ -377,7 +373,6 @@ class Rooms:
                 continue
             elif sender.running():
                 sender.stop()
-            self.tell_level(name)
             sender.start(args)
 
     def make(self, name, layout):
@@ -403,15 +398,8 @@ class Rooms:
             if not why:
                 with self.lock:
                     self.settings['numbers'].pop(name, None)
-                    self.settings['levels'].pop(name, None)
                     self.keep()
             return why
-
-    def level(self, name, db):
-        with self.lock:
-            self.settings['levels'][name] = db
-            self.keep()
-        self.tell_level(name)
 
     def network(self, iface, domain):
         with self.lock:
@@ -422,19 +410,20 @@ class Rooms:
         for sender in list(self.senders.values()):
             sender.stop()
 
-    def now(self, endpoints):
-        cards = []
-        for name, layout in self.devices.rooms() or []:
-            cards.append({'name': name, 'layout': layout, 'group': self.group_of(name), 'port': self.port_of(name)})
-        out = rooms(cards, endpoints, [i['address'] for i in interfaces()])
+    def cards(self):
+        """The rooms, as the player knows the sound cards of install-tx.sh."""
+        return [{'name': name, 'layout': layout, 'group': self.group_of(name), 'port': self.port_of(name), 'findable': True}
+                for name, layout in self.devices.rooms() or []]
+
+    def now(self):
+        """Each room with what its sender says, and whether the Mac plays to it."""
         output = next((d['uid'] for d in self.devices.now() if d['output']), '')
-        for r in out['rooms']:
-            if r.get('wanted'):
-                continue
-            sender = self.senders.get(r['name'])
-            r['said'], r['log'] = sender.now() if sender else ({'state': 'stopped'}, [])
-            r['level'] = self.level_of(r['name'])
-            r['plays'] = output == UID + r['name']
+        out = []
+        for name, layout in self.devices.rooms() or []:
+            sender = self.senders.get(name)
+            said, log = sender.now() if sender else ({'state': 'stopped'}, [])
+            out.append({'name': name, 'layout': layout, 'said': said, 'log': log, 'plays': output == UID + name,
+                        'source': self.source(name)})
         return out
 
 
@@ -448,13 +437,16 @@ def fitting_layout(speakers):
 
 def rooms(cards, endpoints, ours=()):
     """The rooms: each of this Mac's with the receivers that play it and the speakers of its layout that none of
-    them plays, and each room that receivers ask for and this Mac does not have. As in player/ravenna_player.py,
-    but a receiver that asks another sender for a room of the same name is not in this Mac's."""
+    them plays, and each room that receivers ask for and this Mac does not have. As in player/ravenna_player.py.
+    A room is its receivers', and another sender may have it too: a receiver is in its room whichever of them it
+    is with at the moment, and is with the one that plays (receiver/src/unicast.h)."""
     out, others, wanted = [], [], collections.OrderedDict()
     for c in cards:
-        out.append({'name': c['name'], 'layout': c['layout'], 'speakers': LAYOUTS.get(c['layout']), 'endpoints': [], 'missing': []})
+        out.append({'name': c['name'], 'layout': c['layout'], 'speakers': LAYOUTS.get(c['layout']), 'endpoints': [], 'missing': [],
+                    'findable': True})
     for e in sorted(endpoints, key=lambda e: (e['name'], e['dac'], e['address'])):
         shown = {k: e[k] for k in ('name', 'address', 'dac', 'receiving', 'rate', 'missing_ms', 'up_s', 'clock')}
+        shown['asks'] = bool(e['sender'])
         shown['speakers'] = [s for s in e['speakers'].split(',') if s]
         groups = []
         for g in e['groups'].split(','):
@@ -466,22 +458,24 @@ def rooms(cards, endpoints, ours=()):
         for c, r in zip(cards, out):
             first = int(ipaddress.IPv4Address(c['group']))
             count = len(r['speakers']) if r['speakers'] else 64
-            # A room of the same name on another sender is not this one.
             mine = not e['receiving'] or not groups or first <= groups[0] < first + count
             host, _, port = e['sender'].rpartition(':')
             if e['sender'] and (port != str(c['port']) or (host.replace('.', '').isdigit() and host not in ours)):
                 mine = False
-            if (e['card'].lower() == c['name'].lower() and mine) or (not e['card'] and groups and first <= groups[0] < first + count):
+            if e['card'].lower() == c['name'].lower() or (not e['card'] and groups and first <= groups[0] < first + count):
                 room = r
-                if not shown['speakers'] and r['speakers']:
+                shown['elsewhere'] = not mine       # with another sender of the room, while that one plays
+                if mine and not shown['speakers'] and r['speakers']:
                     shown['speakers'] = [r['speakers'][g - first] for g in groups if 0 <= g - first < count]
                 break
         if not shown['speakers']:
             shown['speakers'] = [str(ipaddress.IPv4Address(g)) for g in groups]
         if room:
             room['endpoints'].append(shown)
-        elif e['card'] and not e['receiving'] and not e['sender']:
-            wanted.setdefault(e['card'].lower(), []).append(shown)      # one to be made here, perhaps
+        elif e['card']:
+            # A room that this Mac does not have: one to be made here, whether or not another sender has it.
+            shown['elsewhere'] = bool(e['receiving'] or e['sender'])
+            wanted.setdefault(e['card'].lower(), []).append(shown)
         else:
             shown['room'] = e['card']
             others.append(shown)
@@ -489,88 +483,78 @@ def rooms(cards, endpoints, ours=()):
         played = {s for e in r['endpoints'] for s in e['speakers']}
         r['missing'] = [s for s in r['speakers'] or [] if s not in played] if r['endpoints'] else []
     for name, waiting in wanted.items():
+        for e in waiting:
+            if not e['speakers']:
+                e['speakers'] = []
         out.append({'name': name, 'layout': None, 'speakers': None, 'endpoints': waiting, 'missing': [], 'wanted': True,
-                    'can_be_made': bool(ROOM_NAME.match(name)),
+                    'findable': True, 'can_be_made': bool(ROOM_NAME.match(name)),
                     'suggested': fitting_layout([s for e in waiting for s in e['speakers']])})
     return {'rooms': out, 'others': others}
 
 
-def host_is_ours(host, names):
-    """Whether the name a browser asked for is one that only this network can
-    mean, so that a page from elsewhere cannot have itself taken for this one."""
-    host = host.strip().lower()
-    if host.startswith('['):
-        name = host[1:].partition(']')[0]
-    else:
-        name = host.rpartition(':')[0] if host.count(':') == 1 else host
-    try:
-        ipaddress.ip_address(name)
-        return True
-    except ValueError:
-        pass
-    return name in names or '.' not in name or name.endswith(('.local', '.lan', '.home.arpa'))
-
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.1'
+class Handler(P.Handler):
+    """The player's page and requests, and those of this Mac beside them, at /mac."""
     server_version = 'ravenna-control'
-    sys_version = ''
 
-    def log_message(self, format, *args):
-        pass
+    def here(self):
+        """Whether the browser is on this Mac. Only there are folders chosen: they are any the Mac can read."""
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
 
-    def answer(self, code, body, kind='application/json'):
-        if not isinstance(body, bytes):
-            body = json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header('Content-Type', kind)
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.end_headers()
-        if self.command != 'HEAD':
-            self.wfile.write(body)
+    def music(self, folders):
+        """The folders of the library are these from now on."""
+        made, library = self.server.rooms, self.server.library
+        with made.lock:
+            made.settings['music'] = folders
+            made.keep()
+        with library.lock:
+            library.roots = [os.path.realpath(f) for f in folders if os.path.isdir(f)]
+            library.names = [os.path.basename(r.rstrip('/')) or r for r in library.roots]
+        library.forget()
+        threading.Thread(target=library.scan, daemon=True).start()
 
-    def refuse(self, code, why):
-        self.answer(code, {'error': why})
-
-    def ours(self):
-        if host_is_ours(self.headers.get('Host', ''), self.server.names):
-            return True
-        self.refuse(403, 'open this page by the address or the local name of the machine')
-        return False
-
-    def state(self):
-        out = self.server.rooms.now(self.server.endpoints.now())
-        with self.server.rooms.lock:
-            out['settings'] = {k: self.server.rooms.settings[k] for k in ('iface', 'domain')}
-        out['installed'] = self.server.devices.rooms() is not None
-        out['devices'] = [d for d in self.server.devices.now() if not d.get('room')]
+    def mac_state(self):
+        made, devices = self.server.rooms, self.server.devices
+        out = {'rooms': made.now()}
+        with made.lock:
+            out['settings'] = {k: made.settings[k] for k in ('iface', 'domain')}
+        out['installed'] = devices.rooms() is not None
+        out['music'] = [{'folder': m, 'there': os.path.isdir(m)} for m in made.settings['music']]
+        out['here'] = self.here()
+        out['devices'] = [d for d in devices.now() if not d.get('room')]
         out['interfaces'] = interfaces()
-        out['layouts'] = list(LAYOUTS)
-        out['levels'] = list(LEVELS)
-        out['problems'] = [p for p in (self.server.devices.why and 'the sound devices cannot be listed: ' + self.server.devices.why,
-                                       self.server.endpoints.why and 'the receivers cannot be listed: ' + self.server.endpoints.why) if p]
+        out['problems'] = [devices.why and 'the sound devices cannot be listed: ' + devices.why] if devices.why else []
         return out
 
     def do_GET(self):
+        path = self.path.partition('?')[0]
+        if path not in ('/', '/mac', '/api/mac/state', '/api/mac/source'):
+            return super().do_GET()
         if not self.ours():
             return
-        path = self.path.partition('?')[0]
-        if path == '/':
-            try:
-                with open(self.server.page, 'rb') as f:
-                    self.answer(200, f.read(), 'text/html; charset=utf-8')
-            except OSError:
-                self.refuse(500, 'the page is missing')
-        elif path == '/api/state':
-            self.answer(200, self.state())
-        else:
-            self.refuse(404, 'no such page')
+        if path == '/api/mac/source':
+            card = self.server.player.card
+            there = card in dict(self.server.devices.rooms() or [])
+            return self.answer(200, {'card': card if there else '', 'source': self.server.rooms.source(card) if there else ''})
+        if path == '/api/mac/state':
+            return self.answer(200, self.mac_state())
+        try:
+            with open(self.server.page if path == '/' else self.server.mac_page, 'rb') as f:
+                page = f.read()
+        except OSError as e:
+            return self.refuse(500, 'the page is missing: %s' % e.strerror)
+        if path == '/':       # the player's page, as it is on Linux, and the way to this Mac's
+            page = page.replace(b'</body>', LINK + SOURCE + b'</body>', 1)
+        self.answer(200, page, 'text/html; charset=utf-8')
 
     do_HEAD = do_GET
 
     def do_POST(self):
+        path = self.path.partition('?')[0]
+        if not path.startswith('/api/mac/'):
+            return super().do_POST()
         if not self.ours():
             return
         # A page from elsewhere can send a form, but not JSON, without being asked first.
@@ -586,33 +570,52 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.refuse(400, 'not JSON')
         made, devices = self.server.rooms, self.server.devices
-        path = self.path.partition('?')[0]
         why = ''
         name = q.get('name')
-        if path == '/api/room':
-            if not isinstance(name, str) or not ROOM_NAME.match(name):
-                why = 'a room\'s name has small letters and digits only, begins with a letter, and has 15 at most'
-            elif q.get('layout') not in LAYOUTS:
-                why = 'choose a layout'
-            elif devices.rooms() is not None and name not in [
-                    r['name'] for r in made.now(self.server.endpoints.now())['rooms'] if r.get('wanted')]:
-                # The receivers say which rooms there are; a sender does not think of names.
-                why = 'no receiver asks for a room %s: start one with ravenna-rx --room %s, and make the room then' % (name, name)
+        if path == '/api/mac/room/remove':
+            if not isinstance(name, str):
+                why = 'which room?'
+            elif self.server.player.card == name and self.server.player.state != 'stopped':
+                why = 'the player plays to %s; stop it first' % name
             else:
-                why = made.make(name, q['layout'])
-        elif path == '/api/room/remove':
-            why = made.remove(name) if isinstance(name, str) else 'which room?'
-        elif path == '/api/room/level':
-            db = q.get('db')
-            if name not in dict(devices.rooms() or []):
-                why = 'there is no room %s' % name
-            elif db is not None and (isinstance(db, bool) or not isinstance(db, (int, float))):
-                why = 'the headroom is a number of dB, or nothing for the automatic one'
-            elif (None if db is None else float(db)) not in LEVELS:
-                why = 'the headroom is one of those offered'
+                why = made.remove(name)
+        elif path in ('/api/mac/music/add', '/api/mac/music/remove'):
+            folder = q.get('folder')
+            now = list(made.settings['music'])
+            if not self.here():
+                why = 'the folders of music are chosen on the Mac itself'
+            elif not isinstance(folder, str) or not folder.strip():
+                why = 'which folder?'
+            elif path.endswith('remove'):
+                if folder not in now:
+                    why = 'no such folder'
+                else:
+                    self.music([m for m in now if m != folder])
             else:
-                made.level(name, None if db is None else float(db))
-        elif path == '/api/network':
+                folder = os.path.realpath(os.path.expanduser(folder.strip()))
+                if not os.path.isdir(folder):
+                    why = '%s is not a folder that this Mac can read' % folder
+                elif folder in now:
+                    why = 'it is one of them already'
+                elif len(now) >= MAX_FOLDERS:
+                    why = 'at most %d folders' % MAX_FOLDERS
+                else:
+                    self.music(now + [folder])
+        elif path == '/api/mac/source':
+            card, source = self.server.player.card, q.get('source')
+            if card not in dict(devices.rooms() or []):
+                why = 'choose a room first'
+            elif source not in ('library', 'mac'):
+                why = 'the music of the page, or the sound of the Mac'
+            elif source == 'mac':
+                # The page's music would take the room back; and the Mac's sound has to go there.
+                self.server.player.pause()
+                why = made.set_source(card, 'mac') or devices.change('output', UID + card)
+            else:
+                why = made.set_source(card, 'library')
+            if not why:
+                return self.answer(200, {'card': card, 'source': made.source(card)})
+        elif path == '/api/mac/network':
             iface, domain = q.get('iface'), q.get('domain', 0)
             if iface not in [i['name'] for i in interfaces()]:
                 why = 'choose a network interface'
@@ -620,11 +623,11 @@ class Handler(BaseHTTPRequestHandler):
                 why = 'the PTP domain is a number from 0 to 127'
             else:
                 made.network(iface, domain)
-        elif path in ('/api/output', '/api/volume'):
+        elif path in ('/api/mac/output', '/api/mac/volume'):
             there = {d['name']: d for d in devices.now()}
             if name not in there:
                 why = 'no such device'
-            elif path == '/api/output':
+            elif path == '/api/mac/output':
                 why = devices.change('output', there[name]['uid'])
             else:
                 v = q.get('value')
@@ -636,68 +639,98 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(404, 'no such request')
         if why:
             return self.refuse(409, why)
-        self.answer(200, self.state())
-
-
-class Server(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+        self.answer(200, self.mac_state())
 
 
 def main():
-    ap = argparse.ArgumentParser(prog='ravenna-control', description=__doc__.split('\n')[0])
+    ap = P.Options(prog='ravenna-control', description=__doc__.split('\n')[0], fromfile_prefix_chars='@',
+                   epilog='@FILE reads options from a file, one on each line, such as: --music /Volumes/My Music')
+    ap.add_argument('--music', action='append', default=[], metavar='FOLDER',
+                    help='a folder of sound files, added to those chosen on the page; may be given several times')
     ap.add_argument('--port', type=int, default=8091, help='of the web page (default: 8091)')
     ap.add_argument('--bind', default='127.0.0.1', metavar='ADDRESS',
-                    help='answer at this address of the Mac (default: 127.0.0.1, this Mac only; '
-                         '0.0.0.0 lets the whole network make rooms and set the volume)')
+                    help='answer at this address of the Mac (default: 127.0.0.1, this Mac only; 0.0.0.0 lets the '
+                         'whole network play music, make rooms and set the volume)')
     ap.add_argument('--name', action='append', default=[], metavar='NAME',
                     help='another name that browsers reach this Mac by')
     ap.add_argument('--tx', metavar='PROGRAM', help='ravenna-tx, if it is not found by itself')
+    ap.add_argument('--play', metavar='PROGRAM', help='ravenna-play, if it is not found by itself')
     ap.add_argument('--devices', metavar='PROGRAM', help='sound-devices, if it is not found by itself')
     ap.add_argument('--tx-option', action='append', default=[], metavar='OPTION',
-                    help='another option for ravenna-tx, such as --tx-option=--ttl --tx-option=1')
+                    help='another option for every ravenna-tx, such as --tx-option=--ttl --tx-option=1')
     ap.add_argument('--settings', metavar='FOLDER', help='where to keep what was chosen')
     a = ap.parse_args()
 
-    here = os.path.dirname(os.path.realpath(__file__))
-
     def program(given, name):
-        found = given or next((p for p in (os.path.join(here, 'build', name), os.path.join(here, name))
+        found = given or next((p for p in (os.path.join(HERE, 'build', name), os.path.join(HERE, name))
                                if os.access(p, os.X_OK)), None)
         if not found:
             sys.exit('ravenna-control: %s not found; build it with mac/build.sh, or say where it is' % name)
         return os.path.realpath(found)
 
-    tx, tool = program(a.tx, 'ravenna-tx'), program(a.devices, 'sound-devices')
-    page = os.path.join(here, 'control.html')
-    if not os.path.exists(page):
-        sys.exit('ravenna-control: control.html not found beside this program')
+    tx, play, tool = program(a.tx, 'ravenna-tx'), program(a.play, 'ravenna-play'), program(a.devices, 'sound-devices')
+    page, mac_page = os.path.join(HERE, '..', 'player', 'index.html'), os.path.join(HERE, 'control.html')
+    for f in (page, mac_page):
+        if not os.path.exists(f):
+            sys.exit('ravenna-control: %s not found' % f)
+    for folder in a.music:
+        if not os.path.isdir(folder):
+            sys.exit('ravenna-control: %s is not a folder' % folder)
     folder = a.settings or os.path.expanduser('~/Library/Application Support/AOImmersive')
     try:
         os.makedirs(folder, exist_ok=True)
     except OSError as e:
         sys.exit('ravenna-control: %s: %s' % (folder, e.strerror))
+
+    devices = Devices(tool)
+    made = Rooms(tx, a.tx_option, folder, devices)
+    # What the player asks of Linux, answered for a Mac.
+    P.sound_cards = made.cards
+    P.rooms = lambda cards, endpoints: rooms(cards, endpoints, [i['address'] for i in interfaces()])
+    P.make_room = made.make
+    P.device_of = made.socket_of
+    P.taken = lambda card: None
+    P.LEVEL_DIR = folder
+    P.HELPER = os.environ.get('RAVENNA_ROOM_HELPER', DRIVER)     # there: rooms can be made
+
+    # No folder is taken for granted: those of --music and of the page, which are kept.
+    with made.lock:
+        for m in a.music:
+            if os.path.realpath(m) not in made.settings['music']:
+                made.settings['music'].append(os.path.realpath(m))
+        made.keep()
+        music = [m for m in made.settings['music'] if os.path.isdir(m)]
+    library = P.Library(music, play, os.path.join(folder, 'player.json'))
+    cards = made.cards()
+    player = P.Player(play, None, cards[0]['name'] if cards else '', os.path.join(folder, 'card'))
+    levels = P.Levels(os.path.join(folder, 'levels'))
+    levels.tell([c['name'] for c in cards])
     try:
-        server = Server((a.bind, a.port), Handler)
+        server = P.Server((a.bind, a.port), Handler)
     except OSError as e:
         sys.exit('ravenna-control: port %d: %s' % (a.port, e.strerror))
-    server.page = page
-    server.devices = Devices(tool)
-    server.rooms = Rooms(tx, a.tx_option, folder, server.devices)
-    server.endpoints = Endpoints()
+    server.library, server.player, server.page, server.mac_page = library, player, page, mac_page
+    made.player = player
+    server.levels, server.devices, server.rooms = levels, devices, made
+    server.endpoints = P.Endpoints()
+    if server.endpoints.why:
+        print('ravenna-control: the receivers of the network cannot be listed: ' + server.endpoints.why, file=sys.stderr)
     host = socket.gethostname().lower()
     server.names = {host, host.partition('.')[0], 'localhost'} | {n.lower() for n in a.name}
 
     def leave(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, leave)
+    threading.Thread(target=library.scan, daemon=True).start()
     print('ravenna-control: http://%s:%d' % ('localhost' if a.bind == '127.0.0.1' else a.bind or host,
                                              server.server_address[1]), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
-    server.rooms.stop()
+    player.stop()
+    library.save()
+    made.stop()
 
 
 if __name__ == '__main__':

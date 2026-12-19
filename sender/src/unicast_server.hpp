@@ -69,6 +69,7 @@ private:
     uint64_t secret_ = 0;
     uint32_t epoch0_ = 0;
     unicast_card card_{};
+    std::atomic<uint64_t> sound_ns_{0};      /* when there was last something to hear */
     std::atomic<bool> stop_{false};
     std::atomic<unsigned long long> errors_{0};
     std::thread thread_;

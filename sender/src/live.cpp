@@ -8,6 +8,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
 #include <cstring>
 
 namespace {
@@ -30,7 +31,7 @@ live_feed::live_feed(live_source &src, live_format f, block_filter *filter)
     : src_(src), f_(std::move(f)), filter_(filter), in_row_((size_t)f_.channels * 3),
       row_(filter ? (size_t)filter->outputs() * 3 : in_row_),
       cap_((uint64_t)(std::clamp(BUFFER_BYTES / (double)row_ / f_.rate_hz, BUFFER_MIN_S, BUFFER_S) * f_.rate_hz)), start_((uint64_t)(START_S * f_.rate_hz)),
-      buf_((size_t)cap_ * row_)
+      buf_((size_t)cap_ * row_), kind_(src.kind())
 {
     in_.resize(std::max((size_t)CHUNK, filter ? filter->block() : 0) * in_row_);
     if (filter) {
@@ -142,6 +143,11 @@ bool live_feed::take(const live_format &f)
             std::copy(src_.held.begin(), end, to);
             src_.held.erase(src_.held.begin(), end);
         } else {
+            /* A source that waits is read when there is room for it. */
+            while (src_.waits() && !stop_.load()
+                   && written_.load() - read_.load(std::memory_order_acquire) > start_ + (uint64_t)CHUNK)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            if (stop_.load()) break;
             if ((got = src_.read(to, room)) <= 0) break;
             const content c = dop_look(to, got, f_.channels);
             if (c != content::UNKNOWN && (c == content::DSD) != f_.dsd) {
@@ -186,7 +192,7 @@ void live_feed::run()
     while (!stop_.load()) {
         live_format f;
         if (!src_.playing(f, WAIT_MS)) continue;
-        if (f.rate_hz != f_.rate_hz || f.channels != f_.channels || !take(f)) {
+        if (f.rate_hz != f_.rate_hz || f.channels != f_.channels || src_.kind() != kind_ || !take(f)) {
             other_.store(true, std::memory_order_release);
             return;
         }

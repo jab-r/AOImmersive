@@ -75,6 +75,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define FROM_LINK_OFFSET_MS   100.0           /* with --from */
 #define ONE_LINK_OFFSET_MS    500.0           /* with --one-dac */
 #define EXIT_RATE_CHANGED     3
+#define LOOK_FIRST_NS         1500000000ull   /* at first: for a sender of the room that plays, before one that does not */
+#define LOOK_EVERY_NS         1000000000ull   /* then: between looks at who plays to it */
+#define LOOK_NS               600000000ull    /* a look: for all its senders to answer */
 
 #define SYNC_MAX_PPM          1000.0
 #define SYNC_UPDATE_NS        100000000ull    /* servo step: 100 ms */
@@ -464,6 +467,12 @@ struct asking {
     char                   at[300];      /* where the card was found, HOST:PORT */
     int                    port;
     int                    check;        /* see whether it is still there */
+    /* A room may be at several senders; see unicast.h. */
+    int                    idle;         /* ours has nothing to play */
+    int                    same;         /* ours has answered this look */
+    int                    lost;         /* ours does not answer */
+    uint64_t               look_ns;      /* next look at who plays to the room */
+    uint64_t               until_ns;     /* end of this one */
     uint32_t               epoch;
     /* Without --from the card is asked for of everyone (discover.h). */
     int                    discover;
@@ -487,6 +496,9 @@ static int find_groups(struct asking *a)
         const uint64_t now = mono_now_ns();
         while (card_find(&a->find, now, &c, &a->port)) {
             if (!card_is(&a->find, &c)) continue;
+            /* Of several senders with the room, the one that plays to it. */
+            if (a->discover && c.idle && now - start_ns < LOOK_FIRST_NS) continue;
+            a->idle = c.idle;
             a->req.channels = unicast_card_pick(&c, a->speakers, a->req.group);
             if (a->req.channels < 1) {
                 fprintf(stderr, "ravenna-rx: not all of --speakers %s are sent; there are:", a->speakers);
@@ -536,11 +548,14 @@ static int find_groups(struct asking *a)
 }
 
 /* After the sender was away its cards may have changed. Returns 1 if ours is
- * now elsewhere, or another one in its place. */
+ * another one now; 2 if ours has nothing to play and another sender plays to
+ * the room; 3 if ours does not answer and another sender has the room. */
 static int has_moved(struct asking *a, uint64_t now_ns)
 {
     struct unicast_card c;
     int port;
+    if (a->discover && !a->check && now_ns >= a->look_ns) a->check = 1;
+    if (a->check && !a->until_ns) a->until_ns = now_ns + LOOK_NS;
     while (a->check && card_find(&a->find, now_ns, &c, &port)) {
         /* Asked of everyone, other senders answer too, with cards of their own. */
         const int there = !a->discover || a->find.addr.s_addr == a->addr.s_addr;
@@ -548,11 +563,23 @@ static int has_moved(struct asking *a, uint64_t now_ns)
             if (port == a->port && there) return 1;
             continue;
         }
-        if (!there) return 1;          /* it has another address now */
+        if (!there || port != a->port) {
+            /* Another sender of the room. Ours keeps us while it answers and has something to play. */
+            if (a->lost) return 3;
+            if (a->idle && !c.idle) return 2;
+            continue;
+        }
         struct in_addr g[UNICAST_MAX_CH];
-        if (port != a->port || unicast_card_pick(&c, a->speakers, g) != a->req.channels
+        if (unicast_card_pick(&c, a->speakers, g) != a->req.channels
             || memcmp(g, a->req.group, sizeof(g[0]) * (size_t)a->req.channels) != 0) return 1;
-        a->check = 0;
+        a->idle = c.idle;
+        a->same = 1;
+    }
+    /* Asked of everyone, the others are given time to answer as well. */
+    if (a->check && a->same && (!a->discover || now_ns >= a->until_ns)) {
+        a->check = a->same = 0;
+        a->until_ns = 0;
+        a->look_ns = now_ns + LOOK_EVERY_NS;
         card_finder_close(&a->find);
     }
     return 0;
@@ -584,6 +611,7 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     a->epoch = r.epoch;
     a->req.cookie = r.cookie;
     a->heard_ns = at_ns;
+    a->lost = 0;
     a->rate_hz = (int)r.rate_hz;
     a->replies++;
     if ((int)r.status != a->status) {
@@ -604,7 +632,7 @@ static void keep_asking(struct asking *a, struct rx_socket *sk, uint64_t now_ns)
         if (sk->from && (a->status != -1 || a->rate_hz == 0))
             fprintf(stderr, "ravenna-rx: no answer from %s; still asking\n", a->host);
         a->status = -1;
-        if (sk->from && a->by_name) a->check = 1;
+        if (sk->from && a->by_name) a->check = a->lost = 1;
         if (rx_socket_open_from(sk, a->host, UNICAST_PORT, why, sizeof(why)) < 0)
             fprintf(stderr, "ravenna-rx: %s: %s\n", a->host, why);
         a->heard_ns = mono_now_ns();
@@ -1095,6 +1123,7 @@ int main(int argc, char **argv)
     uint64_t seen = all, seen_log_ns = 0;
     unsigned clock_changes = 0;
     int said_clock = 0, said_flight = 0, rc = 0;
+    int again = 0;                       /* go to another sender of the room */
     int64_t age_min_ns = INT64_MAX, age_max_ns = INT64_MIN;    /* since the last log line */
     uint64_t log_ns = mono_now_ns(), lost_logged = 0;
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
@@ -1227,7 +1256,15 @@ int main(int argc, char **argv)
         if (from.host) {
             const uint64_t now = mono_now_ns();
             keep_asking(&from, &sk, now);
-            if (has_moved(&from, now)) {
+            const int moved = has_moved(&from, now);
+            if (moved >= 2) {
+                fprintf(stderr, "ravenna-rx: %s %s, and another sender %s the room %s; going there\n", from.host,
+                        moved == 2 ? "has nothing to play" : "does not answer", moved == 2 ? "plays to" : "has",
+                        card_name(&from));
+                again = 1;
+                break;
+            }
+            if (moved) {
                 fprintf(stderr, "ravenna-rx: the sound cards of the sender have changed; stopping, start me again\n");
                 rc = EXIT_RATE_CHANGED;
                 break;
@@ -1768,6 +1805,13 @@ int main(int argc, char **argv)
         /* Leave the part as it was found, so that runs do not accumulate. */
         si5345_restore(&clk);
         si5345_i2c_close(&clk_io);
+    }
+    if (again) {
+        /* As if started again: everything is as it was found, and the room is looked for anew. */
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        execvp(argv[0], argv);
+        perror("ravenna-rx: could not start again");
+        return EXIT_RATE_CHANGED;
     }
     return rc;
 }

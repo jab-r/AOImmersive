@@ -20,7 +20,7 @@ set(RX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../receiver/src)
 set(TX ${CMAKE_CURRENT_SOURCE_DIR}/../sender)   # shared with the Linux sender
 
 add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${RX_SRC}/discover.c ${TX}/src/audio_file.c ${TX}/src/m4a.cpp ${TX}/src/rtp_out.c
-    ${TX}/src/player.cpp ${TX}/src/live.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp ${TX}/src/unicast_server.cpp
+    ${TX}/src/player.cpp ${TX}/src/live.cpp ${TX}/src/play_queue.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp ${TX}/src/unicast_server.cpp
     ${TX}/src/correct.cpp
     src/host_time_mac.c ${RX_SRC}/rtp.c)
 target_include_directories(txcore PUBLIC ${TX}/src ${RX_SRC})
@@ -50,6 +50,11 @@ endif()
 add_executable(ravenna-tx src/ravenna_tx.cpp src/coreaudio_input.cpp)
 target_compile_options(ravenna-tx PRIVATE ${WARN})
 target_link_libraries(ravenna-tx PRIVATE txcore ravennakit "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation")
+
+# What the web player runs to play files; here it hands them to a room's ravenna-tx.
+add_executable(ravenna-play src/ravenna_play.c)
+target_compile_options(ravenna-play PRIVATE ${WARN})
+target_link_libraries(ravenna-play PRIVATE txcore)
 
 # What the page of ravenna_control.py asks about this Mac's sound devices.
 add_executable(sound-devices src/sound_devices.c)

@@ -361,6 +361,16 @@ public:
             named += std::string(named.empty() ? "" : " ") + SPEAKER[b];
         }
         std::string note;
+        /* A room of the virtual audio device with a middle pair overhead,
+         * 7.1.6 or 9.1.6: a mask has no word for that pair, but the room's
+         * channels are in the order of its streams, and all are taken. */
+        if (ours_ && !two_tops && (has(l, kAudioChannelLabel_LeftTopMiddle) || has(l, kAudioChannelLabel_RightTopMiddle))) {
+            pick_.clear();
+            for (int c = 0; c < channels; c++) pick_.push_back(c);
+            f.mask = 0;
+            named = "the room's speakers, in their order";
+            unknown.clear();
+        }
         if (pick_.empty()) {
             /* Not said: as a program would play to two speakers, or to one. */
             for (int c = 0; c < std::min(channels, 2); c++) pick_.push_back(c);

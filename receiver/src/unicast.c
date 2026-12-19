@@ -136,7 +136,7 @@ static int get_text(const uint8_t **p, char *s, size_t n)
 
 size_t unicast_put_card(uint8_t out[UNICAST_MAX_CARD], const struct unicast_card *c)
 {
-    uint8_t *p = put(head(out, CARD, 0, c->channels), c->seq, 4);
+    uint8_t *p = put(head(out, CARD, c->idle != 0, c->channels), c->seq, 4);
     p = put_text(p, c->name, UNICAST_NAME);
     for (int i = 0; i < c->channels; i++) {
         p = put(p, ntohl(c->group[i].s_addr), 4);
@@ -149,6 +149,7 @@ int unicast_get_card(const uint8_t *p, size_t len, struct unicast_card *c)
 {
     if (!is(p, len, CARD, CARD_LEN)) return -1;
     memset(c, 0, sizeof(*c));
+    c->idle = p[6] & 1;
     c->channels = p[7];
     if (c->channels < 1 || c->channels > UNICAST_MAX_CH
         || len != CARD_LEN + (4u + UNICAST_SPEAKER) * (size_t)c->channels) return -1;

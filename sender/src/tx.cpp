@@ -18,6 +18,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "host_time.h"
 #include "dop.hpp"
 #include "live.hpp"
+#include "play_queue.hpp"
 #include "mix.hpp"
 #include "player.hpp"
 #include "rtp.h"
@@ -131,6 +132,7 @@ struct options {
     int unicast_port = 0;    /* 0: off */
     std::string card;        /* that receivers find it by */
     std::string level_file;  /* where the headroom of a mix is said; see follow_level() */
+    std::string play_socket; /* where a player hands over files; see play_queue.hpp */
     bool redundant = false;
     std::string iface2, group2;
     double seconds = 0.0;
@@ -178,6 +180,9 @@ void usage(FILE *f, const tx_platform &pf)
         "                     of the automatic one, read as it changes; where a peak\n"
         "                     would clip, the level is turned down by as much\n"
         "                     (default with --input: " LEVEL_DIR "/level-CARD)\n"
+        "  --play-socket PATH a socket at which a player hands over sound files, which\n"
+        "                     are sent in place of the input while there are any; see\n"
+        "                     play_queue.hpp\n"
         "  --redundant        send every packet twice (SMPTE ST 2022-7): a receiver\n"
         "                     takes whichever copy arrives, so a packet is missed\n"
         "                     only if both are lost. The copies go to --group2\n"
@@ -222,6 +227,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"unicast-port", required_argument, nullptr, 'U'},
         {"card", required_argument, nullptr, 'N'},
         {"level-file", required_argument, nullptr, 900},
+        {"play-socket", required_argument, nullptr, 901},
         {"redundant", no_argument, nullptr, 'd'},
         {"iface2", required_argument, nullptr, 'j'},
         {"group2", required_argument, nullptr, 'G'},
@@ -258,6 +264,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
         case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
         case 900: o.level_file = optarg; break;
+        case 901: o.play_socket = optarg; break;
         case 'N':
             o.card = optarg;
             if (o.card.empty() || o.card.size() >= UNICAST_NAME
@@ -281,7 +288,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         }
     }
     o.paths.assign(argv + optind, argv + argc);
-    if (o.iface.empty() || (pf.input() ? tone || !o.paths.empty() : o.paths.empty() != tone)) {
+    if (o.iface.empty() || (pf.input() || !o.play_socket.empty() ? tone || !o.paths.empty() : o.paths.empty() != tone)) {
         usage(stderr, pf);
         exit(2);
     }
@@ -704,7 +711,14 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         room = layout_speakers(o.layout);
         if (room.empty()) tx_die("unknown layout " + o.layout);
     }
-    live_source *const input = pf.input();
+    live_source *input = pf.input();
+    std::unique_ptr<play_queue> queue;
+    if (!o.play_socket.empty()) {
+        std::string err;
+        queue = std::make_unique<play_queue>(o.play_socket, input, err);
+        if (!queue->ok()) tx_die("--play-socket " + err);
+        input = queue.get();
+    }
     std::vector<part> parts;
     auto now = std::make_unique<playing>();
     if (!cfg_room.correction.empty() && numbered(o.layout) && (input || !o.paths.empty()))

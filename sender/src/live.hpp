@@ -55,6 +55,14 @@ public:
      * the buffer is used up. Where it cannot, that much is left out. */
     virtual bool can_slow() const { return true; }
 
+    /* Whether its sound waits to be read, as a file's does: then no more is
+     * read than the streams take, and nothing is ever left out. */
+    virtual bool waits() const { return false; }
+
+    /* Changes when what plays next has to be looked at anew although its
+     * rate and channels are the same: other speakers, or another source. */
+    virtual uint64_t kind() const { return 0; }
+
     /* Frames that were read to see what they are, for the next feed to
      * begin with. The source is open while there are any. */
     std::vector<uint8_t> held;
@@ -96,5 +104,6 @@ private:
     std::atomic<double> clock_ppm_{0.0};
     std::atomic<bool> other_{false}, stop_{false};
     bool slow_ = false;
+    uint64_t kind_;
     std::thread thread_;
 };

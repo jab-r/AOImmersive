@@ -25,7 +25,13 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * A sender with several sound cards runs a ravenna-tx for each, at the ports
  * from UNICAST_PORT up. "Find" asks one of them for the name of its card and
  * the group of each speaker. The question is as long as the longest answer,
- * so a forged source address gains nothing. */
+ * so a forged source address gains nothing.
+ *
+ * A room is its receivers', and several senders may have it: the players of
+ * two machines. Its receivers are with the one that plays. An answer to
+ * "find" says when its sender has had nothing but silence to send for
+ * UNICAST_IDLE_NS, and a receiver whose sender says so goes to another
+ * sender of the room that does not. One that plays keeps its receivers. */
 
 #include <netinet/in.h>
 #include <stddef.h>
@@ -44,6 +50,7 @@ extern "C" {
 #define UNICAST_MAX_MSG       (24 + 4 * UNICAST_MAX_CH)
 #define UNICAST_ASK_NS        125000000ull     /* between requests */
 #define UNICAST_TIMEOUT_NS    3000000000ull    /* sender: no request, stop */
+#define UNICAST_IDLE_NS       5000000000ull    /* sender: silence for this long, its receivers may go */
 #define UNICAST_MAX_PAYLOAD   1400             /* bytes of audio in a packet */
 
 enum unicast_status {
@@ -75,6 +82,7 @@ struct unicast_reply {
 struct unicast_card {
     uint32_t       seq;    /* copied from the question */
     char           name[UNICAST_NAME];       /* "" if it sends files */
+    int            idle;   /* nothing to play at the moment */
     int            channels;
     struct in_addr group[UNICAST_MAX_CH];
     char           speaker[UNICAST_MAX_CH][UNICAST_SPEAKER];
