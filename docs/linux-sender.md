@@ -15,9 +15,12 @@ No receiver has followed that clock yet.
 ## Build
 
 ```sh
-sudo apt install g++ make libflac-dev libasound2-dev   # the last one for --input
+sudo apt install g++ make libflac-dev libasound2-dev libavahi-client-dev
 make -C sender
 ```
+
+`libasound2-dev` is for `--input`, and `libavahi-client-dev` for announcing the streams over Bonjour.
+Without either it builds too, and says at the start what it cannot do.
 
 ## The clock
 
@@ -77,8 +80,33 @@ Sending starts about a second after the clock is first read.
 
 Room correction filters are set up in the room file: see [`room-correction.md`](room-correction.md).
 
-The streams are not announced yet, because RAVENNAKIT's announcements work only on macOS and Windows.
-`ravenna-rx` does not need them: give it the groups that `ravenna-tx` prints.
+### Announcements for Ravenna equipment
+
+The streams are announced the way Ravenna equipment looks for them, as the Mac's are.
+`ravenna-rx` needs none of it: it finds senders by itself, or is given the groups that `ravenna-tx` prints.
+
+- **Bonjour.**
+  Every stream is a service `_rtsp._tcp` of subtype `_ravenna_session`, named as the stream is.
+  The `avahi-daemon` of the machine announces them, on the interface of `--iface` only.
+  `avahi-browse -rt _ravenna_session._sub._rtsp._tcp` lists them.
+- **RTSP.**
+  `DESCRIBE` of `/by-name/NAME` or `/by-id/N` at the service's port gives the stream's SDP: its group, format and PTP clock.
+  The port is the first free one from 8554, or `--rtsp-port N`; a firewall has to let it in.
+  Who stays connected is sent the new SDP with `ANNOUNCE` when the rate or the grandmaster changes.
+  `SETUP` and `PLAY` are refused: the streams are multicast, and a receiver joins their groups.
+- **The clock in the SDP** is the grandmaster that `ptp4l` names, which it is asked for every two seconds at `/var/run/ptp4lro`, or `--ptp-socket PATH`.
+  That socket is `ptp4l`'s `uds_ro_address` and needs no rights.
+  Until `ptp4l` has answered, nothing is announced, and `ravenna-tx` says so: an SDP without the clock would have a receiver play against the wrong one.
+- **Names.**
+  A stream is `AOImmersive`, the card's name if there is one, its number and its speaker: `AOImmersive ravenna 01 L`.
+  `--name PREFIX` replaces all but the number and the speaker.
+  Where a name is taken on the network already, by a sender on another machine with a card of the same name, Bonjour's usual ` #2` is added and said in the log.
+- **While nothing plays**, with `--input`, the streams stay announced at the last rate, though no packets are sent after `--idle-stop`.
+- **Every packet twice:** the SDP has both copies, as two streams of one group `DUP`.
+- `--no-announce` turns all of it off.
+
+Tried: a browser on the sending machine found the streams and read their SDP, and two senders with the same names were told apart.
+Not tried: any receiver of another maker.
 
 ### Sending what other programs play
 
@@ -212,9 +240,8 @@ sudo sender/build/ravenna-tx --iface eth0 --iface2 eth1 --layout stereo --input 
 - **With a sound card of `install-tx.sh`**, add the options to `TX_OPTIONS` in the card's settings file.
 - **Twice the load** on the network, 4.6 Mbit/s for stereo at 48 kHz.
 - **The clock is not doubled:** PTP runs on the network of `--iface`.
-- **Not announced.**
-  On the Mac the streams are announced as before, without their copies.
-  Receivers of other makers have to be given the addresses of both.
+- **Announced** on Linux with both copies; see "Announcements for Ravenna equipment".
+  On the Mac the streams are announced without their copies, and receivers of other makers have to be given the addresses of both.
 
 Sent to a `ravenna-rx` on the same machine, the copies alone carried every sample of a file (`REDUNDANT=only`, below).
 A second interface has not been tried.
