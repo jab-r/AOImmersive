@@ -143,6 +143,8 @@ Nothing is restarted for the change and PTP stays locked; receivers follow a cha
 "This Mac", at the foot of the page, is what Linux has no page for:
 
 - **Its rooms**: whether each room's sender waits for PTP or sends, what it sends at the moment, and its counts of late packets, underruns and restarts.
+  A room's sender runs whether or not anything plays to it, and sends silence then, so that the room is there for its receivers and music starts at once; the page says "Idle" for that, and "Sending" while something plays.
+  A room that receivers ask for and this Mac does not have is listed here as well, to be made with one click.
   "Play this Mac's sound here" makes the room the Mac's sound output; a program that chooses its own output can play to another room at the same time.
   A room is removed here, and its sound device with it.
 - **Folders of music**: added and removed by their path, in a browser on the Mac itself only, since any folder the Mac can read can be named.

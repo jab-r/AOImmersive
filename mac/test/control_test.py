@@ -29,6 +29,7 @@ echo "ravenna-tx: input: a program plays, whatever plays into Loop 16ch: 48000 H
 echo "ravenna-tx: still waiting: PTP found, not steady yet"
 sleep 0.3
 echo "ravenna-tx: PTP locked, this machine's clock -20.00 ppm against it; sending"
+case "$*" in *"--card broken"*|*"--card porch"*) ;; *) echo "ravenna-tx: something plays to the room" ;; esac
 echo "ravenna-tx: packets=7951 late=2 worst=0.11 ms restarts=0 underruns=1 send_errors=0 ptp err=+16.1 us rate=-19.91 ppm"
 trap 'echo "ravenna-tx: done: packets=8000 late=2 restarts=0 underruns=1 send_errors=0"; exit 0' TERM
 while :; do sleep 0.1; done
@@ -168,6 +169,9 @@ def main():
         check('a room that a receiver asks for is offered, with a layout that fits its speakers',
               s.get('can_make') and r.get('wanted') and r.get('can_be_made') and r.get('suggested') == '5.1'
               and r['endpoints'][0]['speakers'] == ['L', 'R', 'C'])
+        w = ask('/api/mac/state')[1]
+        check('and on this Mac\'s page', w['wanted'] == [{'name': 'den', 'suggested': '5.1', 'can_be_made': True, 'receivers': ['pi']}]
+              and w['layouts'][0] == 'stereo', str(w['wanted']))
         code, _ = ask('/api/room', {'name': 'den', 'layout': '5.1'})
         s = until(lambda s: room(s, 'den') and not room(s, 'den').get('wanted'), path='/api/rooms')
         r = room(s, 'den') or {}
@@ -202,7 +206,8 @@ def main():
             said = room(s, 'den')['said']
             args = open(os.path.join(tmp, 'tx.args')).read().split()
             sock = os.path.join(kept, 'play-den.sock')
-            check('with a network the room\'s sender runs', code == 200 and said['state'] == 'sending')
+            check('with a network the room\'s sender runs, and says that something plays', code == 200 and said['state'] == 'sending'
+                  and said.get('idle') is False)
             check('with addresses of its own, and a place to be handed files', ' '.join(args) == '--iface %s --layout 5.1 --group 239.69.101.10 '
                   '--domain 5 --level-file %s --input AOImmersive:den --play-socket %s --unicast-port 5104 --card den --ttl 1'
                   % (iface, os.path.join(kept, 'level-den'), sock), ' '.join(args))

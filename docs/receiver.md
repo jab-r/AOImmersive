@@ -481,11 +481,11 @@ The answer also says where the sender is, so neither its address, which can chan
 - A sender answers only those on the network of its `--iface`.
 - A room is its receivers', and more than one sender may have it: the player of a Linux machine and a Mac, say.
   Its receivers are with the sender that plays to it.
-  A sender that has had nothing but silence to send for 5 s says so to those who ask, and a receiver that asked the network for its room (`--room` without `--iface`) then goes to another sender of the room as soon as one has something to play; it looks every second, and the change is a new start, of a second or two.
+  A sender that has had nothing but silence to send for 5 s says so to those who ask, and a receiver that asked the network for its room then goes to another sender of the room as soon as one has something to play; it looks every second, and the change is a new start, of a second or two.
   A sender that plays keeps its receivers: a second one that starts meanwhile is not heard until the first has been silent for those 5 s.
   At its start a receiver waits 1.5 s for a sender of its room that plays before it takes one that does not.
   It also goes to another sender of the room when its own no longer answers.
-- With `--iface`, the room's streams are found once, at the start, and the receiver stays with that sender: it does not go to another one yet.
+- With `--iface` it is the same: the receiver listens for the streams of the sender it found, goes on asking the network who plays to its room, and goes to another sender of it by the same rule, or when its own has not answered for 3 s.
 - A sender older than this says nothing of whether it plays and is taken to play always, so receivers do not leave it; a receiver older than this stays where it first found the room.
 - A room's name has letters and digits only and begins with a letter, 15 at most, as `install-tx.sh` makes its sound card of it; the web player makes rooms with small letters and digits only.
   Capitals and small letters are taken as the same when it is looked for.
@@ -626,6 +626,7 @@ Finding a room by its name, the same day, with a `ravenna-tx --unicast --card te
 | A room that no sender has | the receiver went on asking, named the rooms there are, and said to the network that it waits |
 | Two senders of one room on the Mac, taking turns with 20 s of a tone and 10 s of silence between, for three minutes | the receiver went to the one that played each time, a second or less after it began; nothing lost while it stayed |
 | The sender it was with stopped | "does not answer", and it went to the other after 3 s |
+| The same two senders and a receiver with `--iface en0`, for two minutes | it went to the one that played each time, and to the other when its own was stopped |
 
 Then a room on another machine: `jonsmacbook`, made on an Ubuntu sender on the same network while the Mac's receiver waited for it, on Wi-Fi.
 The receiver found it when it appeared and played it into the USB DAC, heard by one listener; packets came 0.6 to 57 ms after their timestamps, of the 100 ms allowed.

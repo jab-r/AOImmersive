@@ -147,6 +147,13 @@ void unicast_server::run()
             }
         }
         forget_silent(host_now_ns());
+        /* For whoever watches the sender: the same that those who look for the room are told. */
+        const bool idle = host_now_ns() - sound_ns_.load() > UNICAST_IDLE_NS;
+        if (idle != said_idle_) {
+            said_idle_ = idle;
+            printf("ravenna-tx: %s plays to the room\n", idle ? "nothing" : "something");
+            fflush(stdout);
+        }
     }
 }
 
