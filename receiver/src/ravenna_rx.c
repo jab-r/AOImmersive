@@ -1190,9 +1190,10 @@ int main(int argc, char **argv)
     }
 
     while (!g_stop) {
+        rx_clock_tick(&clock, mono_now_ns());
         announce_state(rate_ok ? rate_hz : 0, rate_hz > 0 ? lost_frames * 1000u / (uint64_t)rate_hz : 0,
                        clock.source == RX_CLOCK_PTP ? "PTP" : clock.source == RX_CLOCK_SENDER ? "sender"
-                       : clock.source == RX_CLOCK_ARRIVAL ? "arrival" : "");
+                       : clock.source == RX_CLOCK_ARRIVAL ? "arrival" : clock.source == RX_CLOCK_HOLD ? "PTP, held" : "");
         if (open_rate) {
             int refused = 0;
             if (pcm) {
@@ -1557,11 +1558,13 @@ int main(int argc, char **argv)
         }
 
         if (rx_clock_ready(&clock) && (!said_clock || clock.changes != clock_changes)) {
-            char d[96];
+            char d[192];
             rx_clock_describe(&clock, mono_now_ns(), d, sizeof(d));
             fprintf(stderr, "ravenna-rx: clock: %s%s\n", d,
                     clock.source == RX_CLOCK_ARRIVAL
-                        ? "; the system's clock is not on the sender's PTP time" : "");
+                        ? "; the system's clock is not on the sender's PTP time"
+                    : clock.source == RX_CLOCK_HOLD
+                        ? ": it left its course further than a crystal can, as when the network holds PTP's packets" : "");
             /* A small difference is slewed; without a way to correct it,
              * only a fresh start puts it right. */
             if (said_clock && !correcting && !one_dac) restart = 1;
@@ -1572,7 +1575,7 @@ int main(int argc, char **argv)
         if (mono_now_ns() - log_ns >= SYNC_LOG_NS) {
             log_ns = mono_now_ns();
             if (age_max_ns != INT64_MIN) {
-                char d[96];
+                char d[192];
                 rx_clock_describe(&clock, log_ns, d, sizeof(d));
                 fprintf(stderr, "ravenna-rx: clock: %s; packets arrive %.1f to %.1f ms after their "
                                 "timestamps, of %.1f ms allowed\n",

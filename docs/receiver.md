@@ -519,6 +519,14 @@ Playout does not stop for want of a clock.
   The receiver cannot see whether anybody steers `CLOCK_TAI`, but it sees the stream: the soonest packets always arrive the same short time after their timestamps.
   If that moves by more than 1 ms, it takes the time from the stream's packets instead, and goes back once the two agree again.
   This also means that an ordinary NTP clock that happens to be within a few milliseconds is accepted at first, so the log says "the system's" and not "PTP".
+- **The network holds PTP's packets**, as a busy link does for as long as it is busy.
+  `ptp4l` then steers the clock after packets that came milliseconds late: by more in a second than a crystal moves in a day.
+  The receiver knows how `CLOCK_TAI` ran by its own crystal while PTP was good, and when `CLOCK_TAI` leaves that course by more than 0.5 ms, or the stream and `CLOCK_TAI` part, it holds the course and lets the crystal carry it on.
+  It does not turn to the stream's packets then: the same network is holding those.
+  It believes `CLOCK_TAI` again once that runs steadily for five seconds and the stream agrees with it, which is also what happens when the master's time is set and the sender's with it.
+  If `CLOCK_TAI` settles and the stream stays against it, or runs evenly for a minute while the stream is against the held time, nothing keeps it on PTP time any more and the stream's packets are followed as above.
+  The log says "PTP as it was N s ago, kept by this machine's crystal", and on the return how long that was and how far the held time was from PTP at the end, which is what the crystal made of it.
+  While PTP is good `CLOCK_TAI` is used as it is, so a network that keeps PTP well loses nothing by this.
 - **The sender no longer answers.**
   Time runs on at the rate learned so far.
 - **The sender restarts.**

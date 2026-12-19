@@ -133,7 +133,7 @@ static struct {
     atomic_int       clock;            /* index into clocks[] */
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
-static const char *const clocks[] = { "", "PTP", "sender", "arrival" };
+static const char *const clocks[] = { "", "PTP", "sender", "arrival", "PTP, held" };
 
 /* The clock that ravenna-rx times its packets by. CLOCK_MONOTONIC is another
  * one: on macOS by however long the machine has slept, on Linux by all that
