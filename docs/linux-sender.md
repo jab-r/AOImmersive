@@ -239,6 +239,8 @@ sudo sender/build/ravenna-tx --iface eth0 --iface2 eth1 --layout stereo --input 
 - **Two networks.**
   `--iface2 IF` sends the copies from a second interface, which is what protects against a cable, a port or a switch that fails.
   From one interface the two copies take the same way, and only what is lost by chance in one of them is covered.
+  Measured on one network whose link was busy with a file copy: the copies were lost together with the packets they were copies of, 389 on one way and 393 on the other in the worst twenty seconds, and more audio went missing than without them (213 ms in two minutes, against 13 and 20 ms).
+  Against a busy link the copies are no help and twice the load.
 - **With a sound card of `install-tx.sh`**, add the options to `TX_OPTIONS` in the card's settings file.
 - **Twice the load** on the network, 4.6 Mbit/s for stereo at 48 kHz.
 - **The clock is not doubled:** PTP runs on the network of `--iface`.

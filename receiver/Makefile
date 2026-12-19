@@ -7,9 +7,9 @@ PREFIX  ?= /usr/local
 BUILD    := build
 INCLUDES := -Isrc
 CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c src/clock_imxpll.c src/join.c \
-            src/rx_clock.c src/unicast.c src/dac_pos.c src/rate_find.c src/copies.c src/discover.c
+            src/rx_clock.c src/unicast.c src/dac_pos.c src/rate_find.c src/copies.c src/discover.c src/conceal.c
 HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/clock_imxpll.h src/join.h \
-            src/rx_clock.h src/unicast.h src/dac_pos.h src/rate_find.h src/copies.h src/discover.h
+            src/rx_clock.h src/unicast.h src/dac_pos.h src/rate_find.h src/copies.h src/discover.h src/conceal.h
 
 # The sound card: ALSA on Linux (libasound2-dev), CoreAudio on macOS.
 ifeq ($(shell uname -s),Darwin)
@@ -53,6 +53,9 @@ $(BUILD)/copies-test: test/copies_test.c src/copies.c src/copies.h src/rtp.h | $
 $(BUILD)/join-test: test/join_test.c src/join.c src/join.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/join_test.c src/join.c -o $@
 
+$(BUILD)/conceal-test: test/conceal_test.c src/conceal.c src/conceal.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/conceal_test.c src/conceal.c -o $@ -lm
+
 $(BUILD)/clock-test: test/clock_test.c $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/clock_test.c src/rx_clock.c src/unicast.c src/rtp.c -o $@ -lm
 
@@ -86,12 +89,13 @@ check-stream: $(BUILD)/ravenna-rx $(BUILD)/stream-tool
 $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
-check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/copies-test $(BUILD)/clock-test \
+check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/copies-test $(BUILD)/clock-test $(BUILD)/conceal-test \
        $(BUILD)/dac-pos-test $(BUILD)/rate-find-test $(BUILD)/imxpll-test $(BUILD)/dop-test
 	$(BUILD)/rtp-ts-test
 	$(BUILD)/join-test
 	$(BUILD)/copies-test
 	$(BUILD)/clock-test
+	$(BUILD)/conceal-test
 	$(BUILD)/dac-pos-test
 	$(BUILD)/rate-find-test
 	$(BUILD)/dop-test
