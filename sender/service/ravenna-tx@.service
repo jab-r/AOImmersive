@@ -3,7 +3,8 @@
 # Sends what programs play into one of the sound cards of install-tx.sh, such
 # as ravenna-tx@ravenna for the one named "ravenna". It starts again whatever
 # made it stop, and needs no rights but sound, priority and reading
-# the PTP clock, which install-tx.sh gives the group audio.
+# the PTP clock, which install-tx.sh gives the group audio. It runs as a user
+# of its own, whom install-tx.sh makes, and may change nothing on the machine.
 [Unit]
 Description=AOImmersive Ravenna sender of the sound card %i
 Wants=network-online.target sound.target
@@ -15,8 +16,14 @@ EnvironmentFile=/etc/aoimmersive/ravenna-tx-%i.conf
 ExecStart=/usr/local/bin/ravenna-tx --iface ${IFACE} --input %i $TX_OPTIONS
 Restart=always
 RestartSec=2
-DynamicUser=yes
+User=aoimmersive-tx
 SupplementaryGroups=audio
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
 AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK
 CapabilityBoundingSet=CAP_SYS_NICE CAP_IPC_LOCK
 LimitRTPRIO=50

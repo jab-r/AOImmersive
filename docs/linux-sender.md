@@ -103,6 +103,8 @@ The streams are announced the way Ravenna equipment looks for them, as the Mac's
   Where a name is taken on the network already, by a sender on another machine with a card of the same name, Bonjour's usual ` #2` is added and said in the log.
 - **While nothing plays**, with `--input`, the streams stay announced at the last rate, though no packets are sent after `--idle-stop`.
 - **Every packet twice:** the SDP has both copies, as two streams of one group `DUP`.
+- **As a service**, the senders of `install-tx.sh` run as a user of their own, `aoimmersive-tx`, whom it makes.
+  They ran as a user that systemd made up for the time they ran; the system's D-Bus, over which Avahi is asked, turned that one away.
 - `--no-announce` turns all of it off.
 
 Tried: a browser on the sending machine found the streams and read their SDP, and two senders with the same names were told apart.
