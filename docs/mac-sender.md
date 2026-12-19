@@ -134,10 +134,12 @@ Its page is the one of the Linux web player, with the same program behind it; se
   A room's name is its receivers' to give, and the page has no field for one: a receiver started with `ravenna-rx --room den --speakers L,R` says so on the network, the page lists the room with the smallest layout that has its receivers' speakers, and makes it with one click: the sound device, and its sender.
   It is not made without the click, so that a stray receiver cannot add sound devices to the Mac.
 
-A room sends either what the Mac plays to its sound device, or the files of the page, and "Sends", beside "Plays to", says which.
-"The music of this page" is only the files, with silence when they are paused or at their end.
-"This Mac's sound" is what its programs play: choosing it pauses the page's music and makes the room the Mac's sound output, so Apple Music is heard there.
-Playing music from the page to a room puts it back to the first by itself.
+Each room has one source, chosen at "Source" beside "Plays to", or beside the room on "This Mac":
+
+- **Library**, which every room has until another is chosen: the music of the page, and silence while none plays.
+- **This Mac's sound**: what its programs play, Apple Music for one. Choosing it makes the room the Mac's sound output and pauses the library there. The Mac's sound goes to one room at a time, so a room that had it has the library again.
+
+Playing music from the page to a room makes the library its source again.
 Nothing is restarted for the change and PTP stays locked; receivers follow a change of rate as they do between files.
 
 "This Mac", at the foot of the page, is what Linux has no page for:
@@ -145,7 +147,7 @@ Nothing is restarted for the change and PTP stays locked; receivers follow a cha
 - **Its rooms**: whether each room's sender waits for PTP or sends, what it sends at the moment, and its counts of late packets, underruns and restarts.
   A room's sender runs whether or not anything plays to it, and sends silence then, so that the room is there for its receivers and music starts at once; the page says "Idle" for that, and "Sending" while something plays.
   A room that receivers ask for and this Mac does not have is listed here as well, to be made with one click.
-  "Play this Mac's sound here" makes the room the Mac's sound output; a program that chooses its own output can play to another room at the same time.
+  Its source is chosen there as well.
   A room is removed here, and its sound device with it.
 - **Folders of music**: added and removed by their path, in a browser on the Mac itself only, since any folder the Mac can read can be named.
 - **Network**: the interface and the PTP domain, for all rooms.
@@ -167,7 +169,7 @@ How the files get to the sender: `ravenna-tx --play-socket PATH` listens at a so
 `mac/build/ravenna-play` is that player for the page, called as the `ravenna-play` of Linux is.
 A file is read only as fast as the streams take it, so none of it is lost while the sender still waits for PTP.
 It is read up to 8 s ahead of what is sent, and the file that follows is opened while the last seconds of the one before play, so that a folder on the network, over Wi-Fi even, can stall without a gap.
-While a file named as the socket with `.files` after it exists, the sender sends nothing but the player's files; that is how the page's choice reaches it.
+While a file named as the socket with `.files` after it exists, the sender sends nothing but the player's files, and silence between them, so that it is on PTP time and found by receivers before the first file; that is how the page's choice of the library reaches it.
 
 ### Another loopback device
 
@@ -294,10 +296,11 @@ The virtual audio device, the same day and Mac (macOS 27, Apple silicon), instal
 | Two files of 24-bit noise handed to `ravenna-tx --play-socket` by `ravenna-play`, the streams compared with the files joined | 768000 of 768000 frames the same in both channels, no gap between the files |
 | The same two files with the files read ahead, as they are now | 768000 of 768000 frames the same, no gap |
 | A 7.1.4 album from a folder on the network (SMB, over Wi-Fi), which had gaps when files were read only as they were sent | no gap heard with the files read ahead; by ear, not measured |
+| A sender with the library as its only source, nothing playing | locked to PTP and sent silence; two files then began within 2 s, 768000 of 768000 frames the same |
 | The same before PTP had locked | the file began when the streams did, nothing of it lost |
 | Files of the Music folder played from the page to "desk" while Music played to its device | the files were sent in place of Music, at their 44.1 kHz; the receiver and its DAC followed; when the player stopped, Music was sent again at 48 kHz |
 
-Not verified: the choice of "Sends" with a running sender, which the page's test makes only with a stand-in for it. Not verified with the virtual audio device: that what a program plays arrives bit for bit through the real sound server, which `vad-test` shows only of the driver by itself; rates of the device other than 48 kHz; files with more channels than two from the page, and their fold; a long queue, pausing, seeking and skipping by hand; FLAC and Apple Lossless from the page; a restart of the Mac; a Mac other than this one; removing a room while a program plays to it; a room of 7.1.6 or 9.1.6, whose channels `ravenna-tx --input` takes in the room's order since a speaker mask has no word for the top middle pair.
+Not verified with the virtual audio device: that what a program plays arrives bit for bit through the real sound server, which `vad-test` shows only of the driver by itself; rates of the device other than 48 kHz; files with more channels than two from the page, and their fold; a long queue, pausing, seeking and skipping by hand; FLAC and Apple Lossless from the page; a restart of the Mac; a Mac other than this one; removing a room while a program plays to it; a room of 7.1.6 or 9.1.6, whose channels `ravenna-tx --input` takes in the room's order since a speaker mask has no word for the top middle pair.
 
 So Music gives a loopback device the mix rendered for the speakers it is set to, and sound overhead that moves by itself is not something a 5.1 stream has.
 It is rounded to 24 bits with dither, as any rendered mix is.

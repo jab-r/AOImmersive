@@ -46,11 +46,11 @@ SOURCE = b"""<script>
     if (!to) return;
     const label = document.createElement('label'), pick = document.createElement('select');
     label.htmlFor = pick.id = 'source';
-    label.textContent = 'Sends';
+    label.textContent = 'Source';
     label.style.marginLeft = '14px';
-    for (const [v, t] of [['library', 'the music of this page'], ['mac', "this Mac's sound"]]) pick.append(new Option(t, v));
-    pick.title = "The music of this page: only its files, and silence between them. This Mac's sound: what its programs play; "
-               + "the room becomes the Mac's sound output, and the page's music is paused.";
+    for (const [v, t] of [['library', 'Library'], ['mac', "This Mac's sound"]]) pick.append(new Option(t, v));
+    pick.title = "What this room plays. Library: the music chosen on this page. This Mac's sound: what its programs play, "
+               + "Apple Music for one; the room becomes the Mac's sound output, and the library is paused.";
     label.hidden = pick.hidden = true;
     to.append(label, pick);
     async function look() {
@@ -271,7 +271,7 @@ class Rooms:
         self.player = None                   # the player, once there is one
         self.running, self.ended = threading.Lock(), False
         self.file = os.path.join(folder, 'control.json')
-        self.settings = {'iface': '', 'domain': 0, 'numbers': {}, 'music': []}
+        self.settings = {'iface': '', 'domain': 0, 'numbers': {}, 'music': [], 'sources': {}}
         try:
             with open(self.file) as f:
                 kept = json.load(f)
@@ -279,6 +279,7 @@ class Rooms:
                 self.settings['iface'] = kept['iface']
             if type(kept.get('domain')) is int and 0 <= kept['domain'] <= 127:
                 self.settings['domain'] = kept['domain']
+            self.settings['sources'] = {str(k): 'mac' for k, v in list(kept.get('sources', {}).items())[:1] if v == 'mac'}
             self.settings['music'] = [m for m in kept.get('music', []) if isinstance(m, str)][:MAX_FOLDERS]
             self.settings['numbers'] = {str(k): v for k, v in kept.get('numbers', {}).items() if type(v) is int and 1 <= v <= NUMBERS}
         except (OSError, ValueError, AttributeError, TypeError):
@@ -332,17 +333,31 @@ class Rooms:
     def source(self, name):
         """What the room sends: 'library', only the files of the page; or 'mac', what the Mac's programs play to
         its sound device, and the page's files in place of that while they play (sender/src/play_queue.hpp)."""
-        return 'library' if os.path.exists(self.socket_of(name) + '.files') else 'mac'
+        with self.lock:
+            return 'mac' if self.settings['sources'].get(name) == 'mac' else 'library'
 
     def set_source(self, name, source):
-        path = self.socket_of(name) + '.files'
-        try:
-            if source == 'library':
-                open(path, 'w').close()
-            elif os.path.exists(path):
-                os.remove(path)
-        except OSError as e:
-            return '%s: %s' % (path, e.strerror)
+        """A room has one source. This Mac's sound goes to one room, so another that had it has the library again."""
+        with self.lock:
+            if source == 'mac':
+                self.settings['sources'] = {name: 'mac'}
+            else:
+                self.settings['sources'].pop(name, None)
+            self.keep()
+        return self.say_sources([name])
+
+    def say_sources(self, names):
+        """Tell each room's ravenna-tx, with the file it looks for."""
+        for name in names:
+            path = self.socket_of(name) + '.files'
+            try:
+                if self.source(name) == 'library':
+                    if not os.path.exists(path):
+                        open(path, 'w').close()
+                elif os.path.exists(path):
+                    os.remove(path)
+            except OSError as e:
+                return '%s: %s' % (path, e.strerror)
         return ''
 
     def keep_running(self):
@@ -360,6 +375,7 @@ class Rooms:
         player = self.player
         if player and player.state == 'playing' and player.card in rooms and self.source(player.card) == 'mac':
             self.set_source(player.card, 'library')
+        self.say_sources(rooms)
         with self.lock:
             iface = self.settings['iface']
         ready = iface in [i['name'] for i in interfaces()]
@@ -404,6 +420,7 @@ class Rooms:
             if not why:
                 with self.lock:
                     self.settings['numbers'].pop(name, None)
+                    self.settings['sources'].pop(name, None)
                     self.keep()
             return why
 
@@ -616,17 +633,21 @@ class Handler(P.Handler):
                 else:
                     self.music(now + [folder])
         elif path == '/api/mac/source':
-            card, source = self.server.player.card, q.get('source')
+            # Of the room named, or the one that the player plays to.
+            card, source = name if isinstance(name, str) else self.server.player.card, q.get('source')
             if card not in dict(devices.rooms() or []):
                 why = 'choose a room first'
             elif source not in ('library', 'mac'):
-                why = 'the music of the page, or the sound of the Mac'
+                why = 'the library, or the sound of this Mac'
             elif source == 'mac':
                 # The page's music would take the room back; and the Mac's sound has to go there.
-                self.server.player.pause()
+                if self.server.player.card == card:
+                    self.server.player.pause()
                 why = made.set_source(card, 'mac') or devices.change('output', UID + card)
             else:
                 why = made.set_source(card, 'library')
+            if not why and isinstance(name, str):
+                return self.answer(200, self.mac_state())
             if not why:
                 return self.answer(200, {'card': card, 'source': made.source(card)})
         elif path == '/api/mac/network':

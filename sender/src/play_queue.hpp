@@ -28,8 +28,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * connects takes the place of the one before.
  *
  * While there is a file named as the socket with ".files" after it, only
- * files are sent: what programs play is left out between them as well, so
- * that a pause is silent. */
+ * files are sent: what programs play is left out, and between the files
+ * silence is sent, so that the streams are there when the next one comes. */
 
 #include "live.hpp"
 
@@ -54,7 +54,7 @@ public:
     void close() override;
     void steer(double ppm) override;
     bool can_slow() const override;
-    bool waits() const override { return files_; }
+    bool waits() const override { return files_ || silent_; }
     uint64_t kind() const override;
 
 private:
@@ -84,6 +84,7 @@ private:
     uint64_t done_ = 0;              /* frames of it that were given */
     bool files_ = false;             /* what open() opened */
     bool only_ = false;              /* nothing but files is sent */
+    bool silent_ = false;            /* what open() opened is the silence between them */
     std::chrono::steady_clock::time_point looked_{};
     std::chrono::steady_clock::time_point said_;
 };

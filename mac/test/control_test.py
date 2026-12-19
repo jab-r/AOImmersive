@@ -222,8 +222,8 @@ def main():
             check('a file is played to the room through its sender', code == 200 and s['state'] == 'playing'
                   and open(os.path.join(tmp, 'play.args')).read().split()[:2] == ['--device', sock]
                   and open(os.path.join(tmp, 'play.file')).read().strip().endswith('01 A Song.wav'))
-            s = until(lambda s: s['source'] == 'library', path='/api/mac/source')
-            check('music played from the page is what the room sends from then on',
+            s = until(lambda s: os.path.exists(sock + '.files'), path='/api/mac/source')
+            check('a room\'s source is the library unless another is chosen, and its sender is told',
                   s == {'card': 'den', 'source': 'library'} and os.path.exists(sock + '.files')
                   and room(ask('/api/mac/state')[1], 'den')['source'] == 'library')
             code, s = ask('/api/mac/source', {'source': 'mac'})
@@ -233,6 +233,12 @@ def main():
                   and open(os.path.join(tmp, 'devices.args')).read().strip().endswith('output AOImmersive:den'))
             time.sleep(1.5)
             check('and it stays so while nothing is played from the page', ask('/api/mac/source')[1]['source'] == 'mac')
+            ask('/api/play', {})
+            s = until(lambda s: s['source'] == 'library', path='/api/mac/source')
+            check('music played from the page makes the library the room\'s source again', s['source'] == 'library' and os.path.exists(sock + '.files'))
+            code, s = ask('/api/mac/source', {'name': 'den', 'source': 'mac'})
+            check('the source of a room by its name, from this Mac\'s page', code == 200 and room(s, 'den')['source'] == 'mac'
+                  and ask('/api/mac/source', {'name': 'nowhere', 'source': 'mac'})[0] == 409)
             check('the music of the page again, and what is neither', ask('/api/mac/source', {'source': 'library'})[1].get('source') == 'library'
                   and ask('/api/mac/source', {'source': 'both'})[0] == 409)
             ask('/api/play', {})
