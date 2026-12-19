@@ -349,17 +349,10 @@ bool play_queue::playing(live_format &f, int ms)
     look(0);
     if (client_ < 0) {
         if (inner()) return inner()->playing(f, ms);
-        if (!only_) {
-            look(ms);
-            if (client_ < 0) return false;
-        } else {
-            /* Only files, and none at the moment: silence, so that the streams are there, on PTP time, when one comes. */
-            f = live_format();
-            f.rate_hz = 48000;
-            f.channels = 2;
-            f.sample = "silence, until music is played from the page";
-            return true;
-        }
+        /* Only files, or no input: nothing until a player comes. The
+         * sender follows PTP meanwhile, and starts with the first file. */
+        look(ms);
+        if (client_ < 0) return false;
     }
     /* While a player is there, what programs play is not sent. */
     if (!next(ms)) return false;
@@ -374,20 +367,14 @@ bool play_queue::playing(live_format &f, int ms)
 
 uint64_t play_queue::kind() const
 {
-    if (silent_ && client_ < 0 && only_) return 3;
     return client_ >= 0 || files_ ? ((uint64_t)mask_ << 1) | 1u : (inner() ? inner_->kind() << 1 : 1);
 }
 
 bool play_queue::open(const live_format &f, std::string &err)
 {
-    silent_ = false;
     if (client_ < 0 && !file_) {
         files_ = false;
         if (inner()) return inner_->open(f, err);
-        if (only_) {
-            silent_ = true;
-            return true;
-        }
         err = "the player is gone";
         return false;
     }
@@ -401,12 +388,6 @@ long play_queue::read(uint8_t *out, long max)
     if (!files_) {
         look(0);
         if (client_ >= 0) return 0;      /* a player has come: the files have the streams now */
-        if (silent_) {
-            if (!only_) return 0;        /* what programs play is sent again */
-            const long n = std::min(max, 480L);
-            memset(out, 0, (size_t)n * 2 * 3);
-            return n;
-        }
         return inner() ? inner_->read(out, max) : 0;
     }
     look(0);
@@ -447,17 +428,17 @@ long play_queue::read(uint8_t *out, long max)
 void play_queue::close()
 {
     /* A file that waits for a feed of its own kind stays. */
-    if (!files_ && !silent_ && inner_) inner_->close();
-    files_ = silent_ = false;
+    if (!files_ && inner_) inner_->close();
+    files_ = false;
 }
 
 void play_queue::steer(double ppm)
 {
     /* A file is read as the streams take it, and has no speed of its own. */
-    if (!files_ && !silent_ && inner_) inner_->steer(ppm);
+    if (!files_ && inner_) inner_->steer(ppm);
 }
 
 bool play_queue::can_slow() const
 {
-    return files_ || silent_ || !inner_ || inner_->can_slow();
+    return files_ || !inner_ || inner_->can_slow();
 }

@@ -31,6 +31,7 @@ sleep 0.3
 echo "ravenna-tx: PTP locked, this machine's clock -20.00 ppm against it; sending"
 case "$*" in *"--card broken"*|*"--card porch"*) ;; *) echo "ravenna-tx: something plays to the room" ;; esac
 echo "ravenna-tx: packets=7951 late=2 worst=0.11 ms restarts=0 underruns=1 send_errors=0 ptp err=+16.1 us rate=-19.91 ppm"
+case "$*" in *"--card porch"*) echo "ravenna-tx: no program has played for 30 s: sending nothing until one does" ;; esac
 trap 'echo "ravenna-tx: done: packets=8000 late=2 restarts=0 underruns=1 send_errors=0"; exit 0' TERM
 while :; do sleep 0.1; done
 '''
@@ -260,6 +261,9 @@ def main():
             s = until(lambda s: room(s, 'porch'), path='/api/rooms')
             check('a room that another sender has can be made here too', (room(s, 'porch') or {}).get('wanted')
                   and ask('/api/room', {'name': 'porch', 'layout': 'stereo'})[0] == 200)
+            s = until(lambda s: (room(s, 'porch') or {}).get('said', {}).get('state') == 'quiet', 10)
+            check('a sender that sends nothing until something plays is said to be idle',
+                  room(s, 'porch')['said']['state'] == 'quiet' and room(s, 'porch')['said'].get('idle') is True)
             ask('/api/mac/room/remove', {'name': 'porch'})
 
             announce('broken', 'L,R')

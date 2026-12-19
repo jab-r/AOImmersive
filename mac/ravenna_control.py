@@ -223,9 +223,12 @@ class Sender:
                     said['state'], said['waiting'] = 'waiting', 'for PTP'
                 elif text.startswith('still waiting: '):
                     said['state'], said['waiting'] = 'waiting', text[len('still waiting: '):]
-                elif text.startswith('PTP locked'):
+                elif text.startswith('PTP locked') or text.startswith('now at '):
                     said['state'] = 'sending'
                     said.pop('waiting', None)
+                elif text.startswith('waiting for a program to play') or text.startswith('no program has played'):
+                    # Nothing is sent until something plays; the sender is there and answers.
+                    said['state'], said['idle'] = 'quiet', True
                 elif text in ('something plays to the room', 'nothing plays to the room'):
                     said['idle'] = text.startswith('nothing')
                 elif text.startswith('input: a program plays, '):

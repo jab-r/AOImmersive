@@ -653,14 +653,16 @@ bool untouched(const room_config &cfg, const mix_plan &plan)
     return true;
 }
 
-/* Wait for a program to play something the room can play. */
+/* Wait for a program to play something the room can play. PTP is followed
+ * meanwhile, so that the program is not kept waiting for that as well. */
 part wait_for_input(const options &o, const room_config &cfg, live_source &in,
-                    std::vector<std::string> &room, playing &p)
+                    std::vector<std::string> &room, playing &p, tx_platform &clk)
 {
     std::string told;
     while (!g_stop.load()) {
         live_format f;
-        if (!in.playing(f, 100)) continue;
+        clk.poll();
+        if (!in.playing(f, 20)) continue;
         track t{"input", {}};
         t.info.rate_hz = f.rate_hz;
         t.info.channels = f.channels;
@@ -868,7 +870,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     if (!parts.empty()) now->start(parts[0], o.loop && parts.size() == 1, nullptr);
     for (size_t i = 0; now; i++) {
         if (input && i == 0) {
-            const part p = wait_for_input(o, cfg_room, *input, room, *now);
+            const part p = wait_for_input(o, cfg_room, *input, room, *now, pf);
             if (p.empty()) break;
             now->start(p, false, input);
         }
@@ -895,7 +897,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
             }
             next = std::make_unique<playing>();
             next->idle_stop_s = o.idle_stop_s;
-            const part p = now->live->other() ? wait_for_input(o, cfg_room, *input, room, *next) : part();
+            const part p = now->live->other() ? wait_for_input(o, cfg_room, *input, room, *next, pf) : part();
             if (p.empty()) next = nullptr;
             else next->start(p, false, input);
         } else if (i + 1 < parts.size() || (o.loop && parts.size() > 1)) {
