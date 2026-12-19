@@ -222,6 +222,9 @@ This has not been built on a Mac yet.
 ## How it works
 
 - **PTP and announcements** come from RAVENNAKIT: it follows the grandmaster and announces each stream over Bonjour, with its SDP served over RTSP.
+  With `--redundant` the copies are announced as the second leg of each stream (`a=group:DUP primary secondary`), and the packet time and frame count are those of the packets that are sent.
+  Three things in the SDP are written by RAVENNAKIT and are not ours to set: the TTL in `c=` is always 15, whatever `--ttl` is; the PTP domain in `a=clock-domain` and `a=ts-refclk` is always 0, whatever `--domain` is; and at 705.6 kHz it announces 360 frames a packet where 384 are sent.
+  A sender that is sending nothing because no program plays stays announced, so that a controller can still patch it.
 - **A steadier clock.**
   RAVENNAKIT corrects its clock by the full measured error at each Sync message, so its time jumps by the timestamping noise.
   `ptp_track.c` filters that and learns the Mac's clock rate.
@@ -269,6 +272,7 @@ Loopback on one Mac (M1 Max, macOS 27), 2026-12-15, with the test grandmaster ru
   The silent lead-in covers this.
 - **Grandmaster jump:** a 300 ms jump caused one restart.
 - **Announcements:** the streams appeared in Bonjour and the SDP was served correctly over RTSP.
+  With `--redundant` at 768 kHz and at 44.1 kHz the SDP read back over RTSP had both legs, 0.5 ms / 384 frames and 1.09 ms / 48 frames; that was read on the Mac itself, with no third-party browser or controller.
 
 Sending what plays into a loopback device, on the same Mac, 2026-12-18, with the test grandmaster 20 ppm off the Mac's clock and `ffmpeg` playing a file of noise into BlackHole 2ch (0.6.1):
 
