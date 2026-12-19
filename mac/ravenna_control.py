@@ -90,6 +90,7 @@ GROUPS_FROM = 100
 PORTS_FROM = 5103
 NUMBERS = 20
 MAX_FOLDERS = 32
+ENDPOINT_GONE_S = 60.0
 AGAIN_S = 3.0                            # before a sender that ended is started again
 ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
 IFACE_NAME = re.compile(r'[a-z]+[0-9]+$')
@@ -725,6 +726,10 @@ def main():
     P.make_room = made.make
     P.device_of = made.socket_of
     P.taken = lambda card: None
+    # A receiver says that it is there to everyone on the network, every 2 s. To a Mac on Wi-Fi most of that is
+    # lost on the way: 2 of 15 arrived from wired receivers when it was counted. So one is kept for longer here
+    # than on a wired Linux sender before it is taken to be gone.
+    P.ENDPOINT_GONE_S = ENDPOINT_GONE_S
     P.LEVEL_DIR = folder
     P.HELPER = os.environ.get('RAVENNA_ROOM_HELPER', DRIVER)     # there: rooms can be made
 

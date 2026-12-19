@@ -154,6 +154,7 @@ Nothing is restarted for the change and PTP stays locked; receivers follow a cha
   The addresses are not asked for: room N has its streams from 239.69.(100+N).10, apart from those of a Linux sender's rooms, and answers receivers at port 5103+N.
 - **Volume of this Mac's sound devices**, since the volume keys reach only the one that the Mac plays to, and a receiver on the same Mac plays through another.
 
+A receiver is shown for a minute after it was last heard, not for 7 s as on Linux: it says that it is there to everyone on the network, and on Wi-Fi most of that does not arrive (2 of 15 from wired receivers, counted over 30 s on a MacBook).
 A room's name has small letters and digits, as on Linux.
 A room that another sender has as well, a Linux player's for one, is offered all the same: the room is its receivers', and they are with whichever sender plays to it (see "A room by its name" in [`receiver.md`](receiver.md)).
 The page shows such a receiver in its room, as being with the other sender for the time.
