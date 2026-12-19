@@ -348,6 +348,38 @@ What this leaves:
 - No published method for a parts-per-million rate trim in the 1-bit domain was found.
 - The way to keep every original bit is to steer the DAC's clock instead (`--sync clock`).
 
+## A lost packet (PCM)
+
+A packet that does not arrive leaves a millisecond without sound.
+Played as silence it has an edge at either end, which is heard as a click.
+`ravenna-rx` carries the sound on through the gap instead (`src/conceal.c`).
+
+- **How.**
+  A linear predictor is fitted to the last 20 ms of each channel that is missing and run on, which continues whatever was sounding, tones best.
+  When the stream is back, its first 0.7 ms is cross-faded with the prediction.
+  At rates above 48 kHz the predictor works on every second, fourth or eighth sample and the ones between are interpolated.
+- **How long.**
+  In full for 2 ms, then fading, silent from 10 ms on; the stream then fades in when it is back.
+  Only a short gap can be bridged honestly.
+- **What it is not.**
+  The sound in the gap is a guess, and what was lost stays lost; two copies of every stream (below) get it back.
+  The log still counts it: "3.0 ms of audio missing since the last report, 3.0 ms of it bridged".
+- **What it leaves alone.**
+  Everything that arrived, but for that cross-fade after a gap.
+  DSD as DoP is never touched; see "Lost packets in DSD".
+- `--no-conceal` plays the gap as silence, as before.
+
+Measured by `conceal-test`, one lost packet of 1 ms against what was really there:
+
+| Sound | Error of the bridge |
+|---|---|
+| a 1 kHz tone | 85 dB under the tone |
+| a chord of five tones with a little noise, 44.1 to 384 kHz | 25 to 32 dB under it |
+| the same, 2 ms lost | 12 dB under it |
+| noise | as large as the noise: it cannot be predicted, but there is no edge |
+
+Not measured: music, and what a listener hears of it.
+
 ## Two copies of every stream (ST 2022-7)
 
 A stream has nothing in it to repair a lost packet, and a lost packet is a gap: about a millisecond of silence, which in DSD is a click.
@@ -807,6 +839,7 @@ So test a link for longer than that before relying on it.
 | `receiver/set-tai-offset.py` | Sets the kernel's TAI offset. |
 | `receiver/src/join.c` | Places the packets of one or more streams by timestamp. |
 | `receiver/src/copies.c` | Tells a copy of a stream (ST 2022-7) from another stream, and counts what each way loses. |
+| `receiver/src/conceal.c` | Carries the sound on through the gap of a lost packet. |
 | `receiver/src/rx_socket.c` | The UDP socket and its multicast groups. |
 | `receiver/src/rx_clock.c` | The time playout follows: PTP, the sender, or the packets. |
 | `receiver/src/find_card.c` | `--card`: finds a sound card of the sender by its name. |

@@ -33,6 +33,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "clock_si5345.h"
 #include "dac_pos.h"
 #include "dsd_sync.h"
+#include "conceal.h"
 #include "copies.h"
 #include "dac.h"
 #include "discover.h"
@@ -258,6 +259,9 @@ static void usage(const char *prog)
         "                       for DSD64. With --sync resample the DSD is decoded,\n"
         "                       interpolated and re-modulated; with --sync none it\n"
         "                       reaches the DAC bit for bit\n"
+        "  --no-conceal         play a lost packet as silence. Otherwise the sound\n"
+        "                       before it is carried on through the gap, for up to\n"
+        "                       10 ms, so that the loss does not click; see conceal.h\n"
         "  --one-dac            this DAC has no other to stay in phase with: leave\n"
         "                       samples untouched and let it run at its own speed.\n"
         "                       What that adds up to is put right in silence. The\n"
@@ -690,6 +694,7 @@ int main(int argc, char **argv)
     const char *imx_pll_s = NULL;
     int dop = 0;
     int one_dac = 0, dsd_dop = 0, sync_given = 0;
+    int bridge = 1;                 /* carry the sound on where a packet is lost */
     double link_offset_ms = 0.0;
     const char *iface2 = NULL, *group2_s = NULL;
     double skew_ms = 0.0;      /* 0: not given */
@@ -721,6 +726,7 @@ int main(int argc, char **argv)
         { "group2",         required_argument, 0, 1015 },
         { "skew-ms",        required_argument, 0, 1016 },
         { "single",         no_argument,       0, 1017 },
+        { "no-conceal",     no_argument,       0, 1019 },
         { "asking",         no_argument,       0, 1018 },    /* by itself: see NOT_HERE_NS */
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
@@ -773,6 +779,7 @@ int main(int argc, char **argv)
         case 1015: group2_s = optarg; break;
         case 1016: skew_ms = atof(optarg); break;
         case 1017: single = 1; break;
+        case 1019: bridge = 0; break;
         case 1008:
             clock_given = 1;
             if (strcmp(optarg, "auto") == 0) clock_mode = CLOCK_AUTO;
@@ -1096,6 +1103,8 @@ int main(int argc, char **argv)
      * the write to the DAC. */
     const uint64_t hold_ns = (uint64_t)(link_offset_ms * 0.5e6);
     struct join *join = join_create(streams, channels / streams, rate_hz, hold_ns, (uint64_t)link_ns);
+    /* Not for DoP that is played untouched: its samples are not sound. */
+    struct conceal *mend = bridge && !dop ? conceal_create(streams, channels / streams, rate_hz) : NULL;
     uint8_t *block = malloc((size_t)BLOCK_FRAMES * (size_t)channels * 3);
     if (!join || !block) {
         fprintf(stderr, "ravenna-rx: out of memory\n");
@@ -1156,6 +1165,7 @@ int main(int argc, char **argv)
     int came = 0;                        /* a packet has, from it */
     int64_t age_min_ns = INT64_MAX, age_max_ns = INT64_MIN;    /* since the last log line */
     uint64_t log_ns = mono_now_ns(), lost_logged = 0;
+    uint64_t mended_frames = 0, mended_logged = 0;    /* of lost_frames: carried on, not silent */
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
     uint64_t rx = 0, dropped = 0, lost_frames = 0, underruns = 0, restarts = 0;
 
@@ -1247,6 +1257,8 @@ int main(int argc, char **argv)
             }
             join_destroy(join);
             join = join_create(streams, channels / streams, rate_hz, hold_ns, (uint64_t)link_ns);
+            conceal_destroy(mend);
+            mend = bridge && !dop ? conceal_create(streams, channels / streams, rate_hz) : NULL;
             if (!join) {
                 fprintf(stderr, "ravenna-rx: out of memory\n");
                 rc = 1;
@@ -1270,6 +1282,7 @@ int main(int argc, char **argv)
             sync_last_ns = 0;
             skip_ns = 0;
             lost_logged = lost_frames;
+            mended_logged = mended_frames;
             age_min_ns = INT64_MAX;
             age_max_ns = INT64_MIN;
             /* What came in meanwhile has gaps, and starting with it would
@@ -1580,9 +1593,14 @@ int main(int argc, char **argv)
                 fprintf(stderr, "ravenna-rx: clock: %s; packets arrive %.1f to %.1f ms after their "
                                 "timestamps, of %.1f ms allowed\n",
                         d, (double)age_min_ns * 1e-6, (double)age_max_ns * 1e-6, link_offset_ms);
+                char how[64] = "";
+                if (mended_frames != mended_logged)
+                    snprintf(how, sizeof(how), ", %.1f ms of it bridged",
+                             (double)(mended_frames - mended_logged) * 1e3 / rate_hz);
+                mended_logged = mended_frames;
                 if (lost_frames != lost_logged)
-                    fprintf(stderr, "ravenna-rx: %.1f ms of audio missing since the last report%s\n",
-                            (double)(lost_frames - lost_logged) * 1e3 / rate_hz,
+                    fprintf(stderr, "ravenna-rx: %.1f ms of audio missing since the last report%s%s\n",
+                            (double)(lost_frames - lost_logged) * 1e3 / rate_hz, how,
                             age_max_ns > link_ns * 3 / 4 ? "; a larger --link-offset-ms, on every "
                                                            "receiver, would help" : "");
                 lost_logged = lost_frames;
@@ -1621,8 +1639,11 @@ int main(int argc, char **argv)
                                        &ts, &present);
         if (frames == 0 || !rate_ok) continue;
         if (!rx_clock_ready(&clock)) continue;    /* a moment at the start */
+        /* Every block goes through, so that it knows what came before a gap. */
+        const size_t mended = mend && !mute ? conceal_run(mend, block, frames, present) : 0;
         if (present != all) {
             lost_frames += frames;
+            mended_frames += mended;
             if (dop && present) join_fill_dop(block, frames, streams, present);
         }
         if (one_dac || path.asrc) {
@@ -1680,6 +1701,7 @@ int main(int argc, char **argv)
         }
 
         if (restart) {
+            if (mend) conceal_reset(mend);
             dac_drop(pcm);
             dac_prepare(pcm);
             primed = 0;
@@ -1717,7 +1739,7 @@ int main(int argc, char **argv)
         /* Where it is silent nobody hears what is left out or put in. */
         int64_t add = 0;
         if (one_dac && primed && aligned && !start_ns) {
-            const int silent = !present || mute || is_quiet(&path, block, frames);
+            const int silent = (!present && !mended) || mute || is_quiet(&path, block, frames);
             const int fixing = fix != 0;
             quiet = silent ? quiet + frames : 0;
             if (!silent) {
@@ -1762,7 +1784,7 @@ int main(int argc, char **argv)
             jump = 0;
         }
         if (w >= 0 && add) w = play(&path, NULL, (size_t)add);
-        if (w >= 0) w = play(&path, present && !mute ? block + skip * row : NULL, frames - skip);
+        if (w >= 0) w = play(&path, (present || mended) && !mute ? block + skip * row : NULL, frames - skip);
         if (w < 0) {
             if (w == -EPIPE) {
                 underruns++;
@@ -1821,11 +1843,11 @@ int main(int argc, char **argv)
     }
     fprintf(stderr,
             "ravenna-rx: stopping; packets=%llu dropped=%llu "
-            "lost_frames=%llu skipped=%llu underruns=%llu restarts=%llu trim=%+.2f ppm\n",
+            "lost_frames=%llu skipped=%llu underruns=%llu restarts=%llu trim=%+.2f ppm bridged_frames=%llu\n",
             (unsigned long long)rx, (unsigned long long)dropped,
             (unsigned long long)lost_frames, (unsigned long long)skipped,
             (unsigned long long)underruns,
-            (unsigned long long)restarts, servo.offset * 1e6);
+            (unsigned long long)restarts, servo.offset * 1e6, (unsigned long long)mended_frames);
     if (two)
         fprintf(stderr, "ravenna-rx: two ways; first=%llu lost=%llu copies=%llu lost=%llu late=%llu not_copies=%llu\n",
                 (unsigned long long)cp.packets[0], (unsigned long long)cp.lost[0],
@@ -1840,6 +1862,7 @@ int main(int argc, char **argv)
     close(sk.fd);
     free(finds);
     join_destroy(join);
+    conceal_destroy(mend);
     free(block);
     asrc_destroy(path.asrc);
     dsd_sync_destroy(path.dsd);
