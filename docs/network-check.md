@@ -1,3 +1,7 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+-->
 # Checking the network: clock accuracy and packet timing
 
 `tools/network_check.py` measures what a network does to the two things this system lives on: the clock that PTP gives every machine, and the time at which packets arrive.

@@ -1,6 +1,6 @@
 <!--
 Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
-ALL RIGHTS RESERVED
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 -->
 # Room correction
 

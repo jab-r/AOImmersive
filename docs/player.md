@@ -1,3 +1,7 @@
+<!--
+Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
+GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
+-->
 # The web player
 
 `ravenna-player` is a web page on which music is chosen and played, from a phone or any other browser on the network.
