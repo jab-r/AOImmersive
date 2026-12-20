@@ -87,6 +87,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define SYNC_MAX_PPM          1000.0
 #define SYNC_UPDATE_NS        100000000ull    /* servo step: 100 ms */
 #define SYNC_LOG_NS           10000000000ull
+#define HEALTH_EVERY_NS       1000000000ull   /* how it is doing, for the page of a sender */
+#define HEALTH_LATE_NS        10000000000ull  /* "the latest a packet came" is of one to two of these */
 #define SYNC_REPRIME_S        0.020           /* beyond this: restart playout */
 #define ONE_REPRIME           0.7             /* with --one-dac, of the link offset */
 #define ONE_FIX_S             0.001           /* less drift is left alone */
@@ -1561,6 +1563,11 @@ int main(int argc, char **argv)
     int came = 0;                        /* a packet has, from it */
     int64_t age_min_ns = INT64_MAX, age_max_ns = INT64_MIN;    /* since the last log line */
     uint64_t log_ns = mono_now_ns(), lost_logged = 0;
+    /* For the page of a sender: see announce_health(). The latest that a
+     * packet came is of this stretch of time and the one before. */
+    struct endpoint_health health = { .late_us = -1 };
+    int64_t late_now_ns = INT64_MIN, late_before_ns = INT64_MIN;
+    uint64_t health_ns = 0, late_since_ns = 0;
     uint64_t mended_frames = 0, mended_logged = 0;    /* of lost_frames: carried on, not silent */
     uint64_t skip_ns = 0, skipped = 0;     /* looking for a start since; frames passed over */
     uint64_t rx = 0, dropped = 0, lost_frames = 0, underruns = 0, restarts = 0;
@@ -1617,6 +1624,20 @@ int main(int argc, char **argv)
         announce_state(rate_ok ? rate_hz : 0, rate_hz > 0 ? lost_frames * 1000u / (uint64_t)rate_hz : 0,
                        clock.source == RX_CLOCK_PTP ? "PTP" : clock.source == RX_CLOCK_SENDER ? "sender"
                        : clock.source == RX_CLOCK_ARRIVAL ? "arrival" : clock.source == RX_CLOCK_HOLD ? "PTP, held" : "");
+        if (mono_now_ns() - health_ns >= HEALTH_EVERY_NS) {
+            health_ns = mono_now_ns();
+            if (health_ns - late_since_ns >= HEALTH_LATE_NS) {
+                late_since_ns = health_ns;
+                late_before_ns = late_now_ns;
+                late_now_ns = INT64_MIN;
+            }
+            const int64_t late = late_now_ns > late_before_ns ? late_now_ns : late_before_ns;
+            health.underruns = underruns;
+            health.restarts = restarts;
+            health.mended_ms = rate_hz > 0 ? mended_frames * 1000u / (uint64_t)rate_hz : 0;
+            health.late_us = late == INT64_MIN ? -1 : late < 0 ? 0 : late > 2000000000 ? 2000000 : (int)(late / 1000);
+            announce_health(&health);
+        }
         if (open_rate) {
             int refused = 0;
             if (pcm) {
@@ -1851,6 +1872,11 @@ int main(int argc, char **argv)
                         /* Over all of the last ten seconds, not just now. */
                         const double mean = err_sum / err_n, rms = sqrt(err_sum2 / err_n);
                         const double vary = sqrt(fmax(0.0, err_sum2 / err_n - mean * mean));
+                        health.has_err = 1;
+                        health.err_us = (int)lround(fmax(-2e9, fmin(2e9, mean * 1e6)));
+                        health.jitter_us = (int)lround(fmin(2e9, vary * 1e6));
+                        health.trim_ppb = correcting ? (int)lround(servo.offset * 1e9) : 0;
+                        health.locked = correcting && servo.locked && rms < SYNC_SERVO_LOCK_ERR_S;
                         if (correcting) {
                             fprintf(stderr,
                                     "ravenna-rx: sync err=%+.1f us, varying by %.1f us, "
@@ -1939,6 +1965,7 @@ int main(int argc, char **argv)
                 const int64_t age = (int64_t)(t - rtp_ts_to_tai_ns(pkt_ts, rate_hz, t));
                 if (age < age_min_ns) age_min_ns = age;
                 if (age > age_max_ns) age_max_ns = age;
+                if (age > late_now_ns) late_now_ns = age;
             }
             for (int i = 0; i < streams; i++) {
                 if (!(mine >> i & 1)) continue;
@@ -2128,6 +2155,7 @@ int main(int argc, char **argv)
             jump = fix = 0;
             restarts++;
             restart = 0;
+            health.has_err = 0;
         }
 
         if (!primed) {

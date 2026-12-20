@@ -532,6 +532,8 @@ The answer also says where the sender is, so neither its address, which can chan
 ### Seeing the receivers
 
 Every receiver, by multicast or not, says every two seconds what it is and how it is doing, to the same port and by the same two ways: its machine's name, its DAC, the room and speakers it plays or the addresses of its streams, whether packets arrive, the rate, its clock, and how much audio was missing since it started.
+With that it says how it is doing: how often its DAC ran out of audio and how often it began again on the timeline, how much of the missing audio it bridged, the latest that a packet came after its timestamp in the last ten to twenty seconds, and, once it has measured them, how far its DAC is from where it should be, by how much that varied over ten seconds, the correction for the DAC's crystal, and whether it is in step.
+A sender's page shows these, see "Setting receivers up from the page" in [player.md](player.md).
 One whose room no sender has says so as well, from the moment it starts.
 Nothing is sent in answer, and nothing listens unless asked to:
 

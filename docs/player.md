@@ -109,6 +109,13 @@ See "A receiver that is set up from a sender's page" and "A room of several rece
 - **bit for bit** is there for a receiver that is alone in its room: it then plays every sample as it is, at its DAC's own speed (`--one-dac`).
 - **Warnings** stand in red under a room of several receivers: a speaker that two of them play; a receiver that plays at its DAC's own speed, which drifts from the others; receivers with different buffers; and pairs of speakers on different boxes that do not both keep PTP time, which can be about 1 ms apart.
   The last is how a room of boxes on Wi-Fi is, and a reason to have the front speakers on one box or on a wire.
+- **How each receiver is doing** stands under it, and a dot before its name: filled while it plays without trouble, a red ring when something is amiss, red when it is bad, and empty while it waits for the sender.
+  In words it says what went wrong in the last ten minutes: audio that did not arrive and how much of it was bridged, a DAC that ran out of audio, a receiver that lost its place on the timeline or that keeps starting again, packets that come within a quarter of the buffer's end, a PTP clock that is heard no more, and a DAC that is a millisecond or more from where it should be and not in step.
+  Opened, it shows the figures: each count for the last ten minutes and since the receiver started, the latest that a packet came after its time against the buffer, how far the DAC is from its time and by how much that varies, and the correction for the DAC's crystal in ppm.
+  The receiver says these itself, every two seconds; the page keeps ten minutes of them while it runs, and nothing after that.
+  A receiver older than this says only how much audio was missing, and no more is shown for it.
+- **A receiver of a room that is heard no more** is named in red under its room, with how long ago, for an hour or until **Forget it** is pressed.
+  The page knows it only from having heard it since the page started.
 - A room that receivers wait for and that names no speakers is offered with the largest layout that their outputs can play: two boxes of eight are offered 9.1.6, and 7.1.6 can be chosen.
 - A receiver that the page cannot set (started without `--settings`, or older than this) is listed as before, without these controls.
 - The page has no password: whoever can open it can move receivers between rooms, as they can choose the music.
@@ -219,6 +226,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `POST /api/room` | `name`, `layout` | make a room that a receiver waits for, if the helper is installed |
 | `POST /api/receiver` | `id`, and any of `room`, `speakers` (a list, one for each output, `"-"` for a silent one), `label`, `one_dac` | tell a receiver what is its own from now on; `id` is the one it announces |
 | `POST /api/identify` | `id` | have a receiver play a tone on each of its outputs in turn |
+| `POST /api/forget` | `id` | name a receiver that is heard no more no longer |
 | `POST /api/add` | `paths`, `how`: `now`, `next` or `end`, `start` | queue files or whole folders; `now` replaces the queue and plays, from the track `start` if given |
 | `POST /api/play` | `id`, or nothing | play a track of the queue, or go on |
 | `POST /api/pause`, `stop`, `next`, `previous` | | |
@@ -251,9 +259,14 @@ On one machine, Ubuntu 24.04:
   One was moved to a room of its own, set to bit for bit, moved back (it was set to keep step again and given the room's buffer) and taken out of its room.
   The Rooms tab was looked at in Firefox in each state, and Fill in, a changed output and Apply all were pressed there by a script.
   `player_test.py` has the proposals, the warnings, the message to a receiver and the requests that must be refused.
+- How a receiver is doing, on a Linux PC with a test room and receivers that played into nothing.
+  Such a DAC keeps no time, so the receiver lost its place again and again: the page said so, counted it for the last minute and since the start, and showed the receiver as bad; this was looked at in Firefox.
+  A receiver that was stopped was named under its room as heard no more.
+  `player_test.py` has what is said for each kind of trouble, the counts across a receiver's new start, a receiver of before, and the receivers that are missed.
 
 Not checked:
 
+- How a receiver is doing as said by one that plays to a real DAC: the figures of a receiver without trouble, in step, were not seen on the page.
 - Music through it to speakers has not been confirmed by ear.
 - A folded file from the player through a sender to speakers, and stereo into a card whose sender has a larger layout; the tests cover the sums, not the way through the card.
 - The Rooms list with receivers on other machines; it was tried with a receiver on the same one.

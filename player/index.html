@@ -81,6 +81,17 @@ main { flex: 1; overflow-y: auto; padding: 14px 16px 24px; }
 .rows .do:hover { background: var(--line); color: var(--text); }
 .note { color: var(--dim); padding: 24px 0; text-align: center; }
 .lack { color: var(--bad); margin: 8px 8px 0; }
+.lack .pill { margin-left: 8px; }
+.health { flex-basis: 100%; margin: 0; color: var(--dim); font-size: 13px; }
+.health.warn, .health.bad { color: var(--bad); }
+.health summary { cursor: pointer; }
+.health summary::marker { color: var(--dim); }
+.health dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 6px 0 2px 16px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.health dt, .health dd { margin: 0; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--accent); }
+.dot.idle { background: none; border: 1px solid var(--dim); }
+.dot.warn { background: none; border: 2px solid var(--bad); }
+.dot.bad { background: var(--bad); }
 .make { margin: 10px 8px 0; color: var(--dim); }
 .make select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 .make code { display: block; margin-top: 6px; color: var(--text); overflow-wrap: anywhere; }
@@ -469,6 +480,45 @@ function fill(r) {
         } }, 'Apply all'));
     return el('p', { class: 'fill' }, ...kids);
 }
+/* How a receiver is doing: in words if something is amiss, and its figures for whoever opens them. */
+const opened = {};
+function span(ms) { return ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms'; }
+function healthRow(e) {
+    const h = e.health;
+    if (!h) return null;
+    const late = h.of_late || {}, rows = [];
+    const row = (name, value) => { if (value !== null && value !== undefined && value !== '') rows.push(el('dt', {}, name), el('dd', {}, value)); };
+    const over = late.over_s >= 90 ? 'last ' + Math.round(late.over_s / 60) + ' min' : 'last minute';
+    const both = (now, all, f) => all === undefined ? null : f(now || 0) + ' in the ' + over + ', ' + f(all) + ' since it started';
+    const times = n => n + (n === 1 ? ' time' : ' times');
+    row('Audio that did not arrive', both(late.missing_ms, e.missing_ms, span));
+    row('Of that, bridged', both(late.mended_ms, h.mended_ms, span));
+    row('DAC ran out of audio', both(late.underruns, h.underruns, times));
+    row('Began again on the timeline', both(late.restarts, h.restarts, times));
+    if (late.starts) row('Started again', times(late.starts) + ' in the ' + over);
+    if (h.late_ms !== undefined)
+        row('Packets come', 'up to ' + h.late_ms.toFixed(1) + ' ms after their time' + (e.link_offset_ms ? ', of ' + e.link_offset_ms + ' ms of buffer' : ''));
+    if (h.err_us !== undefined) {
+        const off = Math.abs(h.err_us) >= 1000 ? (h.err_us / 1000).toFixed(2) + ' ms' : Math.round(h.err_us) + ' µs';
+        const vary = Math.abs(h.jitter_us) >= 1000 ? (h.jitter_us / 1000).toFixed(2) + ' ms' : Math.round(h.jitter_us) + ' µs';
+        row(e.sync === 'none' ? 'DAC against the sender (not held)' : 'DAC against its time',
+            off + ', varying by ' + vary + (e.sync === 'none' ? '' : h.locked ? ', in step' : ', coming into step'));
+        if (e.sync !== 'none') row('Correction for its crystal', (h.trim_ppm > 0 ? '+' : '') + h.trim_ppm.toFixed(2) + ' ppm');
+    }
+    if (!h.says.length && !rows.length) return null;
+    const key = e.id || e.address + e.dac;
+    const d = el('details', { class: 'health ' + h.state },
+        el('summary', {}, h.says.length ? h.says.join(' ') : 'No trouble' + (late.over_s >= 45 ? ' in the ' + over : '') + '.'),
+        el('dl', {}, ...rows));
+    d.open = !!opened[key];
+    d.ontoggle = () => { opened[key] = d.open; };
+    return d;
+}
+function goneRow(g) {
+    const ago = g.for_s >= 120 ? Math.round(g.for_s / 60) + ' minutes' : g.for_s + ' seconds';
+    return el('p', { class: 'lack' }, (g.label || g.name || 'A receiver') + ' has not been heard for ' + ago + ': is it switched on and on the network?',
+        el('button', { class: 'pill', onclick: async () => { await ask('forget', { id: g.id }); showRooms(); } }, 'Forget it'));
+}
 function endpointRow(e, r) {
     const rate = e.rate ? (Number.isInteger(e.rate / 1000) ? e.rate / 1000 : (e.rate / 1000).toFixed(1)) + ' kHz' : '';
     const how = e.elsewhere ? ['with another sender of this room, until this one plays and that one does not']
@@ -478,11 +528,15 @@ function endpointRow(e, r) {
     if (r === null) how.splice(0, how.length, 'in no room yet');
     return el('li', { class: 'box' + (e.receiving || e.elsewhere || r === null ? '' : ' bad') },
         el('span', { class: 'what' },
-            el('b', {}, title(e) + (e.speakers.length ? ' · ' + e.speakers.join(', ') : '')),
+            el('b', {}, el('span', { class: 'dot ' + (r === null || !(e.receiving || e.elsewhere) ? 'idle' : e.health ? e.health.state : ''),
+                                     title: r === null ? 'in no room yet' : !(e.receiving || e.elsewhere) ? 'waiting for the sender'
+                                            : e.health && e.health.state !== 'good' ? 'see below' : 'playing without trouble' }),
+                title(e) + (e.speakers.length ? ' · ' + e.speakers.join(', ') : '')),
             el('small', {}, [e.label ? e.name : null, e.dac, e.channels ? e.channels + (e.channels === 1 ? ' channel' : ' channels') : null,
                            e.address, e.receiving && !e.elsewhere ? (e.asks ? 'asks the sender' : 'multicast') : null,
                            e.link_offset_ms && r !== null ? 'buffer ' + e.link_offset_ms + ' ms' : null, ...how].filter(Boolean).join(' · '))),
         el('span', { class: 'time' }, e.up_s ? 'up ' + clock(e.up_s) : ''),
+        healthRow(e),
         setRow(e, r));
 }
 /* A room that receivers wait for and this machine does not have. */
@@ -532,6 +586,7 @@ async function showRooms() {
         else out.push(el('p', { class: 'note' }, 'No receiver has been heard from.'));
         out.push(fill(r));
         for (const w of r.warnings || []) out.push(el('p', { class: 'lack' }, w));
+        for (const g of r.gone || []) out.push(goneRow(g));
         if (!r.findable) out.push(el('p', { class: 'lack' }, 'Receivers cannot find this room by its name: its sender runs without --unicast.'));
         if (r.wanted) out.push(wantedRoom(r, d.can_make));
     }

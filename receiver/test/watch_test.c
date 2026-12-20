@@ -135,6 +135,25 @@ int main(void)
     e.link_offset_ms = 0.0;
     endpoint_put(line, &e);
     check("and says nothing of it while it is not known", strstr(line, "link_offset_ms") == NULL);
+    check("nor of how it is doing", strstr(line, "underruns") == NULL && strstr(line, "late_ms") == NULL);
+    e.has_health = 1;
+    e.health = (struct endpoint_health){ .underruns = 3, .restarts = 1, .mended_ms = 40, .late_us = -1 };
+    endpoint_put(line, &e);
+    check("a receiver says how often its DAC ran out and what it bridged",
+          strstr(line, "\"underruns\":3,\"restarts\":1,\"mended_ms\":40") && !strstr(line, "late_ms") && !strstr(line, "err_us"));
+    e.health = (struct endpoint_health){ .late_us = 212345, .has_err = 1, .err_us = -42, .jitter_us = 7, .trim_ppb = -3210,
+                                         .locked = 1 };
+    endpoint_put(line, &e);
+    check("and how late packets come, how far its DAC is off and by what it is corrected",
+          strstr(line, "\"late_ms\":212.3") && strstr(line, "\"err_us\":-42,\"jitter_us\":7,\"trim_ppm\":-3.21,\"locked\":true")
+              && line[strlen(line) - 1] == '}');
+    memset(e.groups, '1', sizeof(e.groups) - 1);
+    memset(e.speakers, 'L', sizeof(e.speakers) - 1);
+    memset(e.name, 'n', sizeof(e.name) - 1);
+    memset(e.dac, 'd', sizeof(e.dac) - 1);
+    memset(e.sender, 's', sizeof(e.sender) - 1);
+    check("the longest line there can be is within what a message holds", endpoint_put(line, &e) <= DISCOVER_MAX
+              && strstr(line, "\"locked\":true}"));
 
     printf("watch-test: %s\n", failed ? "FAIL" : "ALL PASS");
     return failed;
