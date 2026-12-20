@@ -266,6 +266,59 @@ def main():
                   room(s, 'porch')['said']['state'] == 'quiet' and room(s, 'porch')['said'].get('idle') is True)
             ask('/api/mac/room/remove', {'name': 'porch'})
 
+            # Receivers that a page sets up (docs/player.md, "Setting receivers up from the page"): this Mac's page
+            # is the player's, and its rooms have to say of them what that page asks.
+            box = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            box.settimeout(3.0)
+
+            def says(name, rid, card, speakers='', channels=2, given=False):
+                said = {'name': name, 'dac': 'DAC', 'card': card, 'speakers': speakers, 'groups': '', 'sender': '',
+                        'clock': 'sender', 'receiving': False, 'rate': 0, 'missing_ms': 0, 'up_s': 5, 'id': rid,
+                        'channels': channels, 'given': given, 'sync': 'resample', 'link_offset_ms': 100, 'settable': True}
+                box.sendto(b'aoimmersive-endpoint-1 ' + json.dumps(said).encode(), ('127.0.0.1', 5199))
+
+            def told():
+                try:
+                    msg = box.recvfrom(2000)[0]
+                except OSError:
+                    return None
+                return json.loads(msg[len(b'aoimmersive-set-1 '):]) if msg.startswith(b'aoimmersive-set-1 ') else None
+
+            says('new', '00000000000000aa', '')
+            says('four', '00000000000000bb', 'den', channels=4)
+            s = until(lambda s: s.get('new') and len(room(s, 'den')['endpoints']) == 1, path='/api/rooms')
+            n, r = s.get('new') or [{}], room(s, 'den')
+            four = next((e for e in r['endpoints'] if e.get('id') == '00000000000000bb'), {})
+            check('a receiver in no room is listed as new, with its id and its outputs',
+                  len(n) == 1 and n[0].get('id') == '00000000000000aa' and n[0].get('channels') == 2 and n[0].get('settable'), str(n))
+            check('one in a room says its buffer, its outputs and that it was given no speakers',
+                  four.get('link_offset_ms') == 100 and four.get('channels') == 4 and four.get('given') is False
+                  and four.get('outputs') == [], str(four))
+            check('and is proposed the first speakers of the room, for each of its outputs',
+                  r.get('proposed', {}).get('00000000000000bb') == ['L', 'R', 'C', 'LFE'] and r.get('warnings') == [], str(r))
+            code, _ = ask('/api/receiver', {'id': '00000000000000aa', 'room': 'den', 'label': 'front'})
+            m = told()
+            check('put in a room from the page: the receiver is told, with the buffer of those there',
+                  code == 200 and m and m.get('to') == '00000000000000aa' and m.get('room') == 'den' and m.get('label') == 'front'
+                  and m.get('link_offset_ms') == 100 and m.get('one_dac') is False, str(m))
+            told()                                 # the second copy
+            code, _ = ask('/api/receiver', {'id': '00000000000000bb', 'speakers': ['C', 'LFE', '-', 'Lss']})
+            m = told()
+            check('given its speakers, one output silent', code == 200 and m and m.get('speakers') == 'C,LFE,-,Lss', str(m))
+            told()
+            code, _ = ask('/api/identify', {'id': '00000000000000aa'})
+            m = told()
+            check('asked to sound', code == 200 and m and m.get('identify') is True and m.get('to') == '00000000000000aa', str(m))
+            check('a receiver that is not heard is refused, and so is a speaker named twice',
+                  ask('/api/receiver', {'id': '00000000000000cc', 'room': 'den'})[0] == 404
+                  and ask('/api/receiver', {'id': '00000000000000bb', 'speakers': ['C', 'C']})[0] == 400)
+            says('four', '00000000000000bb', 'den', 'L,R,-,C', channels=4, given=True)
+            says('two', '00000000000000dd', 'den', 'L,Lss', given=True)
+            s = until(lambda s: room(s, 'den').get('warnings'), path='/api/rooms')
+            check('a speaker that two receivers play is said', any(w.startswith('L is played by') for w in room(s, 'den').get('warnings', [])),
+                  str(room(s, 'den').get('warnings')))
+            box.close()
+
             announce('broken', 'L,R')
             until(lambda s: room(s, 'broken'), path='/api/rooms')
             ask('/api/room', {'name': 'broken', 'layout': 'stereo'})

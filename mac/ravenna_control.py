@@ -470,17 +470,24 @@ def fitting_layout(speakers):
 
 def rooms(cards, endpoints, ours=()):
     """The rooms: each of this Mac's with the receivers that play it and the speakers of its layout that none of
-    them plays, and each room that receivers ask for and this Mac does not have. As in player/ravenna_player.py.
+    them plays, each room that receivers ask for and this Mac does not have, and the receivers that are in no
+    room yet. As in player/ravenna_player.py, whose page shows them and sets receivers up, and with what that
+    says of a room of several receivers; a Mac differs in how it knows that a receiver is with another sender.
     A room is its receivers', and another sender may have it too: a receiver is in its room whichever of them it
     is with at the moment, and is with the one that plays (receiver/src/unicast.h)."""
-    out, others, wanted = [], [], collections.OrderedDict()
+    out, others, wanted, new = [], [], collections.OrderedDict(), []
     for c in cards:
         out.append({'name': c['name'], 'layout': c['layout'], 'speakers': LAYOUTS.get(c['layout']), 'endpoints': [], 'missing': [],
                     'findable': True})
     for e in sorted(endpoints, key=lambda e: (e['name'], e['dac'], e['address'])):
         shown = {k: e[k] for k in ('name', 'address', 'dac', 'receiving', 'rate', 'missing_ms', 'up_s', 'clock')}
+        # What a receiver says of itself for the page that sets it up; an older one says none of it.
+        shown.update({k: e.get(k, d) for k, d in (('link_offset_ms', 0), ('settable', False), ('id', ''), ('label', ''),
+                                                  ('sync', ''), ('channels', 0), ('given', False))})
         shown['asks'] = bool(e['sender'])
-        shown['speakers'] = [s for s in e['speakers'].split(',') if s]
+        # What is on each channel of its DAC, and of that the speakers.
+        shown['outputs'] = [s for s in e['speakers'].split(',') if s]
+        shown['speakers'] = [s for s in shown['outputs'] if s != '-']
         groups = []
         for g in e['groups'].split(','):
             try:
@@ -509,20 +516,29 @@ def rooms(cards, endpoints, ours=()):
             # A room that this Mac does not have: one to be made here, whether or not another sender has it.
             shown['elsewhere'] = bool(e['receiving'] or e['sender'])
             wanted.setdefault(e['card'].lower(), []).append(shown)
+        elif not groups and e.get('settable') and e.get('id'):
+            new.append(shown)           # in no room yet, and waiting to be put in one
         else:
             shown['room'] = e['card']
             others.append(shown)
     for r in out:
         played = {s for e in r['endpoints'] for s in e['speakers']}
         r['missing'] = [s for s in r['speakers'] or [] if s not in played] if r['endpoints'] else []
+        r['proposed'] = P.propose(r['speakers'], r['endpoints']) if r['speakers'] else {}
+        # Nothing to propose where each already plays just that: a box that has the whole room to itself.
+        plays = {e['id']: e['outputs'] + ['-'] * (e['channels'] - len(e['outputs'])) for e in r['endpoints']}
+        if all(plays.get(i) == want for i, want in r['proposed'].items()):
+            r['proposed'] = {}
     for name, waiting in wanted.items():
-        for e in waiting:
-            if not e['speakers']:
-                e['speakers'] = []
+        named = [s for e in waiting for s in e['speakers']]
+        # Receivers that name no speakers are offered the largest layout that their outputs can play.
         out.append({'name': name, 'layout': None, 'speakers': None, 'endpoints': waiting, 'missing': [], 'wanted': True,
-                    'findable': True, 'can_be_made': bool(ROOM_NAME.match(name)),
-                    'suggested': fitting_layout([s for e in waiting for s in e['speakers']])})
-    return {'rooms': out, 'others': others}
+                    'findable': True, 'can_be_made': bool(ROOM_NAME.match(name)), 'proposed': {},
+                    'suggested': fitting_layout(named) if named or not sum(e['channels'] for e in waiting)
+                    else P.holding_layout(sum(e['channels'] for e in waiting))})
+    for r in out:
+        r['warnings'] = P.warnings(r)
+    return {'rooms': out, 'others': others, 'new': new}
 
 
 class Handler(P.Handler):
