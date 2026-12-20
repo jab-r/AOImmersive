@@ -135,6 +135,7 @@ Its page is the one of the Linux web player, with the same program behind it; se
   It is not made without the click, so that a stray receiver cannot add sound devices to the Mac.
   Receivers are set up from here as on Linux: those in no room are listed as new, and each is given its room, the speaker on each output of its DAC, a name, and the room's buffer; see "Setting receivers up from the page" in [`player.md`](player.md).
   A new receiver that is put in a room of a new name makes that a room that receivers ask for, which is then made with the click.
+  **Buffer** under a room sets it for all the receivers of that room, as on Linux; `control_test.py` has the request through this Mac's page with a stand-in receiver, and it was not tried on a Mac with a real one or in a browser.
   How each receiver is doing stands with it there, as on Linux, and a receiver of a room that is heard no more is named; "This Mac" says the same of each room in a line: its receivers that are in trouble and why, or that there is none.
   Measured on this Mac with a receiver that played a tone into a loopback device: it said its counts from its start, the latest that a packet came once it played, and ten seconds later how far its DAC was from its time, by how much that varied, the correction and that it was in step.
   Not verified on a Mac: either page looked at in a browser with these, a receiver in trouble that is a real one and not the test's, and the figures of a receiver that plays to a real DAC.

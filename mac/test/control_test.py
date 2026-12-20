@@ -309,6 +309,12 @@ def main():
             code, _ = ask('/api/identify', {'id': '00000000000000aa'})
             m = told()
             check('asked to sound', code == 200 and m and m.get('identify') is True and m.get('to') == '00000000000000aa', str(m))
+            code, _ = ask('/api/buffer', {'room': 'den', 'ms': 200})
+            got = [told(), told(), told(), told()]
+            check('the buffer of a room is set from the rooms page: its receiver with an id is told by it',
+                  code == 200 and any(m and m.get('to') == '00000000000000bb' and m.get('link_offset_ms') == 200 for m in got), str(got))
+            check('a room that has no receiver to tell is refused, and so is a buffer that is not offered',
+                  ask('/api/buffer', {'room': 'nowhere', 'ms': 200})[0] == 409 and ask('/api/buffer', {'room': 'den', 'ms': 201})[0] == 400)
             check('a receiver that is not heard is refused, and so is a speaker named twice',
                   ask('/api/receiver', {'id': '00000000000000cc', 'room': 'den'})[0] == 404
                   and ask('/api/receiver', {'id': '00000000000000bb', 'speakers': ['C', 'C']})[0] == 400)
