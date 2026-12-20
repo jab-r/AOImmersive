@@ -260,6 +260,34 @@ def main():
           told and got == [b'aoimmersive-set-1 {"room":"den","speakers":"L,R,-","to":"id1"}'] * 2, str(got))
     check('and not one that takes nothing from a page, nor one that is not there', not eps.set('id2', {'room': 'den'}) and not eps.set('', {})
           and not eps.set('id9', {'room': 'den'}))
+    # The buffer of any room, from the Rooms tab: to each receiver of it by its id, to one of before by its room.
+    eps.seen.clear()
+    for i, e in enumerate([box(1, 2, card='Cinema', address='127.0.0.1', port=box_port),
+                           box(2, 2, card='cinema', address='127.0.0.1', port=box_port, settable=False),
+                           box(3, 2, card='lounge', address='127.0.0.1', port=box_port),
+                           said(card='cinema', name='old', settable=True, address='127.0.0.1', port=box_port),
+                           box(4, 2, card='', groups='239.69.5.12', sender='', address='127.0.0.1', port=box_port)]):
+        e['heard'] = time.monotonic()
+        eps.seen[i] = e
+    cards, rp.sound_cards = rp.sound_cards, lambda: big
+    told, got = rp.set_buffer(eps, 'cinema', 200), set()
+    try:
+        while True:
+            got.add(box_sock.recv(2000))
+    except OSError:
+        pass
+    check('the buffer of a room is told to each of its receivers that takes one, also one of groups and one of before',
+          told == 3 and got == {b'aoimmersive-set-1 {"link_offset_ms":200,"to":"id1"}', b'aoimmersive-set-1 {"link_offset_ms":200,"to":"id4"}',
+                                b'aoimmersive-set-1 {"card":"cinema","link_offset_ms":200}'}, '%d %s' % (told, got))
+    told, got = rp.set_buffer(eps, 'lounge', 500), set()
+    try:
+        while True:
+            got.add(box_sock.recv(2000))
+    except OSError:
+        pass
+    check('and that of a room that is not on this sender yet', told == 1 and got == {b'aoimmersive-set-1 {"link_offset_ms":500,"to":"id3"}'}, str(got))
+    check('and to nobody in a room that there is not', rp.set_buffer(eps, 'attic', 500) == 0)
+    rp.sound_cards = cards
     # The headroom of a mix, said to each card's sender in a file.
     rp.LEVEL_DIR = os.path.join(tmp, 'run')
     os.mkdir(rp.LEVEL_DIR)
@@ -400,6 +428,8 @@ def main():
               and post('room', {'name': 'x; rm -rf /', 'layout': 'stereo'})[0] == 400
               and post('room', {'name': 'testkitchen', 'layout': '--help'})[0] == 400 and len(asked) == n)
 
+        check('nor for a room without receivers', post('buffer', {'ms': 300, 'room': 'nowhere'})[0] == 409
+              and post('buffer', {'ms': 301, 'room': 'nowhere'})[0] == 400)
         check('no buffer without a card to set it for', post('buffer', {'ms': 300})[0] == 400
               and post('buffer', {'ms': 301})[0] == 400 and post('buffer', {'ms': True})[0] == 400
               and get('/api/state')[1]['buffer'] == {'ms': None, 'can': False})
