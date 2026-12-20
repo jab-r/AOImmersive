@@ -133,6 +133,8 @@ Its page is the one of the Linux web player, with the same program behind it; se
 - **Rooms**: each with its receivers and the speakers nobody plays.
   A room's name is its receivers' to give, and the page has no field for one: a receiver started with `ravenna-rx --room den --speakers L,R` says so on the network, the page lists the room with the smallest layout that has its receivers' speakers, and makes it with one click: the sound device, and its sender.
   It is not made without the click, so that a stray receiver cannot add sound devices to the Mac.
+  Receivers are set up from here as on Linux: those in no room are listed as new, and each is given its room, the speaker on each output of its DAC, a name, and the room's buffer; see "Setting receivers up from the page" in [`player.md`](player.md).
+  A new receiver that is put in a room of a new name makes that a room that receivers ask for, which is then made with the click.
 
 Each room has one source, chosen at "Source" beside "Plays to", or beside the room on "This Mac":
 
@@ -167,6 +169,7 @@ It answers only on the Mac itself.
 What is chosen is kept in `~/Library/Application Support/AOImmersive`.
 It needs only the Python 3 that comes with Xcode's command line tools, and `ravenna-play` and `sound-devices` of `mac/build`.
 It does not start itself at login, so the senders run only while it does, and it does not start receivers.
+A receiver on the Mac itself is set up from the page if it was started with `--settings FILE`; with `--dac auto` it takes a real sound device and not one of the rooms, see "On a Mac" in [`receiver.md`](receiver.md).
 
 How the files get to the sender: `ravenna-tx --play-socket PATH` listens at a socket for a player, which names the files one at a time and is told where it is in them (`sender/src/play_queue.hpp`).
 `mac/build/ravenna-play` is that player for the page, called as the `ravenna-play` of Linux is.

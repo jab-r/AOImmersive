@@ -610,6 +610,9 @@ receiver/build/ravenna-rx --iface en0 --group 239.69.1.10,239.69.1.11 \
 
 `--dac` is the name of an output device as Audio MIDI Setup shows it, its UID, or `default`.
 A name that does not exist gets the list of those that do.
+`--dac auto` is for a receiver that is set up from a sender's page: the device the system plays to, if it is hardware.
+If it is not, a USB device is taken, or else another real one: the system of a Mac that is also a sender often plays to one of its rooms (see "Rooms as sound devices" in [`mac-sender.md`](mac-sender.md)), and a receiver that played there would send its room what it plays.
+The receiver is then known by that device's name, as it is on Linux.
 
 A room is found by its name there too, and the Mac's receivers are listed with the others; see "A room by its name" and "Seeing the receivers":
 
@@ -729,7 +732,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | Option | Meaning |
 |---|---|
 | `--iface` | Interface the stream arrives on. |
-| `--dac` | ALSA playback device; on macOS see "On a Mac". `auto` takes the only USB sound card, or else the first card that is not a screen's or a sender's; on a Mac, the device the system plays to. It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
+| `--dac` | ALSA playback device; on macOS see "On a Mac". `auto` takes the only USB sound card, or else the first card that is not a screen's or a sender's; on a Mac, the device the system plays to if that is hardware, else a USB device, see "On a Mac". It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
 | `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
 | `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
 | `--room`, `--card` | The room to play: a sound card of the sender, by its name. Without `--from` it is looked for on this network; with `--iface` its streams are then listened for, without it the sender is asked for a copy. With `--from`: the card of that sender; without it and `--group`, what is sent at port 5104 is played. |
@@ -872,7 +875,9 @@ Tested on a Linux PC, into devices that play nothing:
 - A file with a speaker that the room does not have, and with more speakers than the DAC has channels.
 - In `make check`: the message and the id (`watch-test`), the channels (`find-card-test` in `sender`).
 
-Not tested: two real DACs of eight channels, sound through a silent channel on a real DAC, DSD with silent channels, and any of this on a Mac.
+On a MacBook Pro, into a loopback device of 16 channels (BlackHole) that was recorded: a receiver given `-,L,-,R` and the ten other speakers of 7.1.4, then two silent channels, played a file of twelve tones, each on the channel of its speaker at the level of the file, with the four silent channels at zero.
+
+Not tested: two real DACs of eight channels, sound through a silent channel on a real DAC, and DSD with silent channels.
 
 ## A receiver that is set up from a sender's page
 
@@ -919,7 +924,9 @@ Asked to sound while it waited, it played the tone at −30.0 dB on each of thre
 `--dac auto` took the onboard sound of a PC that also has a graphics card's and three senders' cards.
 In `make check`: the messages (`watch-test`).
 
-Not tested: `install-rx.sh --shipped` and its service, `--dac auto` with a USB DAC, the tone through a real DAC, and any of this on a Mac.
+On a MacBook Pro whose system played to a room of its own sender: `--dac auto` took the USB DAC; a receiver started with `--dac` and `--settings` alone announced itself in no room with its id and its 16 channels, was named, put in a room and given speakers from the Mac's page, each kept in its file; and asked to sound, it played the tone at −30.0 dB on each channel of the loopback device in turn, for those of the 16 that the recording was long enough for.
+
+Not tested: `install-rx.sh --shipped` and its service, `--dac auto` with a USB DAC on Linux, and the tone through a real DAC.
 
 ## Behaviour worth knowing
 

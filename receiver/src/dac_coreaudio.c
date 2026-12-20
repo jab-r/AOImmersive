@@ -148,11 +148,49 @@ int dac_probe(const char *name)
     return find(name, 1) ? 0 : -1;
 }
 
+/* What kind of device it is, for dac_auto(): 2 on USB, 1 another real one,
+ * 0 none that a receiver should take by itself. A room of this Mac's sender
+ * (mac/vad) is a sound device too, and the system may well play to it: a
+ * receiver that played there would send its room what it plays. The same
+ * goes for other devices that are no hardware. */
+static int real(AudioObjectID dev)
+{
+    char uid[256];
+    UInt32 how = 0;
+    if (out_channels(dev) == 0) return 0;
+    text(dev, kAudioDevicePropertyDeviceUID, uid, sizeof(uid));
+    if (strncmp(uid, "AOImmersive:", 12) == 0) return 0;
+    if (get(dev, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, sizeof(how), &how) != noErr) return 0;
+    if (how == kAudioDeviceTransportTypeVirtual || how == kAudioDeviceTransportTypeAggregate
+        || how == kAudioDeviceTransportTypeUnknown) return 0;
+    return how == kAudioDeviceTransportTypeUSB ? 2 : 1;
+}
+
 int dac_auto(char *out, size_t len)
 {
-    /* The one that the system plays to. */
-    snprintf(out, len, "default");
-    return find(out, 0) ? 0 : -1;
+    /* The one that the system plays to, if it is a real one; else a USB
+     * device, else another real one. By its name, of which the receiver's
+     * id is made. */
+    AudioObjectID dev = find("default", 0);
+    if (!dev || !real(dev)) {
+        UInt32 n;
+        AudioObjectID *all = get_list(kAudioObjectSystemObject, kAudioHardwarePropertyDevices,
+                                      kAudioObjectPropertyScopeGlobal, &n);
+        const UInt32 count = all ? n / (UInt32)sizeof(*all) : 0;
+        int best = 0;
+        dev = 0;
+        for (UInt32 i = 0; i < count; i++) {
+            const int kind = real(all[i]);
+            if (kind > best) {
+                best = kind;
+                dev = all[i];
+            }
+        }
+        free(all);
+    }
+    if (!dev) return -1;
+    text(dev, kAudioObjectPropertyName, out, len);
+    return out[0] ? 0 : -1;
 }
 
 int dac_channels(const char *name)
