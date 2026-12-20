@@ -9,6 +9,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -106,6 +107,9 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     size_t at = (size_t)snprintf(out, DISCOVER_MAX, "%s {\"receiving\":%s,\"rate\":%d,\"missing_ms\":%llu,\"up_s\":%llu",
                                  ENDPOINT_WORD, e->receiving ? "true" : "false", e->rate_hz,
                                  (unsigned long long)e->missing_ms, (unsigned long long)e->up_s);
+    if (e->link_offset_ms > 0.0)
+        at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"link_offset_ms\":%.6g,\"settable\":%s",
+                               e->link_offset_ms, e->settable ? "true" : "false");
     at = put_text(out, at, "name", e->name);
     at = put_text(out, at, "dac", e->dac);
     at = put_text(out, at, "card", e->card);
@@ -116,6 +120,53 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     out[at++] = '}';
     out[at] = 0;
     return at;
+}
+
+/* The value of "key" in a flat JSON object, after its colon and any spaces. */
+static const char *value_of(const char *text, const char *key)
+{
+    char want[40];
+    snprintf(want, sizeof(want), "\"%s\"", key);
+    const char *at = strstr(text, want);
+    if (!at) return NULL;
+    at += strlen(want);
+    while (*at == ' ') at++;
+    if (*at++ != ':') return NULL;
+    while (*at == ' ') at++;
+    return at;
+}
+
+double set_get(const char *msg, size_t len, const char *card)
+{
+    const size_t word = strlen(SET_WORD), name = strlen(card);
+    char text[DISCOVER_MAX + 1];
+    if (len <= word || len > DISCOVER_MAX || memcmp(msg, SET_WORD, word) != 0 || !name) return 0.0;
+    memcpy(text, msg + word, len - word);
+    text[len - word] = 0;
+    /* Names of rooms hold nothing that JSON would write otherwise. */
+    const char *room = value_of(text, "card"), *at = value_of(text, "link_offset_ms");
+    if (!room || !at || room[0] != '"' || strncmp(room + 1, card, name) != 0 || room[1 + name] != '"') return 0.0;
+    char *end;
+    const double ms = strtod(at, &end);
+    if (end == at || !(ms >= 0.25 && ms <= 1000.0)) return 0.0;
+    return ms;
+}
+
+/* Is `other` on a network that this machine is on? */
+static int near(struct in_addr other)
+{
+    struct ifaddrs *all = NULL;
+    int same = 0;
+    if (getifaddrs(&all) != 0) return 0;
+    for (const struct ifaddrs *a = all; a && !same; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !a->ifa_netmask) continue;
+        if (!(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK)) continue;
+        const uint32_t mine = ((const struct sockaddr_in *)(const void *)a->ifa_addr)->sin_addr.s_addr;
+        const uint32_t mask = ((const struct sockaddr_in *)(const void *)a->ifa_netmask)->sin_addr.s_addr;
+        same = (mine & mask) == (other.s_addr & mask);
+    }
+    freeifaddrs(all);
+    return same;
 }
 
 /* ---- The thread that says it ------------------------------------------ */
@@ -134,6 +185,7 @@ static struct {
     _Atomic uint64_t turns;            /* of the loop that is watched */
     _Atomic uint64_t limit_ns;         /* 0: not watched */
     void             (*stuck)(double);
+    void             (*_Atomic set)(double);
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 static const char *const clocks[] = { "", "PTP", "sender", "arrival", "PTP, held" };
@@ -170,6 +222,22 @@ static void *say(void *arg)
             const struct timespec nap = { 0, (long)nap_ns };
             const uint64_t before = mono_ns();
             nanosleep(&nap, NULL);
+            /* Answers to what was said come to the same socket. */
+            void (*const set)(double) = atomic_load(&g.set);
+            for (int k = 0; set && k < 8; k++) {
+                char msg[DISCOVER_MAX + 1];
+                struct sockaddr_in who;
+                socklen_t wlen = sizeof(who);
+                const ssize_t n = recvfrom(g.fd, msg, sizeof(msg), MSG_DONTWAIT, (struct sockaddr *)&who, &wlen);
+                if (n <= 0) break;
+                if (who.sin_family != AF_INET || !near(who.sin_addr)) continue;
+                /* Each change starts the receiver again: not more often than this. */
+                if (mono_ns() - g.start_ns < SET_EVERY_NS) continue;
+                pthread_mutex_lock(&g.lock);
+                const double ms = set_get(msg, (size_t)n, g.fixed.card);
+                pthread_mutex_unlock(&g.lock);
+                if (ms > 0.0) set(ms);
+            }
             /* The loop is stuck for as long as this thread ran and saw no
              * turn of it. A nap that took far longer than it should was the
              * machine asleep, or this thread kept waiting: not counted. */
@@ -215,6 +283,11 @@ void announce_watch(double limit_s, void (*stuck)(double s))
 {
     g.stuck = stuck;
     atomic_store(&g.limit_ns, stuck ? (uint64_t)(limit_s * 1e9) : 0);
+}
+
+void announce_settable(void (*set)(double ms))
+{
+    atomic_store(&g.set, set);
 }
 
 void announce_text(const struct endpoint *e)

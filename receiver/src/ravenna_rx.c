@@ -162,6 +162,42 @@ static uint64_t mono_now_ns(void)
  * it holds is given back by the system, but a clock part that it steered is
  * left where it was until the new start takes it over. */
 #define STUCK_S 30.0
+
+/* --settings FILE: the link offset that a sender's page has set is kept there
+ * and goes before the one of the command line, so that it stays over a new
+ * start. The file is one line, link_offset_ms=N. */
+static const char *g_settings;
+static double g_offset_ms;                 /* the one in use, as asked for */
+static volatile sig_atomic_t g_set;        /* another was set: start again with it */
+
+static double settings_read(const char *file)
+{
+    FILE *f = fopen(file, "r");
+    double ms = 0.0;
+    if (!f) return 0.0;
+    if (fscanf(f, "link_offset_ms=%lf", &ms) != 1 || !(ms >= 0.25 && ms <= 1000.0)) ms = 0.0;
+    fclose(f);
+    return ms;
+}
+
+/* Called from the thread that announces, see announce_settable(). */
+static void set_offset(double ms)
+{
+    if (fabs(ms - g_offset_ms) < 1e-6) return;
+    char tmp[1024];
+    if (snprintf(tmp, sizeof(tmp), "%s.new", g_settings) >= (int)sizeof(tmp)) return;
+    FILE *f = fopen(tmp, "w");
+    const int ok = f && fprintf(f, "link_offset_ms=%.6g\n", ms) > 0;
+    if ((f && fclose(f) != 0) || !ok || rename(tmp, g_settings) != 0) {
+        fprintf(stderr, "ravenna-rx: a link offset of %.6g ms was set from a sender's page, but %s cannot be "
+                        "written (%s); staying at %.6g ms\n", ms, g_settings, strerror(errno), g_offset_ms);
+        return;
+    }
+    fprintf(stderr, "ravenna-rx: a link offset of %.6g ms was set from a sender's page (it was %.6g ms); kept in %s; "
+                    "starting again with it\n", ms, g_offset_ms, g_settings);
+    g_offset_ms = ms;
+    g_set = 1;
+}
 static char **g_argv;
 
 static void stuck(double s)
@@ -280,6 +316,8 @@ static void usage(const char *prog)
         "                       for DSD64. With --sync resample the DSD is decoded,\n"
         "                       interpolated and re-modulated; with --sync none it\n"
         "                       reaches the DAC bit for bit\n"
+        "  --settings FILE      let a sender's page set the link offset of the room:\n"
+        "                       it is kept in FILE and goes before --link-offset-ms\n"
         "  --no-conceal         play a lost packet as silence. Otherwise the sound\n"
         "                       before it is carried on through the gap, for up to\n"
         "                       10 ms, so that the loss does not click; see conceal.h\n"
@@ -748,6 +786,7 @@ int main(int argc, char **argv)
         { "skew-ms",        required_argument, 0, 1016 },
         { "single",         no_argument,       0, 1017 },
         { "no-conceal",     no_argument,       0, 1019 },
+        { "settings",       required_argument, 0, 1020 },
         { "asking",         no_argument,       0, 1018 },    /* by itself: see NOT_HERE_NS */
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
@@ -801,6 +840,7 @@ int main(int argc, char **argv)
         case 1016: skew_ms = atof(optarg); break;
         case 1017: single = 1; break;
         case 1019: bridge = 0; break;
+        case 1020: g_settings = optarg; break;
         case 1008:
             clock_given = 1;
             if (strcmp(optarg, "auto") == 0) clock_mode = CLOCK_AUTO;
@@ -846,6 +886,14 @@ int main(int argc, char **argv)
     if ((from.find.card || from.speakers) && (group_s || (!from.host && !from.find.card))) {
         fprintf(stderr, "ravenna-rx: --room and --speakers go instead of --group, and --speakers with --room or --from\n");
         return 2;
+    }
+    if (g_settings) {
+        const double kept = settings_read(g_settings);
+        if (kept > 0.0) {
+            fprintf(stderr, "ravenna-rx: the link offset is %.6g ms, as set from a sender's page (%s)\n", kept, g_settings);
+            link_offset_ms = kept;
+            if (latency_us && kept * 1000.0 > (double)latency_us) latency_us = 0;    /* as much as it needs */
+        }
     }
     if (one_dac) {
         if (sync_given || dop) {
@@ -898,6 +946,9 @@ int main(int argc, char **argv)
     snprintf(me.dac, sizeof(me.dac), "%s", dac);
     snprintf(me.card, sizeof(me.card), "%s", card_name(&from));
     snprintf(me.speakers, sizeof(me.speakers), "%s", from.speakers ? from.speakers : "");
+    me.link_offset_ms = g_offset_ms = link_offset_ms;
+    me.settable = g_settings != NULL;
+    if (g_settings) announce_settable(set_offset);
     if (announce_start(&me) != 0) perror("ravenna-rx: cannot say that it is here (continuing)");
     g_argv = argv;
     announce_watch(STUCK_S, stuck);
@@ -1226,6 +1277,10 @@ int main(int argc, char **argv)
     }
 
     while (!g_stop) {
+        if (g_set) {
+            again = 1;
+            break;
+        }
         rx_clock_tick(&clock, mono_now_ns());
         announce_state(rate_ok ? rate_hz : 0, rate_hz > 0 ? lost_frames * 1000u / (uint64_t)rate_hz : 0,
                        clock.source == RX_CLOCK_PTP ? "PTP" : clock.source == RX_CLOCK_SENDER ? "sender"
@@ -1280,6 +1335,8 @@ int main(int argc, char **argv)
                 if (asked_ms > half_ms)
                     fprintf(stderr, "ravenna-rx: the DAC's buffer is short at this rate; "
                                     "the link offset is %.0f ms\n", link_offset_ms);
+                me.link_offset_ms = link_offset_ms;
+                announce_text(&me);
             }
             join_destroy(join);
             join = join_create(streams, channels / streams, rate_hz, hold_ns, (uint64_t)link_ns);

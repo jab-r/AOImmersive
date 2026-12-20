@@ -60,7 +60,19 @@ struct endpoint {
     uint64_t missing_ms;       /* audio that did not arrive, since it started */
     uint64_t up_s;
     char clock[16];            /* "PTP", "sender", "arrival" or "" */
+    double link_offset_ms;     /* the delay it plays with; 0 if not known yet */
+    int  settable;             /* it takes SET_WORD messages and keeps what they say */
 };
+
+/* Sent to the address and port that a receiver's line came from:
+ *   aoimmersive-set-1 {"card":"desk","link_offset_ms":500}
+ * A receiver of that room which was started with a file to keep it in takes
+ * the delay as its own from then on. Only from its own network. */
+#define SET_WORD          "aoimmersive-set-1 "
+#define SET_EVERY_NS      3000000000ull        /* a receiver takes none sooner after its start */
+
+/* What such a message asks, or 0 if it is none, or not for `card`. */
+double set_get(const char *msg, size_t len, const char *card);
 
 /* The line for it. Returns its length, at most DISCOVER_MAX. */
 size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
@@ -71,6 +83,9 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
  * next to nothing. Returns 0, or -1 if it cannot. */
 int announce_start(const struct endpoint *e);
 void announce_text(const struct endpoint *e);
+/* From now on a SET_WORD message for this receiver's room calls set(ms),
+ * from the thread that announces. */
+void announce_settable(void (*set)(double ms));
 void announce_packet(uint64_t mono_ns);        /* one arrived, by CLOCK_MONOTONIC_RAW */
 void announce_state(int rate_hz, uint64_t missing_ms, const char *clock);
 void announce_stop(void);

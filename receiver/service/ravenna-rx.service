@@ -10,10 +10,11 @@ StartLimitIntervalSec=0
 
 [Service]
 EnvironmentFile=/etc/aoimmersive/ravenna-rx.conf
-ExecStart=/usr/local/bin/ravenna-rx --iface ${IFACE} --rt-prio 60 $RX_OPTIONS
+ExecStart=/usr/local/bin/ravenna-rx --iface ${IFACE} --rt-prio 60 --settings /var/lib/aoimmersive-rx/settings $RX_OPTIONS
 Restart=always
 RestartSec=2
 DynamicUser=yes
+StateDirectory=aoimmersive-rx
 SupplementaryGroups=audio
 AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK
 CapabilityBoundingSet=CAP_SYS_NICE CAP_IPC_LOCK
