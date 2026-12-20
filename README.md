@@ -33,6 +33,22 @@ It holds these:
 
 The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7.1.6 (14 channels) and 9.1.6 (16 channels), in a home listening room.
 
+## Networks as homes have them
+
+AES67 was made for networks in which every switch keeps PTP time.
+Homes have switches without PTP, and Wi-Fi, and this project is meant to work there: less than ideal hardware should cost delay and some precision, not dropouts.
+
+- **A receiver uses the best time it can get**, and says on the page which: PTP where the network carries it; the sender's time, asked from the sender, where it does not; and what it had last when PTP is heard no more.
+  On a wire without PTP that was measured at under 0.1 ms from a receiver on PTP; on Wi-Fi it is about 1 ms at worst, partly by measurement and partly by estimate.
+- **On Wi-Fi a receiver asks the sender for its own copy of the streams.**
+  Access points send multicast slowly and do not repeat what was lost: on one ordinary network 79 % of multicast audio packets were lost, and none of 360,000 that were addressed to one box, though some came 70 ms late.
+- **The buffer is a room's setting**, from 50 ms to 1 s, changed on the page: longer rides out a slow network.
+- **Short losses are bridged**, so that they do not click, and the page says how much was lost and how late packets come.
+- **`tools/network_check.py`** measures on any machine what a network does: PTP accuracy, packet timing and what it drops.
+
+A millisecond is what 34 cm of distance to a speaker makes, so speakers that form a stereo image belong on the same box or on a wire.
+See "When the hardware falls short" in [`docs/receiver.md`](docs/receiver.md).
+
 ## Status
 
 Each document says in detail what has been checked and what has not; in short, as of December 2026:
@@ -56,8 +72,6 @@ Each document says in detail what has been checked and what has not; in short, a
   The receiver's resampler and servo are tested and measured as algorithms (`cd receiver && make check`).
 - **The driver.**
   The kernel module's integration was written from the upstream sources and documentation at a pinned commit and built through DKMS in Debian and Ubuntu containers; [`docs/driver.md`](docs/driver.md) lists the on-target checks to run first.
-
-It is meant to keep playing on lesser hardware, with more delay and looser timing rather than dropouts; see "When the hardware falls short" in [`docs/receiver.md`](docs/receiver.md).
 
 ## Layout
 
