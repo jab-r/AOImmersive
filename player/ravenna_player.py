@@ -35,6 +35,9 @@ DISCOVER_PORT = int(os.environ.get('RAVENNA_DISCOVER_PORT', '5100'))
 DISCOVER_GROUP = '239.69.0.1'
 ENDPOINT_WORD = b'aoimmersive-endpoint-1 '
 ENDPOINT_GONE_S = 7.0
+HEALTH_OVER_S = 600.0         # how a receiver is doing is said of this long
+HEALTH_EVERY_S = 5.0          # and remembered this often
+LOST_FOR_S = 3600.0           # a receiver that is heard no more is still named for this long
 SET_WORD = b'aoimmersive-set-1 '
 BUFFERS = (50, 100, 200, 300, 500, 750, 1000)        # ms of link offset that the page offers
 ORDER = ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Lw', 'Rw', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
@@ -488,6 +491,8 @@ class Endpoints:
     def __init__(self):
         self.lock = threading.Lock()
         self.seen = collections.OrderedDict()      # (address, name, DAC) -> what it said last
+        self.past = {}                             # the same -> what it counted, over HEALTH_OVER_S
+        self.lost = collections.OrderedDict()      # id -> a receiver that was in a room and is heard no more
         self.why = ''
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -527,12 +532,30 @@ class Endpoints:
                     e[key] = int(said.get(key, 0))
                 e['link_offset_ms'] = float(said.get('link_offset_ms', 0))
                 e['settable'] = said.get('settable') is True
+                # How it is doing: only what it says, and a receiver of before says none of it.
+                for key in ('underruns', 'restarts', 'mended_ms'):
+                    if key in said:
+                        e[key] = max(int(said[key]), 0)
+                for key in ('late_ms', 'err_us', 'jitter_us', 'trim_ppm'):
+                    if key in said:
+                        e[key] = float(said[key])
+                        if e[key] != e[key] or abs(e[key]) > 1e9:
+                            raise ValueError
+                if 'locked' in said:
+                    e['locked'] = said['locked'] is True
             except (ValueError, TypeError, AttributeError):
                 continue
             with self.lock:
-                self.seen[(address, e['name'], e['dac'])] = e
+                key = (address, e['name'], e['dac'])
+                self.seen[key] = e
                 while len(self.seen) > 200:
-                    self.seen.popitem(last=False)
+                    self.past.pop(self.seen.popitem(last=False)[0], None)
+                self.lost.pop(e['id'], None)
+                past = self.past.setdefault(key, collections.deque())
+                if not past or e['heard'] - past[-1]['heard'] >= HEALTH_EVERY_S or e['up_s'] < past[-1]['up_s']:
+                    past.append({k: e.get(k, 0) for k in ('heard', 'up_s', 'missing_ms', 'mended_ms', 'underruns', 'restarts')})
+                while past[0]['heard'] < e['heard'] - HEALTH_OVER_S:
+                    past.popleft()
 
     def set_offset(self, card, ms):
         """Tell the receivers of the room, each where its own line came from. A receiver keeps the
@@ -563,15 +586,102 @@ class Endpoints:
     def now(self):
         with self.lock:
             for key in [k for k, e in self.seen.items() if time.monotonic() - e['heard'] > ENDPOINT_GONE_S]:
-                del self.seen[key]
+                e = self.seen.pop(key)
+                self.past.pop(key, None)
+                # One that was in a room is missed there; heard from another address it is not gone.
+                if e.get('id') and e['card'] and not any(o.get('id') == e['id'] for o in self.seen.values()):
+                    self.lost[e['id']] = e
+                    while len(self.lost) > 100:
+                        self.lost.popitem(last=False)
+            for rid in [i for i, e in self.lost.items() if time.monotonic() - e['heard'] > LOST_FOR_S]:
+                del self.lost[rid]
             # A machine on two networks is heard from both of its addresses: once is enough.
             out, ids = [], set()
             for e in self.seen.values():
                 if e.get('id') and e['id'] in ids:
                     continue
                 ids.add(e.get('id'))
-                out.append(dict(e))
+                out.append(dict(e, health=health(e, self.past.get((e['address'], e['name'], e['dac']), ()))))
             return out
+
+    def gone(self):
+        """The receivers that were in a room and are heard no more: which, of which room, and for how long."""
+        self.now()
+        with self.lock:
+            return [{'id': e['id'], 'name': e['name'], 'label': e.get('label', ''), 'room': e['card'],
+                     'for_s': int(time.monotonic() - e['heard'])} for e in self.lost.values()]
+
+    def forget(self, rid):
+        with self.lock:
+            return self.lost.pop(rid, None) is not None
+
+
+def grew(past, key):
+    """By how much a count that a receiver keeps since its start grew over `past`. One that started again
+    counts from nothing."""
+    total = 0
+    for a, b in zip(past, list(past)[1:]):
+        total += b[key] - a[key] if b['up_s'] >= a['up_s'] and b[key] >= a[key] else b[key]
+    return total
+
+
+def a_while(ms):
+    return '%.1f s' % (ms / 1000.0) if ms >= 1000 else '%d ms' % ms
+
+
+def health(e, past):
+    """How a receiver is doing, from what it says (receiver/src/discover.h) and what it counted of late:
+    'good', 'warn' or 'bad', why in words, and the figures."""
+    past = list(past)
+    over = past[-1]['heard'] - past[0]['heard'] if past else 0.0
+    of_late = {k: grew(past, k) for k in ('missing_ms', 'mended_ms', 'underruns', 'restarts')}
+    of_late['starts'] = sum(1 for a, b in zip(past, past[1:]) if b['up_s'] < a['up_s'])
+    of_late['over_s'] = int(over)
+    since = 'in the last %d minutes' % round(over / 60) if over >= 90 else 'in the last minute' if over >= 45 else 'just now'
+    says, bad = [], False
+    silent = of_late['missing_ms'] - min(of_late['mended_ms'], of_late['missing_ms'])
+    if of_late['missing_ms']:
+        says.append('%s of audio did not arrive %s%s.' % (
+            a_while(of_late['missing_ms']), since,
+            '' if not of_late['mended_ms'] else ', all of it bridged' if not silent else
+            ', %s of it bridged' % a_while(of_late['mended_ms'])))
+        bad = bad or silent >= 1000
+    if of_late['underruns']:
+        n = of_late['underruns']
+        says.append('Its DAC ran out of audio %s %s.' % ('once' if n == 1 else '%d times' % n, since))
+        bad = bad or n >= 3
+    if of_late['restarts']:
+        n = of_late['restarts']
+        says.append('It lost its place and began again %s %s.' % ('once' if n == 1 else '%d times' % n, since))
+        bad = bad or n >= 3
+    if of_late['starts'] >= 2:           # once is what a change of its settings does
+        says.append('It started again %d times %s.' % (of_late['starts'], since))
+        bad = bad or of_late['starts'] >= 4
+    buffer = e.get('link_offset_ms') or 0
+    if e.get('receiving') and buffer and e.get('late_ms', 0) > 0.75 * buffer:
+        says.append('Packets come up to %.0f ms late, of %g ms of buffer: a larger buffer would help.' % (e['late_ms'], buffer))
+    if e.get('clock') == 'PTP, held':
+        says.append('It hears the PTP clock no more and keeps the time it had.')
+    if e.get('receiving') and e.get('sync') in ('resample', 'clock') and 'err_us' in e and not e.get('locked') \
+            and abs(e['err_us']) >= 1000 and e.get('up_s', 0) >= 60:
+        says.append('Its DAC is %.1f ms from where it should be, and not yet in step.' % (abs(e['err_us']) / 1000.0))
+    out = {'state': 'bad' if bad else 'warn' if says else 'good', 'says': says, 'of_late': of_late}
+    out.update({k: e[k] for k in ('underruns', 'restarts', 'mended_ms', 'late_ms', 'err_us', 'jitter_us', 'trim_ppm', 'locked')
+                if k in e})
+    return out
+
+
+def add_health(shown, endpoints, gone):
+    """Into what rooms() made: with each receiver how it is doing, and with each room those of it that are
+    heard no more."""
+    by = {(e['address'], e['name'], e['dac']): e.get('health') for e in endpoints}
+    lists = [r['endpoints'] for r in shown['rooms']] + [shown.get('others', []), shown.get('new', [])]
+    for e in (e for es in lists for e in es):
+        e['health'] = by.get((e['address'], e['name'], e['dac']))
+    here = {e.get('id') for es in lists for e in es}
+    for r in shown['rooms']:
+        r['gone'] = [g for g in gone if g['room'].lower() == r['name'].lower() and g['id'] not in here]
+    return shown
 
 
 def buffer_of(card, endpoints):
@@ -1192,7 +1302,8 @@ class Handler(BaseHTTPRequestHandler):
             have = q.get('have', [''])[0]
             self.answer(200, self.state(int(have) if have.isdigit() else -1))
         elif url.path == '/api/rooms':
-            shown = rooms(sound_cards(), self.server.endpoints.now())
+            heard = self.server.endpoints.now()
+            shown = add_health(rooms(sound_cards(), heard), heard, self.server.endpoints.gone())
             shown['why'] = self.server.endpoints.why
             shown['can_make'] = os.path.exists(HELPER)
             self.answer(200, shown)
@@ -1333,6 +1444,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not tell:
                     raise ValueError
                 eps.set(rid, tell)
+            elif what == '/api/forget':
+                if not self.server.endpoints.forget(str(ask['id'])):
+                    self.refuse(404, 'no such receiver is missed')
+                    return
             elif what == '/api/room':
                 name, layout = str(ask['name']), str(ask['layout'])
                 if not ROOM_NAME.match(name) or layout not in LAYOUTS:

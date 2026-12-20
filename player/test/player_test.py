@@ -100,6 +100,7 @@ def main():
     box.settimeout(1)
     eps = rp.Endpoints.__new__(rp.Endpoints)
     eps.lock, eps.seen, eps.sock = threading.Lock(), collections.OrderedDict(), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    eps.past, eps.lost = {}, collections.OrderedDict()
     for i, e in enumerate([said(card='den', settable=True, address='127.0.0.1', port=box.getsockname()[1]),
                            said(card='den', name='fixed', address='127.0.0.1', port=box.getsockname()[1]),
                            said(card='attic', name='other', settable=True, address='127.0.0.1', port=box.getsockname()[1])]):
@@ -185,6 +186,55 @@ def main():
           and 'L and R (left, box2)' in w and 'Lss and Rss (left, box2)' in w and len(r['warnings']) == 4, str(r['warnings']))
     r = rp.rooms(big, [box(1, 2, card='cinema', speakers='L,R', given=True, sync='none')])['rooms'][0]
     check('and a box alone in its room nothing', r['warnings'] == [])
+    # How a receiver is doing: from what it says now and what it counted of late.
+    def then(t, up=None, **k):
+        return dict({'heard': float(t), 'up_s': t if up is None else up, 'missing_ms': 0, 'mended_ms': 0, 'underruns': 0, 'restarts': 0}, **k)
+    fine = said(link_offset_ms=300.0, sync='resample', late_ms=40.0, err_us=-30.0, jitter_us=8.0, trim_ppm=-3.2, locked=True,
+                underruns=2, restarts=0, mended_ms=0, missing_ms=10, up_s=900)
+    h = rp.health(fine, [then(t, missing_ms=10, underruns=2) for t in range(300, 900, 5)])
+    check('a receiver that lost nothing of late is well, whatever it lost before',
+          h['state'] == 'good' and h['says'] == [] and h['of_late']['underruns'] == 0 and h['underruns'] == 2 and h['late_ms'] == 40.0
+          and h['locked'] is True, str(h))
+    h = rp.health(fine, [then(300), then(600, missing_ms=120, mended_ms=120, underruns=1)])
+    check('what did not arrive and was bridged, and a DAC that ran out once, are said',
+          h['state'] == 'warn' and h['says'] == ['120 ms of audio did not arrive in the last 5 minutes, all of it bridged.',
+                                                 'Its DAC ran out of audio once in the last 5 minutes.'], str(h))
+    h = rp.health(fine, [then(300), then(360, missing_ms=2500, mended_ms=40, underruns=4, restarts=1)])
+    check('much of it is bad', h['state'] == 'bad' and h['says'][0] == '2.5 s of audio did not arrive in the last minute, 40 ms of it bridged.'
+          and 'ran out of audio 4 times' in h['says'][1] and 'began again once' in h['says'][2], str(h))
+    h = rp.health(fine, [then(300, missing_ms=900, underruns=7), then(305, up=2, missing_ms=0), then(400, up=97, missing_ms=30)])
+    check('a receiver that started again counts from nothing, and once is not said',
+          h['of_late'] == {'missing_ms': 30, 'mended_ms': 0, 'underruns': 0, 'restarts': 0, 'starts': 1, 'over_s': 100}
+          and len(h['says']) == 1, str(h))
+    h = rp.health(fine, [then(300), then(305, up=4), then(320, up=3), then(340, up=2), then(360, up=1), then(400, up=41)])
+    check('one that keeps starting again is bad', h['state'] == 'bad' and h['says'] == ['It started again 4 times in the last 2 minutes.'], str(h))
+    h = rp.health(dict(fine, late_ms=260.0, clock='PTP, held'), [])
+    check('packets that come near the end of the buffer, and a clock that is heard no more',
+          h['state'] == 'warn' and 'up to 260 ms late, of 300 ms of buffer' in h['says'][0] and 'PTP' in h['says'][1], str(h))
+    h = rp.health(dict(fine, err_us=4200.0, locked=False), [])
+    check('a DAC that is not in step', h['says'] == ['Its DAC is 4.2 ms from where it should be, and not yet in step.'], str(h))
+    check('but not one that has just started, is at its own speed, or plays nothing',
+          not rp.health(dict(fine, err_us=4200.0, locked=False, up_s=20), [])['says']
+          and not rp.health(dict(fine, err_us=42000.0, locked=False, sync='none'), [])['says']
+          and not rp.health(dict(fine, err_us=4200.0, locked=False, late_ms=290.0, receiving=False), [])['says'])
+    h = rp.health(said(), [])
+    check('a receiver of before, which says none of this, is well and has no figures', h == {
+        'state': 'good', 'says': [], 'of_late': {'missing_ms': 0, 'mended_ms': 0, 'underruns': 0, 'restarts': 0, 'starts': 0, 'over_s': 0}}, str(h))
+    heard = [dict(box(1, 2, card='cinema', speakers='L,R', given=True), health={'state': 'warn'})]
+    r = rp.add_health(rp.rooms(big, heard), heard, [{'id': 'id7', 'name': 'box7', 'label': 'rear', 'room': 'Cinema', 'for_s': 80},
+                                                     {'id': 'id1', 'name': 'box1', 'label': '', 'room': 'cinema', 'for_s': 9},
+                                                     {'id': 'id8', 'name': 'box8', 'label': '', 'room': 'attic', 'for_s': 9}])
+    cinema = next(x for x in r['rooms'] if x['name'] == 'cinema')
+    check('each receiver of a room has it with it, and the room those that are heard no more',
+          cinema['endpoints'][0]['health'] == {'state': 'warn'} and [g['id'] for g in cinema['gone']] == ['id7'], str(cinema))
+    lone = rp.Endpoints.__new__(rp.Endpoints)
+    lone.lock, lone.seen, lone.past, lone.lost = threading.Lock(), collections.OrderedDict(), {}, collections.OrderedDict()
+    for i, (rid, card, ago) in enumerate([('id1', 'cinema', 60.0), ('id2', '', 60.0), ('id3', 'cinema', 0.0), ('id1', 'cinema', 0.0)]):
+        lone.seen[i] = dict(box(int(rid[2:]), 2, card=card), address='10.0.0.%d' % i, heard=time.monotonic() - ago)
+    lone.seen[9] = dict(box(4, 2, card='cinema'), heard=time.monotonic() - 60.0)
+    check('a receiver of a room that is heard no more is missed; not one in no room, nor one heard from another address',
+          [(g['id'], g['room']) for g in lone.gone()] == [('id4', 'cinema')] and 59 <= lone.gone()[0]['for_s'] <= 62, str(lone.gone()))
+    check('until it is forgotten', lone.forget('id4') and lone.gone() == [] and not lone.forget('id4'))
     r = rp.rooms(big, [box(1, 8, card='lounge', receiving=False), box(2, 8, card='lounge', receiving=False)])
     check('a room to be made for boxes that name no speakers: the largest layout their channels hold',
           next(x for x in r['rooms'] if x['name'] == 'lounge')['suggested'] == '9.1.6' and rp.holding_layout(14) == '7.1.6'

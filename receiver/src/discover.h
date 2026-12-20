@@ -67,6 +67,18 @@ struct endpoint {
     char sync[12];             /* how it keeps step: "resample", "clock" or "none" */
     char label[32];            /* what its owner calls it, if anything; see announce_label() */
     int  given;                /* its speakers were said to it; if not, it took what there was */
+    int  has_health;           /* what follows is known */
+    struct endpoint_health {
+        uint64_t underruns;    /* times the DAC ran out of audio, since it started */
+        uint64_t restarts;     /* times it began again on the timeline */
+        uint64_t mended_ms;    /* of missing_ms: carried on over the gap, not silence */
+        int  late_us;          /* the latest a packet came after its timestamp, of late; -1 if not known */
+        int  has_err;          /* the three below were measured */
+        int  err_us;           /* how far the DAC is from where it should be: the mean of ten seconds */
+        int  jitter_us;        /* and by how much that varied */
+        int  trim_ppb;         /* the correction for the DAC's crystal, in parts per 1e9 */
+        int  locked;           /* it holds the phase */
+    } health;
 };
 
 /* Sent to the address and port that a receiver's line came from. A receiver
@@ -126,6 +138,8 @@ void announce_label(const char *label);
 void announce_settable(void (*set)(const struct set_msg *m));
 void announce_packet(uint64_t mono_ns);        /* one arrived, by CLOCK_MONOTONIC_RAW */
 void announce_state(int rate_hz, uint64_t missing_ms, const char *clock);
+/* How it is doing. Never waits: what it cannot take at once it takes the next time. */
+void announce_health(const struct endpoint_health *h);
 void announce_stop(void);
 
 /* The same thread watches the loop that does the work: announce_alive() is

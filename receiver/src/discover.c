@@ -126,6 +126,16 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "label", e->label);
     if (e->given) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"given\":true");
     if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
+    if (e->has_health && at + 200 < DISCOVER_MAX) {
+        const struct endpoint_health *h = &e->health;
+        at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"underruns\":%llu,\"restarts\":%llu,\"mended_ms\":%llu",
+                               (unsigned long long)h->underruns, (unsigned long long)h->restarts,
+                               (unsigned long long)h->mended_ms);
+        if (h->late_us >= 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"late_ms\":%.1f", h->late_us * 1e-3);
+        if (h->has_err)
+            at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"err_us\":%d,\"jitter_us\":%d,\"trim_ppm\":%.2f,\"locked\":%s",
+                                   h->err_us, h->jitter_us, h->trim_ppb * 1e-3, h->locked ? "true" : "false");
+    }
     out[at++] = '}';
     out[at] = 0;
     return at;
@@ -276,6 +286,8 @@ static struct {
     int              running, fd;
     pthread_mutex_t  lock;
     struct endpoint  fixed;
+    int              has_health;       /* under the lock, as `fixed` is */
+    struct endpoint_health health;
     uint64_t         start_ns;
     atomic_int       stop;
     _Atomic uint64_t packet_ns;        /* 0: none yet */
@@ -307,6 +319,8 @@ static void *say(void *arg)
     while (!atomic_load(&g.stop)) {
         pthread_mutex_lock(&g.lock);
         struct endpoint e = g.fixed;
+        e.has_health = g.has_health;
+        e.health = g.health;
         pthread_mutex_unlock(&g.lock);
         char line[DISCOVER_MAX + 1];
         const uint64_t now = mono_ns(), last = atomic_load(&g.packet_ns);
@@ -421,6 +435,15 @@ void announce_state(int rate_hz, uint64_t missing_ms, const char *clock)
     atomic_store_explicit(&g.rate_hz, rate_hz, memory_order_relaxed);
     atomic_store_explicit(&g.missing_ms, missing_ms, memory_order_relaxed);
     atomic_store_explicit(&g.clock, c, memory_order_relaxed);
+}
+
+void announce_health(const struct endpoint_health *h)
+{
+    /* From the loop that plays: it does not wait for the thread that announces. */
+    if (pthread_mutex_trylock(&g.lock) != 0) return;
+    g.health = *h;
+    g.has_health = 1;
+    pthread_mutex_unlock(&g.lock);
 }
 
 void announce_stop(void)
