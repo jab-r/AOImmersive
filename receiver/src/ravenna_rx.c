@@ -555,7 +555,9 @@ static int find_groups(struct asking *a)
             card_finder_close(&a->find);
             return 0;
         }
-        if (now - start_ns > 1000000000ull) {
+        /* A room whose sender is idle is passed over at first, see above: it is
+         * not missing, so nothing is said of it until it could have been taken. */
+        if (now - start_ns > (a->discover ? LOOK_FIRST_NS + 1000000000ull : 1000000000ull)) {
             char say[400];
             if (a->discover)
                 snprintf(say, sizeof(say), "no sender on this network has a room %s%s%s",
