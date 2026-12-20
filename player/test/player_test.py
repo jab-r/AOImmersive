@@ -207,7 +207,11 @@ def main():
           h['of_late'] == {'missing_ms': 30, 'mended_ms': 0, 'underruns': 0, 'restarts': 0, 'starts': 1, 'over_s': 100}
           and len(h['says']) == 1, str(h))
     h = rp.health(fine, [then(300), then(305, up=4), then(320, up=3), then(340, up=2), then(360, up=1), then(400, up=41)])
-    check('one that keeps starting again is bad', h['state'] == 'bad' and h['says'] == ['It started again 4 times in the last 2 minutes.'], str(h))
+    check('nor a few times, as for a new build, new settings and another sender of its room', h['state'] == 'good' and h['of_late']['starts'] == 4, str(h))
+    h = rp.health(fine, [then(300)] + [then(300 + 5 * i, up=9 - i) for i in range(1, 6)] + [then(400, up=79)])
+    check('five times is said', h['state'] == 'warn' and h['says'] == ['It started again 5 times in the last 2 minutes.'], str(h))
+    h = rp.health(fine, [then(300)] + [then(300 + 5 * i, up=30 - i) for i in range(1, 21)])
+    check('one that keeps starting again is bad', h['state'] == 'bad' and h['says'] == ['It started again 20 times in the last 2 minutes.'], str(h))
     h = rp.health(dict(fine, late_ms=260.0, clock='PTP, held'), [])
     check('packets that come near the end of the buffer, and a clock that is heard no more',
           h['state'] == 'warn' and 'up to 260 ms late, of 300 ms of buffer' in h['says'][0] and 'PTP' in h['says'][1], str(h))
