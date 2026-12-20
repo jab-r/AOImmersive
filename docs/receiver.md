@@ -733,14 +733,14 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
 | `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
 | `--room`, `--card` | The room to play: a sound card of the sender, by its name. Without `--from` it is looked for on this network; with `--iface` its streams are then listened for, without it the sender is asked for a copy. With `--from`: the card of that sender; without it and `--group`, what is sent at port 5104 is played. |
-| `--speakers` | With `--from`: the speakers on the DAC's channels, in order, such as `L,R`. Default: all that are sent. |
+| `--speakers` | With `--from` or `--room`: the speakers on the DAC's channels, in order, such as `L,R`; `-` is a channel that stays silent, as in `L,R,-,-`. Default: all that are sent, or the first of them if the DAC has fewer channels. See "A room of several receivers". |
 | `--clock` | `auto` (default): `CLOCK_TAI` while it agrees with the stream, else the stream's packets. `ptp`: only `CLOCK_TAI`. `sender`: the time asked from the sender, the default with `--from`. |
 | `--port` | UDP port, default 5004. |
-| `--channels` | Must match the stream. Default: 1. Leave it out with several groups. |
+| `--channels` | Must match the stream. Default: 1. Leave it out with several groups. With `--room`, or `--from` without `--group`, it is instead how many channels the DAC has, for one that does not say: the speakers go on the first, the rest stay silent. |
 | `--rate` | Play only this rate. Default: whatever the stream has, see "When the sample rate changes". With `--sync clock` the default is 48000, because the steered clock is set up for one rate. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. 25 or more for a USB DAC. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345` or `--imx-pll`. `none` corrects nothing. |
-| `--settings FILE` | Lets a sender's page set the link offset; it is kept in FILE and then goes before `--link-offset-ms`. See "A room's buffer, set from a sender's page". |
+| `--settings FILE` | Lets a sender's page set the link offset and the speakers; they are kept in FILE and then go before `--link-offset-ms` and `--speakers`. See "A room's buffer, set from a sender's page" and "A room of several receivers". |
 | `--one-dac` | For a DAC that has no other to stay in phase with; see "One DAC, bit for bit". Goes without `--sync` and `--dop`; the link offset is then 500 by default. |
 | `--dsd` | With `--one-dac`: `native` (default) plays DSD in the DAC's own DSD format, and is silent if it has none. `dop` sends it as DoP; only for a DAC that is known to take it, others play noise. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
@@ -826,7 +826,52 @@ So that it need not be changed machine by machine, a receiver started with `--ro
 
 Tested on a Linux PC with a receiver that played to no device: a value for another room was ignored; one for its room was written, the receiver started again with it and announced it; a new start with another `--link-offset-ms` on the command line kept the value of the file.
 In `make check`: the message and the announcement (`watch-test`), and the page's side (`player_test.py`).
-Not tested: an installed service writing its file, a receiver on a Mac, and sound through the change.
+Since then, with the receivers of [`install-rx.sh`](../receiver/install-rx.sh): on a Compulab fitlet2 the installed service wrote its file and came back with the new value within a second, and on a MacBook Pro the buffer was changed twice while music played, with nothing lost.
+
+## A room of several receivers
+
+A room with more speakers than one DAC has channels is played by several receivers: two boxes of eight channels for 7.1.6, seven stereo boxes, a box for each speaker, or any mix.
+Each is in the room by its `--room`, and plays the speakers that are its own.
+The sender needs nothing for this: every speaker is a stream of its own, and each receiver takes those it plays.
+
+```sh
+ravenna-rx --room theatre --dac hw:CARD=A,DEV=0 --speakers L,R,C,LFE,Lss,Rss,Lrs,Rrs
+ravenna-rx --room theatre --dac hw:CARD=B,DEV=0 --speakers Ltf,Rtf,Ltm,Rtm,Ltr,Rtr,-,-
+```
+
+- **`-` is a channel of the DAC that stays silent.**
+  The list says what is on each channel in order, so `L,-,R` puts the right speaker on the third.
+  A device given as `hw:` cannot be opened with fewer channels than it has; the receiver then opens all of them and leaves the rest silent without being told.
+  Silence is zeros for PCM and DSD's idle pattern for DSD.
+- **A receiver says how many channels its DAC has**, where the device says so: `hw:` and `plughw:` on Linux, any device on a Mac.
+  For others, `--channels N` says it.
+- **A receiver that was not told its speakers** plays all of the room's if they fit its DAC, as before, and otherwise the first that fit, and says so in its log.
+  Two such boxes in a room both play the front speakers until they are told otherwise.
+- **The speakers can be set from a sender's page**, for a receiver with `--settings FILE`.
+  The page sends to where that receiver's line came from: `aoimmersive-set-1 {"to":"ID","speakers":"L,R,-,-"}`.
+  ID is the receiver's own, the `id` of the line it announces itself with: 16 hex digits made of the machine's id and the DAC's name, the same at every start, from which neither can be read.
+  A `link_offset_ms` may go in the same message.
+  The receiver takes names of letters and digits, 7 at most, none twice, and no more of them than its DAC has channels; it writes `speakers=...` to FILE, says so in its log and starts again with them.
+  From then on the list in FILE goes before `--speakers`.
+- **A speaker that the room lacks** stays silent when the list came from FILE, and the log names it: a room can have a second sender with a smaller layout, such as a stereo one on a laptop.
+  If that sender has none of the receiver's speakers, the receiver goes on asking for one that has.
+  With `--speakers` on the command line a missing speaker ends the receiver, as before.
+  If the DAC that is there now has fewer channels than the list in FILE, the last of the list are left out.
+- **The same link offset on all of them**, see "When the hardware falls short"; the page's Buffer control sets it for the whole room.
+- **Not `--one-dac`.**
+  A receiver in that mode runs at its DAC's own speed and puts the drift right only in silence, which can be tens of milliseconds between two boxes.
+  Each receiver says how it keeps step (`"sync":"resample"`, `"clock"` or `"none"`) in its line, so that a page can warn.
+- **A box on Wi-Fi is about 1 ms from a wired one at worst**, see "Wi-Fi": put the speakers of a pair on the same kind of connection, the fronts on a wire.
+- A sender gives copies of its streams to 16 receivers that ask for them at most (`--room` without `--iface`, or `--from`); those that listen with `--iface` are not counted.
+
+Tested on a Linux PC, into devices that play nothing:
+
+- `SILENT=1` of [`receiver_test.sh`](../sender/test/receiver_test.sh), asking for copies and listening by multicast: two channels crossed on a DAC of four, the other two silent in every frame, the rest every sample of the file.
+- A 7.1.6 room and two receivers of 8 and 6 channels that were told nothing: each played the first speakers that fit; one was then sent the six height speakers, wrote them to its file, started again with them and announced them.
+- A file with a speaker that the room does not have, and with more speakers than the DAC has channels.
+- In `make check`: the message and the id (`watch-test`), the channels (`find-card-test` in `sender`).
+
+Not tested: two real DACs of eight channels, sound through a silent channel on a real DAC, DSD with silent channels, and any of this on a Mac.
 
 ## Behaviour worth knowing
 

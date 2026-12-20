@@ -11,9 +11,13 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <uuid/uuid.h>
+#endif
 
 int discover_socket(void)
 {
@@ -117,6 +121,9 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "groups", e->groups);
     at = put_text(out, at, "sender", e->sender);
     at = put_text(out, at, "clock", e->clock);
+    at = put_text(out, at, "id", e->id);
+    at = put_text(out, at, "sync", e->sync);
+    if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
     out[at++] = '}';
     out[at] = 0;
     return at;
@@ -136,20 +143,89 @@ static const char *value_of(const char *text, const char *key)
     return at;
 }
 
-double set_get(const char *msg, size_t len, const char *card)
+/* The text of "key", if it is a string with nothing in it that JSON writes
+ * otherwise. Returns 0 if not. */
+static int text_of(const char *text, const char *key, char *out, size_t len)
 {
-    const size_t word = strlen(SET_WORD), name = strlen(card);
-    char text[DISCOVER_MAX + 1];
-    if (len <= word || len > DISCOVER_MAX || memcmp(msg, SET_WORD, word) != 0 || !name) return 0.0;
+    const char *at = value_of(text, key);
+    if (!at || *at++ != '"') return 0;
+    size_t n = 0;
+    for (; *at && *at != '"'; at++) {
+        if (*at == '\\' || (unsigned char)*at < 0x20 || n + 1 >= len) return 0;
+        out[n++] = *at;
+    }
+    out[n] = 0;
+    return *at == '"';
+}
+
+/* "L,R,-,-": names of letters and digits, none twice, `most` at most. */
+static int speakers_ok(const char *s, int most)
+{
+    int count = 0;
+    for (const char *at = s;; ) {
+        const size_t len = strcspn(at, ",");
+        if (len == 0 || len > 7 || ++count > most) return 0;
+        if (!(len == 1 && at[0] == '-')) {
+            for (size_t i = 0; i < len; i++)
+                if (!((at[i] >= '0' && at[i] <= '9') || (at[i] >= 'A' && at[i] <= 'Z') || (at[i] >= 'a' && at[i] <= 'z')))
+                    return 0;
+            for (const char *b = s; b < at; b += strcspn(b, ",") + 1)
+                if (strcspn(b, ",") == len && strncasecmp(b, at, len) == 0) return 0;
+        }
+        if (at[len] == 0) return 1;
+        at += len + 1;
+    }
+}
+
+int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_msg *out)
+{
+    const size_t word = strlen(SET_WORD);
+    char text[DISCOVER_MAX + 1], who[64];
+    memset(out, 0, sizeof(*out));
+    if (len <= word || len > DISCOVER_MAX || memcmp(msg, SET_WORD, word) != 0) return 0;
     memcpy(text, msg + word, len - word);
     text[len - word] = 0;
-    /* Names of rooms hold nothing that JSON would write otherwise. */
-    const char *room = value_of(text, "card"), *at = value_of(text, "link_offset_ms");
-    if (!room || !at || room[0] != '"' || strncmp(room + 1, card, name) != 0 || room[1 + name] != '"') return 0.0;
-    char *end;
-    const double ms = strtod(at, &end);
-    if (end == at || !(ms >= 0.25 && ms <= 1000.0)) return 0.0;
-    return ms;
+    /* To this receiver by its id, or to all those of its room. */
+    const int mine = text_of(text, "to", who, sizeof(who)) && me->id[0] && strcmp(who, me->id) == 0;
+    if (!mine && !(!value_of(text, "to") && text_of(text, "card", who, sizeof(who)) && me->card[0]
+                   && strcmp(who, me->card) == 0)) return 0;
+    const char *at = value_of(text, "link_offset_ms");
+    if (at) {
+        char *end;
+        const double ms = strtod(at, &end);
+        if (end == at || !(ms >= 0.25 && ms <= 1000.0)) return 0;
+        out->link_offset_ms = ms;
+    }
+    if (value_of(text, "speakers")) {
+        /* Which speakers a box plays is asked of that box alone. */
+        if (!mine || !text_of(text, "speakers", out->speakers, sizeof(out->speakers))
+            || !speakers_ok(out->speakers, me->channels > 0 ? me->channels : 64)) return 0;
+        out->has_speakers = 1;
+    }
+    return out->link_offset_ms > 0.0 || out->has_speakers;
+}
+
+void endpoint_id(char out[20], const char *dac)
+{
+    char machine[128] = "";
+#ifdef __APPLE__
+    uuid_t u;
+    const struct timespec none = { 0, 0 };
+    if (gethostuuid(u, &none) == 0) uuid_unparse(u, machine);
+#else
+    FILE *f = fopen("/etc/machine-id", "r");
+    if (f) {
+        if (!fgets(machine, sizeof(machine), f)) machine[0] = 0;
+        fclose(f);
+    }
+#endif
+    if (!machine[0] && gethostname(machine, sizeof(machine) - 1) != 0) machine[0] = 0;
+    uint64_t h = 1469598103934665603ull;       /* FNV-1a */
+    for (const char *p = "aoimmersive-rx "; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
+    for (const char *p = machine; *p && *p != '\n'; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
+    h = (h ^ '/') * 1099511628211ull;
+    for (const char *p = dac; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
+    snprintf(out, 20, "%016llx", (unsigned long long)h);
 }
 
 /* Is `other` on a network that this machine is on? */
@@ -185,7 +261,7 @@ static struct {
     _Atomic uint64_t turns;            /* of the loop that is watched */
     _Atomic uint64_t limit_ns;         /* 0: not watched */
     void             (*stuck)(double);
-    void             (*_Atomic set)(double);
+    void             (*_Atomic set)(const struct set_msg *);
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 static const char *const clocks[] = { "", "PTP", "sender", "arrival", "PTP, held" };
@@ -223,7 +299,7 @@ static void *say(void *arg)
             const uint64_t before = mono_ns();
             nanosleep(&nap, NULL);
             /* Answers to what was said come to the same socket. */
-            void (*const set)(double) = atomic_load(&g.set);
+            void (*const set)(const struct set_msg *) = atomic_load(&g.set);
             for (int k = 0; set && k < 8; k++) {
                 char msg[DISCOVER_MAX + 1];
                 struct sockaddr_in who;
@@ -233,10 +309,11 @@ static void *say(void *arg)
                 if (who.sin_family != AF_INET || !near(who.sin_addr)) continue;
                 /* Each change starts the receiver again: not more often than this. */
                 if (mono_ns() - g.start_ns < SET_EVERY_NS) continue;
+                struct set_msg m;
                 pthread_mutex_lock(&g.lock);
-                const double ms = set_get(msg, (size_t)n, g.fixed.card);
+                const int ok = set_get(msg, (size_t)n, &g.fixed, &m);
                 pthread_mutex_unlock(&g.lock);
-                if (ms > 0.0) set(ms);
+                if (ok) set(&m);
             }
             /* The loop is stuck for as long as this thread ran and saw no
              * turn of it. A nap that took far longer than it should was the
@@ -285,7 +362,7 @@ void announce_watch(double limit_s, void (*stuck)(double s))
     atomic_store(&g.limit_ns, stuck ? (uint64_t)(limit_s * 1e9) : 0);
 }
 
-void announce_settable(void (*set)(double ms))
+void announce_settable(void (*set)(const struct set_msg *m))
 {
     atomic_store(&g.set, set);
 }

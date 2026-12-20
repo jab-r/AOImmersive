@@ -23,6 +23,10 @@ extern const char *const dac_help;
 /* Whether there is such a device at all. Returns 0, or -1 with a message. */
 int dac_probe(const char *name);
 
+/* The most channels the device plays, or 0 if it does not say: one that
+ * takes whatever it is given, or that is not there. */
+int dac_channels(const char *name);
+
 /* Open for S24_3LE at this rate, with room for `latency_us` of audio and
  * nothing resampled on the way. Returns NULL with a message; `refused` is
  * set if only this rate or channel count is the trouble. `buf_frames` is the

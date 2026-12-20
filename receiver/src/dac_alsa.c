@@ -29,6 +29,21 @@ int dac_probe(const char *name)
     return 0;
 }
 
+int dac_channels(const char *name)
+{
+    /* Only the hardware itself has a number; a plugin takes any. */
+    if (strncmp(name, "plughw:", 7) == 0) name += 4;
+    if (strncmp(name, "hw:", 3) != 0) return 0;
+    snd_pcm_t *pcm = NULL;
+    snd_pcm_hw_params_t *hw;
+    unsigned most = 0;
+    if (snd_pcm_open(&pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) return 0;
+    snd_pcm_hw_params_alloca(&hw);
+    if (snd_pcm_hw_params_any(pcm, hw) < 0 || snd_pcm_hw_params_get_channels_max(hw, &most) < 0) most = 0;
+    snd_pcm_close(pcm);
+    return most >= 1 && most <= 64 ? (int)most : 0;
+}
+
 /* Playout is started by us at the presentation instant, not by ALSA when
  * the buffer fills. */
 static int no_autostart(snd_pcm_t *pcm, long *buf_frames)

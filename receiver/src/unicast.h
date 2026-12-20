@@ -101,8 +101,15 @@ size_t unicast_put_card(uint8_t out[UNICAST_MAX_CARD], const struct unicast_card
 int unicast_get_find(const uint8_t *p, size_t len, uint32_t *seq);
 int unicast_get_card(const uint8_t *p, size_t len, struct unicast_card *c);
 
-/* The groups of the speakers in "L,R", in that order, or of all if `speakers`
- * is NULL. Returns how many, or -1 if the card does not have one of them. */
+/* The groups of the speakers in "L,R,-,C", which says what is on each channel
+ * of a DAC, or of all if `speakers` is NULL. "-" is a channel that stays
+ * silent, and so is, if `lenient`, a speaker that the card does not have.
+ * `chan` gets for each channel of the DAC which of the groups is on it, or
+ * -1, and `wide` how many channels that makes; both may be NULL. Returns how
+ * many groups, which may be none, or -1 if the list cannot be. */
+int unicast_card_map(const struct unicast_card *c, const char *speakers, int lenient,
+                     struct in_addr group[UNICAST_MAX_CH], signed char chan[UNICAST_MAX_CH], int *wide);
+/* The same without silent channels: -1 if the card does not have a speaker. */
 int unicast_card_pick(const struct unicast_card *c, const char *speakers,
                       struct in_addr group[UNICAST_MAX_CH]);
 
