@@ -317,6 +317,30 @@ def main():
             s = until(lambda s: room(s, 'den').get('warnings'), path='/api/rooms')
             check('a speaker that two receivers play is said', any(w.startswith('L is played by') for w in room(s, 'den').get('warnings', [])),
                   str(room(s, 'den').get('warnings')))
+            # How a receiver is doing is the player's to judge (player/ravenna_player.py); here, that it reaches both pages.
+            def ails(up_s, underruns):
+                said = {'name': 'two', 'dac': 'DAC', 'card': 'den', 'speakers': 'L,Lss', 'groups': '', 'sender': '',
+                        'clock': 'sender', 'receiving': False, 'rate': 0, 'missing_ms': 0, 'up_s': up_s, 'id': '00000000000000dd',
+                        'channels': 2, 'given': True, 'sync': 'resample', 'link_offset_ms': 100, 'settable': True,
+                        'underruns': underruns, 'restarts': 0, 'mended_ms': 0, 'late_ms': 12.5}
+                box.sendto(b'aoimmersive-endpoint-1 ' + json.dumps(said).encode(), ('127.0.0.1', 5199))
+
+            def two(s, key='endpoints'):
+                return next((e for e in room(s, 'den')[key] if e.get('id') == '00000000000000dd' or e.get('name') == 'two'), {})
+
+            ails(6, 0)
+            until(lambda s: two(s).get('health', {}).get('late_ms') == 12.5, path='/api/rooms')
+            ails(7, 4)
+            s = until(lambda s: two(s).get('health', {}).get('underruns') == 4, path='/api/rooms')
+            h = two(s).get('health', {})
+            check('what a receiver says of itself is on the rooms page, with how it is doing',
+                  h.get('underruns') == 4 and h.get('late_ms') == 12.5 and h.get('state') in ('good', 'warn', 'bad')
+                  and isinstance(h.get('says'), list) and 'of_late' in h, str(h))
+            m = ask('/api/mac/state')[1]
+            mine = two(m, 'receivers')
+            check("and on this Mac's page in short", mine.get('state') == h.get('state') and mine.get('says') == h.get('says')
+                  and room(m, 'den').get('gone') == [], str(room(m, 'den').get('receivers')))
+            check('a receiver that is not missed cannot be forgotten', ask('/api/forget', {'id': '00000000000000dd'})[0] == 404)
             box.close()
 
             announce('broken', 'L,R')
