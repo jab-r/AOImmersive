@@ -101,6 +101,7 @@ See "A receiver that is set up from a sender's page" and "A room of several rece
 - **Fill in** is there while receivers of the room have not been given speakers; until then each plays the first speakers of the room that fit its DAC.
   It proposes speakers for all of them, in the order of the layout: first to the boxes that keep PTP time, so that the front speakers are on those; a box with two outputs or more gets whole pairs, such as L and R or the two top front, while there are any; boxes with one output take what is left.
   What a receiver has been given already stays.
+  It is not there when the receivers already play just what would be proposed, as a box does that has its room to itself.
   The proposal can be changed output by output, and **Apply all** sends it.
   Two boxes of eight in 7.1.6 come out as the eight speakers at ear height on one and the six above on the other, with two outputs silent.
 - **Room** on a receiver moves it to another room or takes it out of its room.

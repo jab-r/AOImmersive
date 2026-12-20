@@ -718,6 +718,10 @@ def rooms(cards, endpoints):
         played = {s for e in r['endpoints'] for s in e['speakers']}
         r['missing'] = [s for s in r['speakers'] or [] if s not in played] if r['endpoints'] else []
         r['proposed'] = propose(r['speakers'], r['endpoints']) if r['speakers'] else {}
+        # Nothing to propose where each already plays just that: a box that has the whole room to itself.
+        plays = {e['id']: e['outputs'] + ['-'] * (e['channels'] - len(e['outputs'])) for e in r['endpoints']}
+        if all(plays.get(i) == want for i, want in r['proposed'].items()):
+            r['proposed'] = {}
     for name, waiting in wanted.items():
         named = [s for e in waiting for s in e['speakers']]
         out.append({'name': name, 'layout': None, 'speakers': None, 'endpoints': waiting, 'missing': [], 'wanted': True,
