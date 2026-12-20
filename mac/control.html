@@ -163,6 +163,20 @@ function sender_line(r) {
     return [last.settings.iface ? "Not sending" : "Not sending: choose a network below", !last.settings.iface];
 }
 
+/* How the receivers of a room are doing, in a line each where one is in trouble; the figures are on the music page. */
+function receiver_lines(r) {
+    const out = [], them = r.receivers || [];
+    const ago = s => s >= 120 ? Math.round(s / 60) + " minutes" : s + " seconds";
+    for (const e of them)
+        if (e.says.length) out.push(el("div", { class: e.state === "bad" ? "bad" : "dim", style: "font-size:13px", text: e.name + ": " + e.says.join(" ") }));
+    for (const g of r.gone || [])
+        out.push(el("div", { class: "bad", style: "font-size:13px", text: g.name + " has not been heard for " + ago(g.for_s) + "." }));
+    if (!them.length) out.unshift(el("div", { class: "dim", style: "font-size:13px", text: "No receiver has been heard from." }));
+    else if (!out.length) out.push(el("div", { class: "dim", style: "font-size:13px",
+        text: (them.length === 1 ? "1 receiver" : them.length + " receivers") + ", no trouble" }));
+    return out;
+}
+
 function room_card(r) {
     const [line, bad] = sender_line(r);
     return el("div", { class: "room" }, ...[
@@ -178,6 +192,7 @@ function room_card(r) {
             })()),
         el("div", { class: bad ? "bad" : "dim", style: "margin-top:4px", text: line }),
         r.said.input ? el("div", { class: "dim", style: "font-size:13px", text: "Now: " + r.said.input }) : null,
+        ...receiver_lines(r),
         el("div", { class: "line" }, el("span", { style: "flex:1" }),
             el("button", { class: "link", type: "button", text: "Remove room", onclick: () => { if (confirm("Remove the room " + r.name + "? Its sound device goes away.")) act("room/remove", { name: r.name }); } })),
     ].filter(Boolean));

@@ -567,10 +567,19 @@ class Handler(P.Handler):
     def mac_state(self):
         made, devices = self.server.rooms, self.server.devices
         out = {'rooms': made.now()}
+        heard = self.server.endpoints.now()
+        shown = P.add_health(P.rooms(P.sound_cards(), heard), heard, self.server.endpoints.gone())['rooms']
+        # With each room, in short, how its receivers are doing; the music page's Rooms says it in full.
+        for r in out['rooms']:
+            of = next((s for s in shown if s['name'] == r['name'] and not s.get('wanted')), None) or {}
+            r['receivers'] = [{'name': e.get('label') or e['name'] or e['address'], 'receiving': bool(e['receiving']),
+                               'state': (e.get('health') or {}).get('state', ''), 'says': (e.get('health') or {}).get('says', [])}
+                              for e in of.get('endpoints', [])]
+            r['gone'] = [{'name': g['label'] or g['name'] or 'a receiver', 'for_s': g['for_s']} for g in of.get('gone', [])]
         # The rooms that receivers ask for and this Mac does not have, to be made here as on the music page.
         out['wanted'] = [{'name': r['name'], 'suggested': r['suggested'], 'can_be_made': r['can_be_made'],
                           'receivers': [e['name'] or e['address'] for e in r['endpoints']]}
-                         for r in P.rooms(P.sound_cards(), self.server.endpoints.now())['rooms'] if r.get('wanted')]
+                         for r in shown if r.get('wanted')]
         out['layouts'] = list(LAYOUTS)
         with made.lock:
             out['settings'] = {k: made.settings[k] for k in ('iface', 'domain')}
