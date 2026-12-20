@@ -654,9 +654,11 @@ def health(e, past):
         n = of_late['restarts']
         says.append('It lost its place and began again %s %s.' % ('once' if n == 1 else '%d times' % n, since))
         bad = bad or n >= 3
-    if of_late['starts'] >= 2:           # once is what a change of its settings does
+    # A receiver starts again for a new build, for each change of its settings, and to go to another sender of
+    # its room: a few times is how it is set up. One that cannot stay up does it every few seconds.
+    if of_late['starts'] >= 5:
         says.append('It started again %d times %s.' % (of_late['starts'], since))
-        bad = bad or of_late['starts'] >= 4
+        bad = bad or of_late['starts'] >= 10
     buffer = e.get('link_offset_ms') or 0
     if e.get('receiving') and buffer and e.get('late_ms', 0) > 0.75 * buffer:
         says.append('Packets come up to %.0f ms late, of %g ms of buffer: a larger buffer would help.' % (e['late_ms'], buffer))
