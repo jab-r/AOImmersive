@@ -148,6 +148,13 @@ int dac_probe(const char *name)
     return find(name, 1) ? 0 : -1;
 }
 
+int dac_auto(char *out, size_t len)
+{
+    /* The one that the system plays to. */
+    snprintf(out, len, "default");
+    return find(out, 0) ? 0 : -1;
+}
+
 int dac_channels(const char *name)
 {
     const AudioObjectID dev = find(name, 0);

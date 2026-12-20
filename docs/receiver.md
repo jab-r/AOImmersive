@@ -729,7 +729,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | Option | Meaning |
 |---|---|
 | `--iface` | Interface the stream arrives on. |
-| `--dac` | ALSA playback device; on macOS see "On a Mac". It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
+| `--dac` | ALSA playback device; on macOS see "On a Mac". `auto` takes the only USB sound card, or else the first card that is not a screen's or a sender's; on a Mac, the device the system plays to. It must accept packed 24-bit (`S24_3LE`) at the stream's rate and channel count; [`../hardware/tier1-pi/asound.conf`](../hardware/tier1-pi/asound.conf) adapts a DAC that only takes stereo or 32-bit. |
 | `--group` | The stream's multicast group, or several separated by commas (see "Several mono streams into one DAC"). The driver's group-per-channel table is in [`driver.md`](driver.md). |
 | `--from` | `HOST[:PORT]`: ask the `ravenna-tx --unicast` there for an own copy of the groups, and for the time. Needs no `--iface`, and takes the rate from the sender. |
 | `--room`, `--card` | The room to play: a sound card of the sender, by its name. Without `--from` it is looked for on this network; with `--iface` its streams are then listened for, without it the sender is asked for a copy. With `--from`: the card of that sender; without it and `--group`, what is sent at port 5104 is played. |
@@ -740,7 +740,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--rate` | Play only this rate. Default: whatever the stream has, see "When the sample rate changes". With `--sync clock` the default is 48000, because the steered clock is set up for one rate. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. 25 or more for a USB DAC. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345` or `--imx-pll`. `none` corrects nothing. |
-| `--settings FILE` | Lets a sender's page set the link offset and the speakers; they are kept in FILE and then go before `--link-offset-ms` and `--speakers`. See "A room's buffer, set from a sender's page" and "A room of several receivers". |
+| `--settings FILE` | Lets a sender's page set the room, the speakers, a name, the link offset and whether it plays as `--one-dac`; they are kept in FILE and then go before the options. With `--dac` and nothing else the receiver waits to be given a room. See "A receiver that is set up from a sender's page". |
 | `--one-dac` | For a DAC that has no other to stay in phase with; see "One DAC, bit for bit". Goes without `--sync` and `--dop`; the link offset is then 500 by default. |
 | `--dsd` | With `--one-dac`: `native` (default) plays DSD in the DAC's own DSD format, and is silent if it has none. `dop` sends it as DoP; only for a DAC that is known to take it, others play noise. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
@@ -872,6 +872,53 @@ Tested on a Linux PC, into devices that play nothing:
 - In `make check`: the message and the id (`watch-test`), the channels (`find-card-test` in `sender`).
 
 Not tested: two real DACs of eight channels, sound through a silent channel on a real DAC, DSD with silent channels, and any of this on a Mac.
+
+## A receiver that is set up from a sender's page
+
+A box can be sent to somebody who never logs in to it.
+It is installed once, before it goes out, and told nothing but to take the DAC it finds:
+
+```sh
+sudo receiver/install-rx.sh --shipped       # ravenna-rx --dac auto --settings /var/lib/aoimmersive-rx/settings
+```
+
+Plugged in, it says to the network that it is there and in no room, and waits.
+The page of a sender lists it under **New receivers**, and from there it is given its room, its speakers and a name; see [player.md](player.md).
+All of it is the receiver's own: it keeps it in its file and comes back with it after a restart, whichever sender is there then.
+
+| In the message | In the file | What it is | Without it |
+|---|---|---|---|
+| `"room":"theatre"` | `room=theatre` | the room it plays; `""` takes it out of its room | it waits for one |
+| `"speakers":"L,R,-,-"` | `speakers=L,R,-,-` | see "A room of several receivers"; `""` is none said | the room's speakers, or the first that fit |
+| `"link_offset_ms":300` | `link_offset_ms=300` | see "A room's buffer, set from a sender's page" | 100, or 500 with `one_dac` |
+| `"label":"front left"` | `label=front left` | what its owner calls it | the machine's name is all there is |
+| `"one_dac":true` | `one_dac=1` | play as `--one-dac`: bit for bit, at the DAC's own speed | hold phase by resampling, which a room of several needs |
+
+- The message goes to where the receiver's line came from and names it by its id: `aoimmersive-set-1 {"to":"ID","room":"theatre","speakers":"L,R"}`, with any of the above.
+  A room's name is letters and digits, a letter first, 15 at most.
+- What is in the file goes before the same option of the command line, so a box installed with `--room` can be moved as well.
+- A new room, new speakers, another link offset or `one_dac` start the receiver again, which is heard for a moment; a new name does not.
+  Moved to another room without new speakers, it forgets the old ones.
+- **Which box is which.**
+  `{"to":"ID","identify":true}` has the receiver play a tone of 440 Hz, 30 dB below full scale, for 0.7 s on each channel of its DAC in turn.
+  So a row of the same boxes can be told apart, and the outputs of one box as well.
+  It does so only while nothing comes from its sender, never into music, and its log says when it did not.
+- **The DAC.**
+  `--dac auto` is looked up at each start, and the receiver's id is made of the DAC's name, so another DAC on the same box is another receiver to the page.
+  With no sound card at all the receiver ends and its service starts it again.
+- **Without an interface** the receiver asks the sender for its streams and for the time, on a wire as on Wi-Fi: under 0.1 ms from a receiver on PTP on a wire, about 1 ms at worst on Wi-Fi, see "Measured" above.
+  A box that should listen on PTP is still installed with its interface, as before; it can be given its room and speakers from the page all the same.
+- **Not covered:** getting the box onto a Wi-Fi network. It is plugged in by cable, or its Wi-Fi is set up by whatever its system has for that.
+- **Anyone on the network can send these messages**, as with the buffer, and they now move a receiver to another room or silence it.
+  That is no more than anyone there can do by playing to the room, but it is not for a network with strangers on it.
+  A receiver without `--settings` takes none of them.
+
+Tested on a Linux PC with a receiver that played into a file: started with its DAC alone it waited and announced itself without a room; it was named, put in a 7.1.6 room with two height speakers and a silent channel between them, changed to `one_dac` with another link offset, and taken out of the room again, each kept in its file and announced.
+Asked to sound while it waited, it played the tone at −30.0 dB on each of three channels in turn, the others silent; asked while packets came, it did not.
+`--dac auto` took the onboard sound of a PC that also has a graphics card's and three senders' cards.
+In `make check`: the messages (`watch-test`).
+
+Not tested: `install-rx.sh --shipped` and its service, `--dac auto` with a USB DAC, the tone through a real DAC, and any of this on a Mac.
 
 ## Behaviour worth knowing
 

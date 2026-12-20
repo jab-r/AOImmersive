@@ -65,6 +65,7 @@ struct endpoint {
     char id[20];               /* which receiver this is: the same at every start, see endpoint_id() */
     int  channels;             /* that its DAC has; 0 if it does not say */
     char sync[12];             /* how it keeps step: "resample", "clock" or "none" */
+    char label[32];            /* what its owner calls it, if anything; see announce_label() */
 };
 
 /* Sent to the address and port that a receiver's line came from. A receiver
@@ -73,9 +74,15 @@ struct endpoint {
  *
  * For all the receivers of a room, the delay they play with:
  *   aoimmersive-set-1 {"card":"desk","link_offset_ms":500}
- * For one receiver, by its id, the speaker on each channel of its DAC, with
- * "-" for a channel that stays silent, and the delay as well if wanted:
- *   aoimmersive-set-1 {"to":"3f9c0a1b22d4e871","speakers":"L,R,-,-"} */
+ * For one receiver, by its id, any of: the room it is in ("" for none), the
+ * speaker on each channel of its DAC, with "-" for a channel that stays
+ * silent ("" for none said), a name for it, whether it plays at its DAC's
+ * own speed, and the delay:
+ *   aoimmersive-set-1 {"to":"3f9c0a1b22d4e871","room":"theatre","speakers":"L,R,-,-",
+ *                      "label":"front","one_dac":false,"link_offset_ms":300}
+ * A receiver that is in no room yet is given one this way. And to find out
+ * which box it is, and which of its outputs is which:
+ *   aoimmersive-set-1 {"to":"3f9c0a1b22d4e871","identify":true} */
 #define SET_WORD          "aoimmersive-set-1 "
 #define SET_EVERY_NS      3000000000ull        /* a receiver takes none sooner after its start */
 
@@ -83,12 +90,18 @@ struct set_msg {
     double link_offset_ms;     /* 0: not said */
     int    has_speakers;
     char   speakers[160];
+    int    has_room;
+    char   room[32];
+    int    has_label;
+    char   label[32];
+    int    one_dac;            /* 1, 0, or -1: not said */
+    int    identify;
 };
 
 /* What such a message asks of the receiver `me`. Returns 1, or 0 if it is
  * none, not for this receiver, or asks what cannot be: a delay out of range,
  * a speaker's name that is not letters and digits, one named twice, or more
- * of them than the DAC has channels. */
+ * of them than the DAC has channels, a room's name that is none. */
 int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_msg *out);
 
 /* The id of the receiver that plays to `dac` on this machine: 16 hex digits
@@ -105,6 +118,8 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
  * next to nothing. Returns 0, or -1 if it cannot. */
 int announce_start(const struct endpoint *e);
 void announce_text(const struct endpoint *e);
+/* The label is not among them: it is kept up with this, from any thread. */
+void announce_label(const char *label);
 /* From now on a SET_WORD message for this receiver calls set(), from the
  * thread that announces. */
 void announce_settable(void (*set)(const struct set_msg *m));

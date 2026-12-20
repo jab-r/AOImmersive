@@ -97,10 +97,27 @@ int main(void)
     check("nor more of them than the DAC has channels", !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L,R,C,LFE,Ls\"}", &desk));
     check("nor one twice, in capitals or not", !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L,R,l\"}", &desk));
     check("nor names that are none", !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L,,R\"}", &desk)
-                                     && !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"\"}", &desk)
                                      && !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L;rm\"}", &desk)
                                      && !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"Leftfront\"}", &desk)
                                      && !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":7}", &desk));
+#define TO "{\"to\":\"00aa11bb22cc33dd\","
+    check("a receiver in no room is given one, with its speakers and a name",
+          SET(TO "\"room\":\"theatre\",\"speakers\":\"L,R\",\"label\":\"front left & right\"}", &nowhere) && m.has_room
+              && strcmp(m.room, "theatre") == 0 && m.has_speakers && m.has_label && strcmp(m.label, "front left & right") == 0
+              && m.one_dac == -1 && !m.identify);
+    check("or taken out of its room, and its speakers with it",
+          SET(TO "\"room\":\"\",\"speakers\":\"\"}", &desk) && m.has_room && !m.room[0] && m.has_speakers && !m.speakers[0]);
+    check("a room's name must be one that a sender can have",
+          !SET(TO "\"room\":\"my room\"}", &desk) && !SET(TO "\"room\":\"9lives\"}", &desk)
+              && !SET(TO "\"room\":\"averyveryverylongname\"}", &desk) && !SET(TO "\"room\":3}", &desk));
+    check("how it keeps step is said as true or false",
+          SET(TO "\"one_dac\":true}", &desk) && m.one_dac == 1 && SET(TO "\"one_dac\": false}", &desk) && m.one_dac == 0
+              && !SET(TO "\"one_dac\":1}", &desk));
+    check("asked to sound", SET(TO "\"identify\":true}", &desk) && m.identify && !SET(TO "\"identify\":false}", &desk));
+    check("none of that for a whole room",
+          !SET("{\"card\":\"desk\",\"room\":\"x\"}", &desk) && !SET("{\"card\":\"desk\",\"identify\":true}", &desk)
+              && SET("{\"card\":\"desk\",\"link_offset_ms\":40,\"label\":\"x\"}", &desk) && !m.has_label);
+    check("nor a name with what a line of the file cannot hold", !SET(TO "\"label\":\"a\\nb\"}", &desk));
     char one[20], two[20], again[20];
     endpoint_id(one, "hw:CARD=A");
     endpoint_id(two, "hw:CARD=B");
@@ -109,10 +126,11 @@ int main(void)
           strlen(one) == 16 && strcmp(one, again) == 0 && strcmp(one, two) != 0);
     char line[DISCOVER_MAX + 1];
     struct endpoint e = { .name = "n", .card = "desk", .link_offset_ms = 500.0, .settable = 1, .id = "00aa11bb22cc33dd",
-                          .channels = 8, .sync = "resample" };
+                          .channels = 8, .sync = "resample", .label = "front" };
     endpoint_put(line, &e);
     check("a receiver says which one it is, its DAC's channels and how it keeps step",
-          strstr(line, "\"id\":\"00aa11bb22cc33dd\"") && strstr(line, "\"channels\":8") && strstr(line, "\"sync\":\"resample\""));
+          strstr(line, "\"id\":\"00aa11bb22cc33dd\"") && strstr(line, "\"channels\":8") && strstr(line, "\"sync\":\"resample\"")
+              && strstr(line, "\"label\":\"front\""));
     check("a receiver says its delay and that it can be set", strstr(line, "\"link_offset_ms\":500,\"settable\":true") != NULL);
     e.link_offset_ms = 0.0;
     endpoint_put(line, &e);

@@ -123,6 +123,7 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "clock", e->clock);
     at = put_text(out, at, "id", e->id);
     at = put_text(out, at, "sync", e->sync);
+    at = put_text(out, at, "label", e->label);
     if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
     out[at++] = '}';
     out[at] = 0;
@@ -196,13 +197,35 @@ int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_m
         if (end == at || !(ms >= 0.25 && ms <= 1000.0)) return 0;
         out->link_offset_ms = ms;
     }
+    out->one_dac = -1;
+    /* The rest is asked of one box alone. */
+    if (!mine) return !value_of(text, "speakers") && out->link_offset_ms > 0.0;
     if (value_of(text, "speakers")) {
-        /* Which speakers a box plays is asked of that box alone. */
-        if (!mine || !text_of(text, "speakers", out->speakers, sizeof(out->speakers))
-            || !speakers_ok(out->speakers, me->channels > 0 ? me->channels : 64)) return 0;
+        if (!text_of(text, "speakers", out->speakers, sizeof(out->speakers))
+            || (out->speakers[0] && !speakers_ok(out->speakers, me->channels > 0 ? me->channels : 64))) return 0;
         out->has_speakers = 1;
     }
-    return out->link_offset_ms > 0.0 || out->has_speakers;
+    if (value_of(text, "room")) {
+        /* As install-tx.sh makes a sound card of it: letters and digits, a letter first. */
+        if (!text_of(text, "room", out->room, sizeof(out->room)) || strlen(out->room) > 15) return 0;
+        for (const char *p = out->room; *p; p++)
+            if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (p > out->room && *p >= '0' && *p <= '9')))
+                return 0;
+        out->has_room = 1;
+    }
+    if (value_of(text, "label")) {
+        if (!text_of(text, "label", out->label, sizeof(out->label))) return 0;
+        out->has_label = 1;
+    }
+    if ((at = value_of(text, "one_dac")) != NULL) {
+        if (strncmp(at, "true", 4) == 0) out->one_dac = 1;
+        else if (strncmp(at, "false", 5) == 0) out->one_dac = 0;
+        else return 0;
+    }
+    at = value_of(text, "identify");
+    out->identify = at && strncmp(at, "true", 4) == 0;
+    return out->link_offset_ms > 0.0 || out->has_speakers || out->has_room || out->has_label || out->one_dac >= 0
+           || out->identify;
 }
 
 void endpoint_id(char out[20], const char *dac)
@@ -370,7 +393,17 @@ void announce_settable(void (*set)(const struct set_msg *m))
 void announce_text(const struct endpoint *e)
 {
     pthread_mutex_lock(&g.lock);
+    char label[sizeof(g.fixed.label)];
+    memcpy(label, g.fixed.label, sizeof(label));
     g.fixed = *e;
+    memcpy(g.fixed.label, label, sizeof(label));
+    pthread_mutex_unlock(&g.lock);
+}
+
+void announce_label(const char *label)
+{
+    pthread_mutex_lock(&g.lock);
+    snprintf(g.fixed.label, sizeof(g.fixed.label), "%s", label);
     pthread_mutex_unlock(&g.lock);
 }
 
