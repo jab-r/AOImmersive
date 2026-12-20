@@ -171,6 +171,10 @@ def main():
     check('a mix: the largest first, pairs kept, one channel last', p == {'id3': rp.LAYOUTS['7.1'], 'id2': ['Ltf', 'Rtf'], 'id1': ['Ltr']}, str(p))
     r = rp.rooms(big, [box(1, 8, card='cinema', speakers='L,R,C,LFE,Lss,Rss,Lrs,Rrs', given=True), box(2, 8, card='cinema')])
     check('what a receiver was given is left to it', r['rooms'][0]['proposed'] == {'id2': ['Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr', '-', '-']})
+    r = rp.rooms([{'name': 'den', 'layout': 'stereo', 'group': '239.69.1.10'}], [box(1, 2, card='den', speakers='L,R')])
+    check('a box that plays its whole room without having been told is proposed nothing', r['rooms'][0]['proposed'] == {})
+    r = rp.rooms([{'name': 'den', 'layout': 'stereo', 'group': '239.69.1.10'}], [box(1, 4, card='den', speakers='L,R')])
+    check('nor one with outputs to spare', r['rooms'][0]['proposed'] == {})
     r = rp.rooms(big, [box(1, 4, card='cinema', speakers='L,-,C,Lss', given=True, label='left', link_offset_ms=300.0),
                        box(2, 4, card='cinema', speakers='R,C,-,Rss', given=True, sync='none', clock='PTP')])['rooms'][0]
     check('a silent channel is no speaker', r['endpoints'][0]['outputs'] == ['L', '-', 'C', 'Lss'] and r['endpoints'][0]['speakers'] == ['L', 'C', 'Lss']
