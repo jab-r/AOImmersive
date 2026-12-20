@@ -166,6 +166,7 @@ static uint64_t mono_now_ns(void)
 /* --settings FILE: the link offset that a sender's page has set is kept there
  * and goes before the one of the command line, so that it stays over a new
  * start. The file is one line, link_offset_ms=N. */
+static char **g_argv;
 static const char *g_settings;
 static double g_offset_ms;                 /* the one in use, as asked for */
 static volatile sig_atomic_t g_set;        /* another was set: start again with it */
@@ -198,7 +199,17 @@ static void set_offset(double ms)
     g_offset_ms = ms;
     g_set = 1;
 }
-static char **g_argv;
+
+/* For the places that wait before there is anything to play, for a room or
+ * for its sender: there the new start needs nothing put back first. */
+static void again_if_set(void)
+{
+    if (!g_set || !g_argv) return;
+    for (int fd = 3; fd < 1024; fd++) close(fd);
+    execvp(g_argv[0], g_argv);
+    perror("ravenna-rx: could not start again");
+    _exit(EXIT_FAILURE);
+}
 
 static void stuck(double s)
 {
@@ -613,6 +624,7 @@ static int find_groups(struct asking *a)
         }
         struct pollfd p = { .fd = a->find.fd, .events = POLLIN };
         poll(&p, 1, 100);
+        again_if_set();
     }
 }
 
@@ -1109,6 +1121,7 @@ int main(int argc, char **argv)
         /* Nothing can be opened before the sender has said what rate it
          * sends at. It starts sending when asked again. */
         while (!g_stop && from.rate_hz == 0) {
+            again_if_set();
             struct in_addr to;
             uint64_t at;
             keep_asking(&from, &sk, mono_now_ns());

@@ -815,6 +815,7 @@ So that it need not be changed machine by machine, a receiver started with `--ro
 - The page answers to where that line came from: `aoimmersive-set-1 {"card":"ROOM","link_offset_ms":N}`, with N from 0.25 to 1000.
   The receiver takes it only for its own room and only from its own network.
 - It writes the value to FILE (`link_offset_ms=N`), says so in its log, and starts again with it, which interrupts its sound for a moment.
+  A receiver that is still waiting for its room or its sender starts again likewise.
   From then on the value in FILE goes before `--link-offset-ms` and before what `--one-dac` would choose, also after a restart; a `--latency-us` too small for it is raised.
   To go back to the command line, remove FILE.
 - `install-rx.sh` gives the service such a file, `/var/lib/aoimmersive-rx/settings`.
