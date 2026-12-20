@@ -9,6 +9,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 static atomic_int calls;
@@ -64,6 +65,26 @@ int main(void)
     check("unwatched, a stopped loop is nobody's business", atomic_load(&calls) == 1);
 
     announce_stop();
+
+    /* The message that sets the delay of a room's receivers. */
+#define SET(text, card) set_get(SET_WORD text, strlen(SET_WORD text), card)
+    check("a delay set for the room is taken", SET("{\"card\":\"desk\",\"link_offset_ms\":500}", "desk") == 500.0);
+    check("whichever comes first", SET("{\"link_offset_ms\":62.5,\"card\":\"desk\"}", "desk") == 62.5);
+    check("with spaces as some write it", SET("{\"card\": \"desk\", \"link_offset_ms\": 300}", "desk") == 300.0);
+    check("one for another room is not", SET("{\"card\":\"desk2\",\"link_offset_ms\":500}", "desk") == 0.0);
+    check("nor by a receiver that is in no room", SET("{\"card\":\"\",\"link_offset_ms\":500}", "") == 0.0);
+    check("nor one out of range", SET("{\"card\":\"desk\",\"link_offset_ms\":5000}", "desk") == 0.0
+                                  && SET("{\"card\":\"desk\",\"link_offset_ms\":0}", "desk") == 0.0
+                                  && SET("{\"card\":\"desk\",\"link_offset_ms\":\"x\"}", "desk") == 0.0);
+    check("nor a line of another kind", set_get("aoimmersive-endpoint-1 {\"card\":\"desk\",\"link_offset_ms\":500}", 62, "desk") == 0.0);
+    char line[DISCOVER_MAX + 1];
+    struct endpoint e = { .name = "n", .card = "desk", .link_offset_ms = 500.0, .settable = 1 };
+    endpoint_put(line, &e);
+    check("a receiver says its delay and that it can be set", strstr(line, "\"link_offset_ms\":500,\"settable\":true") != NULL);
+    e.link_offset_ms = 0.0;
+    endpoint_put(line, &e);
+    check("and says nothing of it while it is not known", strstr(line, "link_offset_ms") == NULL);
+
     printf("watch-test: %s\n", failed ? "FAIL" : "ALL PASS");
     return failed;
 }

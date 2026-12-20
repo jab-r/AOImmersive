@@ -101,6 +101,17 @@ So the player asks for 3 dB until another is chosen: 9, 6, 3 or 0 dB, or automat
 - It changes nothing for a file that fits the room, which stays a plain copy, nor for a room whose room file sets `headroom` to a number or has a correction.
 - The player says it to each sender in a file, `/run/aoimmersive/level-CARD`, so the setting is there only when the player runs as a service on the sender's machine.
 
+**Buffer** beside it sets how long the receivers of the room hold the sound before they play it: 50 ms to 1 s.
+This is the receivers' link offset, see "A room's buffer, set from a sender's page" in [receiver.md](receiver.md).
+
+- Longer rides out a slow or busy network, such as Wi-Fi, where packets come late in bursts; play, pause and seek then answer later by as much.
+- The setting belongs to each receiver, which keeps it; the page only tells the receivers of the room and remembers nothing.
+  So a receiver that was off when it was changed keeps its old value, and the control shows "differs" until it is set again.
+- Changing it interrupts the sound of that room for a moment, while its receivers start again with the new value.
+- It is there only when a receiver of the room takes its buffer from a page: one installed by `install-rx.sh`, or started with `--settings`.
+  The Rooms tab shows the buffer of each receiver.
+- Equipment of other makers has its own setting and does not hear this one.
+
 Title, artist, album and track number come from the tags of FLAC and Apple Lossless files.
 Other files have their name for a title, a number at its start for a track number, and their folder for an album.
 The picture of an album is an image file in its folder, `cover`, `folder`, `front` or `album` before any other, or else the picture inside its first FLAC or Apple Lossless file.
@@ -182,6 +193,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `POST /api/pause`, `stop`, `next`, `previous` | | |
 | `POST /api/seek` | `seconds` | |
 | `POST /api/card` | `name` | play into another card, from the same place |
+| `POST /api/buffer` | `ms` | the buffer of the receivers of the card that plays: 50, 100, 200, 300, 500, 750 or 1000 |
 | `POST /api/level` | `db` | the headroom of a mix into the card that plays: 9, 6, 3, 0, or `null` for the automatic one |
 | `POST /api/move` | `id`, `to` | put a track of the queue at another place |
 | `POST /api/remove` | `id` | |

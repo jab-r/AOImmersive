@@ -157,6 +157,19 @@ footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8
                 <option value="0">0 dB: loudest</option>
             </select>
         </span>
+        <span id="buf" hidden title="How long the receivers of this room hold the sound before they play it. Longer rides out a slow or busy network, such as Wi-Fi, and makes play, pause and seek answer later. Each receiver keeps the value itself. Changing it interrupts the sound for a moment.">
+            <label for="buffer">Buffer</label>
+            <select id="buffer">
+                <option value="" hidden>differs</option>
+                <option value="50">50 ms</option>
+                <option value="100">100 ms</option>
+                <option value="200">200 ms</option>
+                <option value="300">300 ms</option>
+                <option value="500">500 ms</option>
+                <option value="750">750 ms</option>
+                <option value="1000">1 s</option>
+            </select>
+        </span>
     </div>
 </footer>
 <script>
@@ -347,7 +360,8 @@ function endpointRow(e) {
     return el('li', { class: e.receiving || e.elsewhere ? '' : 'bad' },
         el('span', { class: 'what' },
             el('b', {}, (e.name || e.address) + (e.speakers.length ? ' · ' + e.speakers.join(', ') : '')),
-            el('small', {}, [e.dac, e.address, e.receiving && !e.elsewhere ? (e.asks ? 'asks the sender' : 'multicast') : null, ...how].filter(Boolean).join(' · '))),
+            el('small', {}, [e.dac, e.address, e.receiving && !e.elsewhere ? (e.asks ? 'asks the sender' : 'multicast') : null,
+                           e.link_offset_ms ? 'buffer ' + e.link_offset_ms + ' ms' : null, ...how].filter(Boolean).join(' · '))),
         el('span', { class: 'time' }, e.up_s ? 'up ' + clock(e.up_s) : ''));
 }
 /* A room that receivers wait for and this machine does not have. */
@@ -435,6 +449,11 @@ function take(said) {
     if (document.activeElement !== $('card')) $('card').value = said.card;
     $('to').hidden = !cards.length;
     $('lift').hidden = !(said.level && said.level.can);
+    $('buf').hidden = !(said.buffer && said.buffer.can);
+    if (said.buffer && document.activeElement !== $('buffer')) {
+        const ms = said.buffer.ms === null ? '' : String(said.buffer.ms);
+        $('buffer').value = [...$('buffer').options].some(o => o.value === ms) ? ms : '';
+    }
     if (said.level && document.activeElement !== $('level')) $('level').value = said.level.db === null ? 'safe' : String(said.level.db);
     if (was.scanning !== said.scanning) {
         $('rescan').disabled = !!said.scanning;
@@ -490,6 +509,10 @@ window.addEventListener('hashchange', route);
 $('toggle').onclick = () => ask(state.state === 'playing' ? 'pause' : 'play');
 $('previous').onclick = () => ask('previous');
 $('next').onclick = () => ask('next');
+$('buffer').onchange = () => {
+    if ($('buffer').value) ask('buffer', { ms: Number($('buffer').value) });
+    $('buffer').blur();
+};
 $('level').onchange = () => {
     const v = $('level').value;
     ask('level', { db: v === 'safe' ? null : Number(v) });

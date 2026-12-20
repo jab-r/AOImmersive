@@ -35,6 +35,8 @@ DISCOVER_PORT = int(os.environ.get('RAVENNA_DISCOVER_PORT', '5100'))
 DISCOVER_GROUP = '239.69.0.1'
 ENDPOINT_WORD = b'aoimmersive-endpoint-1 '
 ENDPOINT_GONE_S = 7.0
+SET_WORD = b'aoimmersive-set-1 '
+BUFFERS = (50, 100, 200, 300, 500, 750, 1000)        # ms of link offset that the page offers
 ORDER = ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Lw', 'Rw', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
 HELPER = os.environ.get('RAVENNA_ROOM_HELPER', '/run/aoimmersive-rooms.sock')
 # Where each card's sender reads how much headroom a mix gets; see docs/player.md.
@@ -498,12 +500,13 @@ class Endpoints:
                          socket.inet_aton(DISCOVER_GROUP) + socket.inet_aton('0.0.0.0'))
         except OSError:
             pass
+        self.sock = s
         threading.Thread(target=self.hear, args=(s,), daemon=True).start()
 
     def hear(self, s):
         while True:
             try:
-                msg, (address, _) = s.recvfrom(2000)
+                msg, (address, port) = s.recvfrom(2000)
             except OSError:
                 time.sleep(0.5)
                 continue
@@ -511,12 +514,14 @@ class Endpoints:
                 continue
             try:
                 said = json.loads(msg[len(ENDPOINT_WORD):])
-                e = {'address': address, 'heard': time.monotonic()}
+                e = {'address': address, 'port': port, 'heard': time.monotonic()}
                 for key in ('name', 'dac', 'card', 'speakers', 'groups', 'sender', 'clock'):
                     e[key] = str(said.get(key, ''))[:400]
                 e['receiving'] = said.get('receiving') is True
                 for key in ('rate', 'missing_ms', 'up_s'):
                     e[key] = int(said.get(key, 0))
+                e['link_offset_ms'] = float(said.get('link_offset_ms', 0))
+                e['settable'] = said.get('settable') is True
             except (ValueError, TypeError, AttributeError):
                 continue
             with self.lock:
@@ -524,11 +529,31 @@ class Endpoints:
                 while len(self.seen) > 200:
                     self.seen.popitem(last=False)
 
+    def set_offset(self, card, ms):
+        """Tell the receivers of the room, each where its own line came from. A receiver keeps the
+        value itself (receiver/src/discover.h); nothing is remembered here. Returns how many were told."""
+        msg = SET_WORD + json.dumps({'card': card, 'link_offset_ms': ms}, separators=(',', ':')).encode()
+        told = [e for e in self.now() if e['card'] == card and e['settable']]
+        for e in told:
+            for _ in range(2):                     # one may be lost; the second changes nothing
+                try:
+                    self.sock.sendto(msg, (e['address'], e['port']))
+                except OSError:
+                    pass
+        return len(told)
+
     def now(self):
         with self.lock:
             for key in [k for k, e in self.seen.items() if time.monotonic() - e['heard'] > ENDPOINT_GONE_S]:
                 del self.seen[key]
             return [dict(e) for e in self.seen.values()]
+
+
+def buffer_of(card, endpoints):
+    """The link offset of the receivers of a room that take one from here: what it is, None if they
+    differ, and whether there is any such receiver."""
+    have = sorted({e['link_offset_ms'] for e in endpoints if e['card'] == card and e['settable']})
+    return {'ms': have[0] if len(have) == 1 else None, 'can': bool(have)}
 
 
 def fitting_layout(speakers):
@@ -549,7 +574,8 @@ def rooms(cards, endpoints):
         out.append({'name': c['name'], 'layout': c['layout'], 'speakers': LAYOUTS.get(c['layout']),
                     'endpoints': [], 'missing': [], 'findable': bool(c.get('findable', True))})
     for e in sorted(endpoints, key=lambda e: (e['name'], e['dac'], e['address'])):
-        shown = {k: e[k] for k in ('name', 'address', 'dac', 'receiving', 'rate', 'missing_ms', 'up_s', 'clock')}
+        shown = {k: e[k] for k in ('name', 'address', 'dac', 'receiving', 'rate', 'missing_ms', 'up_s', 'clock',
+                                   'link_offset_ms', 'settable')}
         shown['asks'] = bool(e['sender'])
         shown['speakers'] = [s for s in e['speakers'].split(',') if s]
         groups = []
@@ -1020,6 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
         levels = self.server.levels
         levels.tell([c['name'] for c in out['cards']])
         out['level'] = {'db': levels.of(out['card']), 'can': bool(out['card']) and levels.can()}
+        out['buffer'] = buffer_of(out['card'], self.server.endpoints.now()) if out['card'] else {'ms': None, 'can': False}
         if out['cards']:
             for card, room in zip(out['cards'], rooms(out['cards'], self.server.endpoints.now())['rooms']):
                 card['receivers'] = [{'name': e['name'] or e['address'], 'speakers': e['speakers'],
@@ -1140,6 +1167,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.refuse(409, 'the level is said to the sender in %s, which this player cannot write' % LEVEL_DIR)
                     return
                 self.server.levels.set(card, db, [c['name'] for c in sound_cards()])
+            elif what == '/api/buffer':
+                ms = ask['ms']
+                card = player.says(-1)['card']
+                if ms not in BUFFERS or isinstance(ms, bool) or not card:
+                    raise ValueError
+                if not self.server.endpoints.set_offset(card, ms):
+                    self.refuse(409, 'no receiver of the room %s takes its buffer from here' % card)
+                    return
             elif what == '/api/room':
                 name, layout = str(ask['name']), str(ask['layout'])
                 if not ROOM_NAME.match(name) or layout not in LAYOUTS:

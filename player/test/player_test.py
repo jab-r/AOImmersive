@@ -11,6 +11,7 @@ import os
 import random
 import shutil
 import socket
+import collections
 import struct
 import subprocess
 import sys
@@ -83,9 +84,38 @@ def main():
 
     def said(**k):
         e = {'address': '10.0.0.9', 'name': 'box', 'dac': 'hw:0', 'card': '', 'speakers': '', 'groups': '', 'sender': '',
-             'clock': 'PTP', 'receiving': True, 'rate': 48000, 'missing_ms': 0, 'up_s': 5}
+             'clock': 'PTP', 'receiving': True, 'rate': 48000, 'missing_ms': 0, 'up_s': 5, 'link_offset_ms': 100.0,
+             'settable': False, 'port': 9}
         e.update(k)
         return e
+    # The buffer of a room: what its receivers say, and telling them another.
+    check('a room without a receiver that takes its buffer from here has none to set',
+          rp.buffer_of('den', [said(card='den'), said(card='attic', settable=True)]) == {'ms': None, 'can': False})
+    check('one value when its receivers agree', rp.buffer_of('den', [said(card='den', settable=True, link_offset_ms=500.0),
+          said(card='den', name='b', settable=True, link_offset_ms=500.0), said(card='den', name='c')]) == {'ms': 500.0, 'can': True})
+    check('none when they differ', rp.buffer_of('den', [said(card='den', settable=True, link_offset_ms=500.0),
+          said(card='den', name='b', settable=True)]) == {'ms': None, 'can': True})
+    box = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    box.bind(('127.0.0.1', 0))
+    box.settimeout(1)
+    eps = rp.Endpoints.__new__(rp.Endpoints)
+    eps.lock, eps.seen, eps.sock = threading.Lock(), collections.OrderedDict(), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for i, e in enumerate([said(card='den', settable=True, address='127.0.0.1', port=box.getsockname()[1]),
+                           said(card='den', name='fixed', address='127.0.0.1', port=box.getsockname()[1]),
+                           said(card='attic', name='other', settable=True, address='127.0.0.1', port=box.getsockname()[1])]):
+        e['heard'] = time.monotonic()
+        eps.seen[i] = e
+    told = eps.set_offset('den', 300)
+    got = []
+    try:
+        while True:
+            got.append(box.recv(2000))
+    except OSError:
+        pass
+    check('a new buffer is told to the receivers of the room that take one, and to no other',
+          told == 1 and len(got) == 2 and set(got) == {b'aoimmersive-set-1 {"card":"den","link_offset_ms":300}'}, str((told, got)))
+    check('and to nobody when there is none', eps.set_offset('bare', 300) == 0)
+
     cards = [{'name': 'atmos', 'layout': '7.1.4', 'group': '239.69.2.10'}, {'name': 'den', 'layout': 'stereo', 'group': '239.69.1.10'},
              {'name': 'odd', 'layout': 'its room file', 'group': '239.69.3.10'}, {'name': 'bare', 'layout': None, 'group': None}]
     r = rp.rooms(cards, [said(name='front', groups='239.69.2.10,239.69.2.11'), said(name='top', groups='239.69.2.20,239.69.2.21'),
@@ -257,6 +287,9 @@ def main():
               and post('room', {'name': 'x; rm -rf /', 'layout': 'stereo'})[0] == 400
               and post('room', {'name': 'testkitchen', 'layout': '--help'})[0] == 400 and len(asked) == n)
 
+        check('no buffer without a card to set it for', post('buffer', {'ms': 300})[0] == 400
+              and post('buffer', {'ms': 301})[0] == 400 and post('buffer', {'ms': True})[0] == 400
+              and get('/api/state')[1]['buffer'] == {'ms': None, 'can': False})
         check('no level without a card to set it for', post('level', {'db': 3})[0] == 400
               and post('level', {'db': 'loud'})[0] == 400 and get('/api/state')[1]['level']['can'] is False)
 

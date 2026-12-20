@@ -740,6 +740,7 @@ sudo ravenna-rx --iface eth0 --dac hw:CARD=DAC,DEV=0 \
 | `--rate` | Play only this rate. Default: whatever the stream has, see "When the sample rate changes". With `--sync clock` the default is 48000, because the steered clock is set up for one rate. |
 | `--link-offset-ms` | How long after its timestamp a sample is played. Default 5, or 100 with `--from`. Use the same value on every receiver that should be in phase, and make it larger than the worst network delay. 25 or more for a USB DAC. |
 | `--sync` | `resample` (default) runs the loop described above and corrects the samples. `clock` runs the same loop but corrects the DAC's clock chip instead, leaving the samples untouched; it needs `--si5345` or `--imx-pll`. `none` corrects nothing. |
+| `--settings FILE` | Lets a sender's page set the link offset; it is kept in FILE and then goes before `--link-offset-ms`. See "A room's buffer, set from a sender's page". |
 | `--one-dac` | For a DAC that has no other to stay in phase with; see "One DAC, bit for bit". Goes without `--sync` and `--dop`; the link offset is then 500 by default. |
 | `--dsd` | With `--one-dac`: `native` (default) plays DSD in the DAC's own DSD format, and is silent if it has none. `dop` sends it as DoP; only for a DAC that is known to take it, others play noise. |
 | `--si5345` | For `--sync clock`: `BUS,ADDR,N`, the I2C bus device, the 7-bit address and which of the chip's N dividers feeds the audio outputs. Example: `/dev/i2c-1,0x68,0`. |
@@ -804,6 +805,27 @@ At the rate of DSD128, 99 % of the packets came within 21 ms of the quickest and
 Half an hour later the same link had a bad minute: packets came up to 0.95 seconds late and most of DSD128 was lost, then it was bit for bit again.
 So test a link for longer than that before relying on it.
 `--one-dac` is for a box with the only DAC in its room; see "One DAC, bit for bit".
+
+## A room's buffer, set from a sender's page
+
+The link offset is each receiver's own setting, and the receivers of a room need the same one.
+So that it need not be changed machine by machine, a receiver started with `--room` and `--settings FILE` takes it from the page of a sender (the **Buffer** control, see [player.md](player.md)).
+
+- The receiver says its link offset, and that it can be set, in the line it announces itself with.
+- The page answers to where that line came from: `aoimmersive-set-1 {"card":"ROOM","link_offset_ms":N}`, with N from 0.25 to 1000.
+  The receiver takes it only for its own room and only from its own network.
+- It writes the value to FILE (`link_offset_ms=N`), says so in its log, and starts again with it, which interrupts its sound for a moment.
+  From then on the value in FILE goes before `--link-offset-ms` and before what `--one-dac` would choose, also after a restart; a `--latency-us` too small for it is raised.
+  To go back to the command line, remove FILE.
+- `install-rx.sh` gives the service such a file, `/var/lib/aoimmersive-rx/settings`.
+  Without `--settings` a receiver cannot be set and says so.
+- Receivers that were given different offsets on purpose, for mixed DACs or speaker distance, should run without `--settings`: the page gives every receiver of the room the same value.
+- Anyone on the same network can send that message; it changes a delay and nothing else.
+  A message with the value the receiver already has does nothing, and none is taken in the first 3 seconds after a start, so a receiver cannot be kept starting again faster than that.
+
+Tested on a Linux PC with a receiver that played to no device: a value for another room was ignored; one for its room was written, the receiver started again with it and announced it; a new start with another `--link-offset-ms` on the command line kept the value of the file.
+In `make check`: the message and the announcement (`watch-test`), and the page's side (`player_test.py`).
+Not tested: an installed service writing its file, a receiver on a Mac, and sound through the change.
 
 ## Behaviour worth knowing
 

@@ -68,6 +68,7 @@ if [ "${1:-}" = --remove ]; then
         while read -r u; do systemctl enable --now "$u.service" || true; done < "$OFF"
     fi
     rm -f "$CONF" "$OFF" "$BIN" "$SYSCTL" "$LIB/set-tai-offset.py"
+    rm -rf /var/lib/aoimmersive-rx /var/lib/private/aoimmersive-rx    # the buffer that a page has set
     rmdir "$LIB" /etc/aoimmersive 2>/dev/null || true
     echo "removed"
     exit 0
