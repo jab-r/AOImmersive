@@ -693,6 +693,22 @@ def buffer_of(card, endpoints):
     return {'ms': have[0] if len(have) == 1 else None, 'can': bool(have)}
 
 
+def set_buffer(eps, room, ms):
+    """Tell the receivers of a room its buffer: of a card here, or of a room that receivers wait for. Each
+    by its id if it says one, since a receiver of groups names no room; one of before by its room.
+    Returns how many were told."""
+    told = 0
+    for r in rooms(sound_cards(), eps.now())['rooms']:
+        if r['name'].lower() != room.lower():
+            continue
+        for e in r['endpoints']:
+            if e['settable'] and e.get('id'):
+                told += eps.set(e['id'], {'link_offset_ms': ms})
+        told += sum(eps.set_offset(card, ms) for card in
+                    {e['card'] for e in eps.now() if e['card'].lower() == room.lower() and e['settable'] and not e.get('id')})
+    return told
+
+
 def holding_layout(channels):
     """The largest layout that so many channels can play; stereo at least."""
     for name in ('9.1.6', '7.1.6', '7.1.4', '7.1', '5.1', 'quad'):
@@ -1397,10 +1413,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.levels.set(card, db, [c['name'] for c in sound_cards()])
             elif what == '/api/buffer':
                 ms = ask['ms']
-                card = player.says(-1)['card']
+                card = str(ask['room']) if 'room' in ask else player.says(-1)['card']
                 if ms not in BUFFERS or isinstance(ms, bool) or not card:
                     raise ValueError
-                if not self.server.endpoints.set_offset(card, ms):
+                if not set_buffer(self.server.endpoints, card, ms):
                     self.refuse(409, 'no receiver of the room %s takes its buffer from here' % card)
                     return
             elif what in ('/api/receiver', '/api/identify'):

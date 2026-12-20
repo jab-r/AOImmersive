@@ -539,6 +539,28 @@ function endpointRow(e, r) {
         healthRow(e),
         setRow(e, r));
 }
+/* The buffer of a room: what its receivers that take one from a page have, to be changed for all of them. */
+function bufferRow(r) {
+    const have = [...new Set(r.endpoints.filter(e => e.settable && e.link_offset_ms).map(e => e.link_offset_ms))];
+    if (!have.length) return null;
+    const pick = $('buffer').cloneNode(true);
+    pick.id = '';
+    pick.setAttribute('aria-label', 'Buffer of ' + r.name);
+    const ms = have.length === 1 ? String(have[0]) : '';
+    pick.value = [...pick.options].some(o => o.value === ms) ? ms : '';
+    if (have.length === 1 && pick.value === '') {      // one that was set by hand on the receiver
+        pick.options[0].textContent = have[0] + ' ms';
+    }
+    pick.onchange = async () => {
+        const to = Number(pick.value);
+        pick.blur();
+        if (!to) return;
+        if (r.endpoints.some(e => e.receiving) && !confirm('This interrupts the sound of ' + r.name + ' for a moment. Go on?')) { showRooms(); return; }
+        await ask('buffer', { ms: to, room: r.name });
+        setTimeout(() => { if (tab === 'rooms') showRooms(); }, 1500);
+    };
+    return el('p', { class: 'fill', title: $('buf').title }, el('label', {}, 'Buffer ', pick));
+}
 /* A room that receivers wait for and this machine does not have. */
 let making = '';
 function wantedRoom(r, canMake) {
@@ -585,6 +607,7 @@ async function showRooms() {
         if (r.endpoints.length) out.push(el('ul', { class: 'rows' }, ...r.endpoints.map(e => endpointRow(e, r))));
         else out.push(el('p', { class: 'note' }, 'No receiver has been heard from.'));
         out.push(fill(r));
+        out.push(bufferRow(r));
         for (const w of r.warnings || []) out.push(el('p', { class: 'lack' }, w));
         for (const g of r.gone || []) out.push(goneRow(g));
         if (!r.findable) out.push(el('p', { class: 'lack' }, 'Receivers cannot find this room by its name: its sender runs without --unicast.'));

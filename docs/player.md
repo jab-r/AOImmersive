@@ -109,6 +109,8 @@ See "A receiver that is set up from a sender's page" and "A room of several rece
 - **bit for bit** is there for a receiver that is alone in its room: it then plays every sample as it is, at its DAC's own speed (`--one-dac`).
 - **Warnings** stand in red under a room of several receivers: a speaker that two of them play; a receiver that plays at its DAC's own speed, which drifts from the others; receivers with different buffers; and pairs of speakers on different boxes that do not both keep PTP time, which can be about 1 ms apart.
   The last is how a room of boxes on Wi-Fi is, and a reason to have the front speakers on one box or on a wire.
+- **Buffer** under a room sets how long its receivers hold the sound before they play it, for all of them at once: the same setting as **Buffer** beside **Plays to**, here for every room, also one that is not playing or not on this sender yet.
+  It shows "differs" when the receivers of the room do not agree, and asks before it interrupts a room that is playing.
 - **How each receiver is doing** stands under it, and a dot before its name: filled while it plays without trouble, a red ring when something is amiss, red when it is bad, and empty while it waits for the sender.
   In words it says what went wrong in the last ten minutes: audio that did not arrive and how much of it was bridged, a DAC that ran out of audio, a receiver that lost its place on the timeline or that keeps starting again (five times or more: a few are how it takes a new build, new settings or another sender of its room), packets that come within a quarter of the buffer's end, a PTP clock that is heard no more, and a DAC that is a millisecond or more from where it should be and not in step.
   Opened, it shows the figures: each count for the last ten minutes and since the receiver started, the latest that a packet came after its time against the buffer, how far the DAC is from its time and by how much that varies, and the correction for the DAC's crystal in ppm.
@@ -145,7 +147,7 @@ This is the receivers' link offset, see "A room's buffer, set from a sender's pa
   So a receiver that was off when it was changed keeps its old value, and the control shows "differs" until it is set again.
 - Changing it interrupts the sound of that room for a moment, while its receivers start again with the new value.
 - It is there only when a receiver of the room takes its buffer from a page: one installed by `install-rx.sh`, or started with `--settings`.
-  The Rooms tab shows the buffer of each receiver.
+  The Rooms tab shows the buffer of each receiver, and sets it for any room.
 - Equipment of other makers has its own setting and does not hear this one.
 
 Title, artist, album and track number come from the tags of FLAC and Apple Lossless files.
@@ -232,7 +234,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `POST /api/pause`, `stop`, `next`, `previous` | | |
 | `POST /api/seek` | `seconds` | |
 | `POST /api/card` | `name` | play into another card, from the same place |
-| `POST /api/buffer` | `ms` | the buffer of the receivers of the card that plays: 50, 100, 200, 300, 500, 750 or 1000 |
+| `POST /api/buffer` | `ms`, and `room` or nothing | the buffer of the receivers of that room, or of the card that plays: 50, 100, 200, 300, 500, 750 or 1000 |
 | `POST /api/level` | `db` | the headroom of a mix into the card that plays: 9, 6, 3, 0, or `null` for the automatic one |
 | `POST /api/move` | `id`, `to` | put a track of the queue at another place |
 | `POST /api/remove` | `id` | |
@@ -263,9 +265,12 @@ On one machine, Ubuntu 24.04:
   Such a DAC keeps no time, so the receiver lost its place again and again: the page said so, counted it for the last minute and since the start, and showed the receiver as bad; this was looked at in Firefox.
   A receiver that was stopped was named under its room as heard no more.
   `player_test.py` has what is said for each kind of trouble, the counts across a receiver's new start, a receiver of before, and the receivers that are missed.
+- The buffer of a room from the Rooms tab, on a Linux PC with a test room of two receivers that played into nothing: asked for the room by name, both started again with the new value and kept it, and the tab showed it; looked at in Firefox.
+  `player_test.py` has the messages: to each receiver by its id, to one of before by its room, to one that names no room, and to nobody in a room without receivers.
 
 Not checked:
 
+- The buffer control of the Rooms tab changed by hand in a browser; its request was sent by a script.
 - How a receiver is doing as said by one that plays to a real DAC: the figures of a receiver without trouble, in step, were not seen on the page.
 - Music through it to speakers has not been confirmed by ear.
 - A folded file from the player through a sender to speakers, and stereo into a card whose sender has a larger layout; the tests cover the sums, not the way through the card.
