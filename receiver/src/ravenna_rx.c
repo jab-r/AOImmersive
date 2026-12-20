@@ -48,6 +48,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <math.h>
 #include <poll.h>
@@ -323,13 +324,22 @@ static void identify_now(void)
     dac_close(d);
 }
 
+/* Before the receiver starts itself again: nothing it has open is to reach
+ * the new start. They are marked to be closed by the exec and not closed here,
+ * because a Mac's libraries guard descriptors of their own, and closing one
+ * of those ends the program. */
+static void leave_behind(void)
+{
+    for (int fd = 3; fd < 1024; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
+
 /* For the places that wait before there is anything to play, for a room or
  * for its sender: there the new start needs nothing put back first. */
 static void again_if_set(void)
 {
     if (g_identify && !g_set && g_argv) identify_now();
     if (!g_set || !g_argv) return;
-    for (int fd = 3; fd < 1024; fd++) close(fd);
+    leave_behind();
     execvp(g_argv[0], g_argv);
     perror("ravenna-rx: could not start again");
     _exit(EXIT_FAILURE);
@@ -338,7 +348,7 @@ static void again_if_set(void)
 static void stuck(double s)
 {
     fprintf(stderr, "ravenna-rx: the receiver has not turned for %.0f s (a call that does not return); starting again\n", s);
-    for (int fd = 3; fd < 1024; fd++) close(fd);
+    leave_behind();
     execvp(g_argv[0], g_argv);
     perror("ravenna-rx: could not start again");
     _exit(EXIT_FAILURE);
@@ -2312,7 +2322,7 @@ int main(int argc, char **argv)
         for (int i = 0; to && i < argc; i++)
             if (strcmp(argv[i], "--asking") != 0) to[n++] = argv[i];
         if (to && ask_it) to[n++] = "--asking";
-        for (int fd = 3; fd < 1024; fd++) close(fd);
+        leave_behind();
         execvp(argv[0], to ? to : argv);
         perror("ravenna-rx: could not start again");
         return EXIT_RATE_CHANGED;
