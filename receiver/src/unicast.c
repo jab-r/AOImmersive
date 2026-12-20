@@ -163,22 +163,41 @@ int unicast_get_card(const uint8_t *p, size_t len, struct unicast_card *c)
     return 0;
 }
 
-int unicast_card_pick(const struct unicast_card *c, const char *speakers,
-                      struct in_addr group[UNICAST_MAX_CH])
+int unicast_card_map(const struct unicast_card *c, const char *speakers, int lenient,
+                     struct in_addr group[UNICAST_MAX_CH], signed char chan[UNICAST_MAX_CH], int *wide)
 {
     if (!speakers) {
         memcpy(group, c->group, sizeof(c->group[0]) * (size_t)c->channels);
+        for (int i = 0; chan && i < c->channels; i++) chan[i] = (signed char)i;
+        if (wide) *wide = c->channels;
         return c->channels;
     }
-    for (int n = 0; n < UNICAST_MAX_CH;) {
+    int n = 0;
+    for (int w = 0; w < UNICAST_MAX_CH; w++) {
         const size_t len = strcspn(speakers, ",");
         int i = 0;
         while (i < c->channels && (strlen(c->speaker[i]) != len
                                    || strncasecmp(c->speaker[i], speakers, len) != 0)) i++;
-        if (len == 0 || i == c->channels) return -1;
-        group[n++] = c->group[i];
-        if (speakers[len] == 0) return n;
+        if (len == 0) return -1;
+        if ((len == 1 && speakers[0] == '-') || (i == c->channels && lenient)) {
+            if (chan) chan[w] = -1;
+        } else if (i == c->channels) {
+            return -1;
+        } else {
+            if (chan) chan[w] = (signed char)n;
+            group[n++] = c->group[i];
+        }
+        if (speakers[len] == 0) {
+            if (wide) *wide = w + 1;
+            return n;
+        }
         speakers += len + 1;
     }
     return -1;
+}
+
+int unicast_card_pick(const struct unicast_card *c, const char *speakers,
+                      struct in_addr group[UNICAST_MAX_CH])
+{
+    return unicast_card_map(c, speakers, 0, group, NULL, NULL);
 }

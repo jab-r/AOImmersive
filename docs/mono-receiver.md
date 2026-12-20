@@ -59,6 +59,9 @@ sudo ravenna-rx --iface eth0 --dac <alsa-device> \
 - `--dac`: the ALSA device.
   Stereo-only I2S DACs need the small ALSA definition in the Tier 1 directory to accept one channel.
 
+A speaker can also be given its room and its place in it from the page of a sender, with nobody logging in to it: `--room NAME --settings FILE` in place of `--group`, or installed with `install-rx.sh --shipped`.
+The page then shows each box with a button that makes it sound, so that a row of the same boxes can be told apart; see "A receiver that is set up from a sender's page" in [`receiver.md`](receiver.md).
+
 To see what is on the network first, ask the driver host: `curl -s http://<driver-host>:8080/api/sources`.
 
 Build instructions, every option and the measured figures are in [`receiver.md`](receiver.md).

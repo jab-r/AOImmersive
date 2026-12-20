@@ -66,20 +66,71 @@ int main(void)
 
     announce_stop();
 
-    /* The message that sets the delay of a room's receivers. */
-#define SET(text, card) set_get(SET_WORD text, strlen(SET_WORD text), card)
-    check("a delay set for the room is taken", SET("{\"card\":\"desk\",\"link_offset_ms\":500}", "desk") == 500.0);
-    check("whichever comes first", SET("{\"link_offset_ms\":62.5,\"card\":\"desk\"}", "desk") == 62.5);
-    check("with spaces as some write it", SET("{\"card\": \"desk\", \"link_offset_ms\": 300}", "desk") == 300.0);
-    check("one for another room is not", SET("{\"card\":\"desk2\",\"link_offset_ms\":500}", "desk") == 0.0);
-    check("nor by a receiver that is in no room", SET("{\"card\":\"\",\"link_offset_ms\":500}", "") == 0.0);
-    check("nor one out of range", SET("{\"card\":\"desk\",\"link_offset_ms\":5000}", "desk") == 0.0
-                                  && SET("{\"card\":\"desk\",\"link_offset_ms\":0}", "desk") == 0.0
-                                  && SET("{\"card\":\"desk\",\"link_offset_ms\":\"x\"}", "desk") == 0.0);
-    check("nor a line of another kind", set_get("aoimmersive-endpoint-1 {\"card\":\"desk\",\"link_offset_ms\":500}", 62, "desk") == 0.0);
+    /* The messages that set the delay of a room's receivers, and the
+     * speakers of one of them. */
+    const struct endpoint desk = { .card = "desk", .id = "00aa11bb22cc33dd", .channels = 4 };
+    const struct endpoint nowhere = { .id = "00aa11bb22cc33dd", .channels = 4 };
+    struct set_msg m;
+#define SET(text, me) set_get(SET_WORD text, strlen(SET_WORD text), me, &m)
+    check("a delay set for the room is taken",
+          SET("{\"card\":\"desk\",\"link_offset_ms\":500}", &desk) && m.link_offset_ms == 500.0 && !m.has_speakers);
+    check("whichever comes first", SET("{\"link_offset_ms\":62.5,\"card\":\"desk\"}", &desk) && m.link_offset_ms == 62.5);
+    check("with spaces as some write it",
+          SET("{\"card\": \"desk\", \"link_offset_ms\": 300}", &desk) && m.link_offset_ms == 300.0);
+    check("one for another room is not", !SET("{\"card\":\"desk2\",\"link_offset_ms\":500}", &desk)
+                                         && !SET("{\"card\":\"des\",\"link_offset_ms\":500}", &desk));
+    check("nor by a receiver that is in no room", !SET("{\"card\":\"\",\"link_offset_ms\":500}", &nowhere));
+    check("nor one out of range", !SET("{\"card\":\"desk\",\"link_offset_ms\":5000}", &desk)
+                                  && !SET("{\"card\":\"desk\",\"link_offset_ms\":0}", &desk)
+                                  && !SET("{\"card\":\"desk\",\"link_offset_ms\":\"x\"}", &desk));
+    check("nor a line of another kind",
+          !set_get("aoimmersive-endpoint-1 {\"card\":\"desk\",\"link_offset_ms\":500}", 62, &desk, &m));
+    check("speakers set for this receiver are taken",
+          SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L,R,-,Ltf\"}", &desk) && m.has_speakers
+              && strcmp(m.speakers, "L,R,-,Ltf") == 0 && m.link_offset_ms == 0.0);
+    check("also by one that is in no room yet", SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L\"}", &nowhere));
+    check("and a delay with them", SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"-,-\",\"link_offset_ms\":40}", &desk)
+                                   && m.has_speakers && m.link_offset_ms == 40.0);
+    check("those for another receiver are not", !SET("{\"to\":\"00aa11bb22cc33de\",\"speakers\":\"L,R\"}", &desk)
+                                                && !SET("{\"to\":\"00aa11bb22cc33de\",\"card\":\"desk\",\"link_offset_ms\":40}", &desk));
+    check("nor speakers for a whole room", !SET("{\"card\":\"desk\",\"speakers\":\"L,R\"}", &desk));
+    check("nor more of them than the DAC has channels", !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L,R,C,LFE,Ls\"}", &desk));
+    check("nor one twice, in capitals or not", !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L,R,l\"}", &desk));
+    check("nor names that are none", !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L,,R\"}", &desk)
+                                     && !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"L;rm\"}", &desk)
+                                     && !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":\"Leftfront\"}", &desk)
+                                     && !SET("{\"to\":\"00aa11bb22cc33dd\",\"speakers\":7}", &desk));
+#define TO "{\"to\":\"00aa11bb22cc33dd\","
+    check("a receiver in no room is given one, with its speakers and a name",
+          SET(TO "\"room\":\"theatre\",\"speakers\":\"L,R\",\"label\":\"front left & right\"}", &nowhere) && m.has_room
+              && strcmp(m.room, "theatre") == 0 && m.has_speakers && m.has_label && strcmp(m.label, "front left & right") == 0
+              && m.one_dac == -1 && !m.identify);
+    check("or taken out of its room, and its speakers with it",
+          SET(TO "\"room\":\"\",\"speakers\":\"\"}", &desk) && m.has_room && !m.room[0] && m.has_speakers && !m.speakers[0]);
+    check("a room's name must be one that a sender can have",
+          !SET(TO "\"room\":\"my room\"}", &desk) && !SET(TO "\"room\":\"9lives\"}", &desk)
+              && !SET(TO "\"room\":\"averyveryverylongname\"}", &desk) && !SET(TO "\"room\":3}", &desk));
+    check("how it keeps step is said as true or false",
+          SET(TO "\"one_dac\":true}", &desk) && m.one_dac == 1 && SET(TO "\"one_dac\": false}", &desk) && m.one_dac == 0
+              && !SET(TO "\"one_dac\":1}", &desk));
+    check("asked to sound", SET(TO "\"identify\":true}", &desk) && m.identify && !SET(TO "\"identify\":false}", &desk));
+    check("none of that for a whole room",
+          !SET("{\"card\":\"desk\",\"room\":\"x\"}", &desk) && !SET("{\"card\":\"desk\",\"identify\":true}", &desk)
+              && SET("{\"card\":\"desk\",\"link_offset_ms\":40,\"label\":\"x\"}", &desk) && !m.has_label);
+    check("nor a name with what a line of the file cannot hold", !SET(TO "\"label\":\"a\\nb\"}", &desk));
+    char one[20], two[20], again[20];
+    endpoint_id(one, "hw:CARD=A");
+    endpoint_id(two, "hw:CARD=B");
+    endpoint_id(again, "hw:CARD=A");
+    check("a receiver's id is the same each time, and another's for another DAC",
+          strlen(one) == 16 && strcmp(one, again) == 0 && strcmp(one, two) != 0);
     char line[DISCOVER_MAX + 1];
-    struct endpoint e = { .name = "n", .card = "desk", .link_offset_ms = 500.0, .settable = 1 };
+    struct endpoint e = { .name = "n", .card = "desk", .link_offset_ms = 500.0, .settable = 1, .id = "00aa11bb22cc33dd",
+                          .channels = 8, .sync = "resample", .label = "front", .given = 1 };
     endpoint_put(line, &e);
+    check("a receiver says which one it is, its DAC's channels and how it keeps step",
+          strstr(line, "\"id\":\"00aa11bb22cc33dd\"") && strstr(line, "\"channels\":8") && strstr(line, "\"sync\":\"resample\"")
+              && strstr(line, "\"label\":\"front\"") && strstr(line, "\"given\":true"));
     check("a receiver says its delay and that it can be set", strstr(line, "\"link_offset_ms\":500,\"settable\":true") != NULL);
     e.link_offset_ms = 0.0;
     endpoint_put(line, &e);

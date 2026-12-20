@@ -58,11 +58,11 @@ Previous goes to the start of the track first, and to the track before it within
 
 **Rooms** shows each room with the receivers that play it: the machine and its DAC, the speakers, whether packets arrive and at which rate, its clock, and how much audio has been missing.
 A room is a sound card of this machine with its sender.
-Under a room whose layout is known it also names the speakers that no receiver plays.
+Under a room whose layout is known it shows the room by its speakers: for each one the receiver that plays it and on which of its outputs, "nobody", or two names in red when it is played twice.
 Receivers say this of themselves every two seconds, to everyone on their network; one that has not been heard for seven seconds is taken off the list.
 See "A room by its name" and "Seeing the receivers" in [`receiver.md`](receiver.md).
 
-A receiver is put in a room when it is installed, with `--room NAME --speakers L,R`.
+A receiver is put in a room when it is installed, with `--room NAME --speakers L,R`, or from this page, see below.
 If no sender has a room of that name, the receiver waits, and the room appears here as "not on this sender yet", with the receivers that wait for it and the smallest layout that has their speakers.
 What the page offers then depends on how the player was installed:
 
@@ -83,6 +83,34 @@ The helper runs a copy of `install-tx.sh` that only root can change, which `inst
 
 Since the page has no password, anyone on the network who can reach it can make a room that a receiver asks for, 16 at most, and a receiver's request can be forged by anyone on the network.
 Rooms are removed with `sudo sender/install-tx.sh --card NAME --remove`, not from the page.
+
+#### Setting receivers up from the page
+
+A receiver installed with `install-rx.sh`, or started with `--settings`, takes its room, its speakers and a name from this page, so nobody has to log in to it; one installed with `install-rx.sh --shipped` was told nothing else.
+Everything set here is the receiver's own and is kept there: the page remembers nothing, and another sender's page shows the same.
+See "A receiver that is set up from a sender's page" and "A room of several receivers" in [`receiver.md`](receiver.md).
+
+- **New receivers**, at the top, are those on the network that are in no room.
+  **Sound** has a box play a quiet tone on each of its outputs in turn, a second each, which tells a row of the same boxes apart and the outputs of one box as well; it asks first, and a receiver does it only while no music comes to it.
+  **Name** gives it a name of its own, such as "front left".
+  **Room** puts it in one of the rooms, or in a new one whose name is asked for.
+  A room of a new name is then one that receivers wait for, and is made as above.
+- **A receiver in a room** has a choice for each output of its DAC: one of the room's speakers, or "—" for an output that stays silent.
+  **Apply** sends it, and the receiver starts again with it, which is heard for a moment in that box.
+  A speaker chosen for a second output of the same box leaves the first.
+- **Fill in** is there while receivers of the room have not been given speakers; until then each plays the first speakers of the room that fit its DAC.
+  It proposes speakers for all of them, in the order of the layout: first to the boxes that keep PTP time, so that the front speakers are on those; a box with two outputs or more gets whole pairs, such as L and R or the two top front, while there are any; boxes with one output take what is left.
+  What a receiver has been given already stays.
+  The proposal can be changed output by output, and **Apply all** sends it.
+  Two boxes of eight in 7.1.6 come out as the eight speakers at ear height on one and the six above on the other, with two outputs silent.
+- **Room** on a receiver moves it to another room or takes it out of its room.
+  A receiver that joins others is given their buffer, and all of them are set to keep step with each other.
+- **bit for bit** is there for a receiver that is alone in its room: it then plays every sample as it is, at its DAC's own speed (`--one-dac`).
+- **Warnings** stand in red under a room of several receivers: a speaker that two of them play; a receiver that plays at its DAC's own speed, which drifts from the others; receivers with different buffers; and pairs of speakers on different boxes that do not both keep PTP time, which can be about 1 ms apart.
+  The last is how a room of boxes on Wi-Fi is, and a reason to have the front speakers on one box or on a wire.
+- A room that receivers wait for and that names no speakers is offered with the largest layout that their outputs can play: two boxes of eight are offered 9.1.6, and 7.1.6 can be chosen.
+- A receiver that the page cannot set (started without `--settings`, or older than this) is listed as before, without these controls.
+- The page has no password: whoever can open it can move receivers between rooms, as they can choose the music.
 
 **Plays to** below that chooses the sound card, and so the room.
 Each card is shown with the layout of its sender and the receivers that have been heard to play it, with their speakers, such as "office · stereo — desk (L, R)".
@@ -186,8 +214,10 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `GET /api/browse?path=P` | | the folders and tracks of a folder; `P` is empty for the list of music folders |
 | `GET /api/find?q=WORDS` | | folders and tracks, 200 at most |
 | `GET /api/cover?path=P` | | the picture of a folder or of a track's folder |
-| `GET /api/rooms` | | the rooms with the receivers heard on the network, the rooms that receivers wait for, and the receivers of other senders |
+| `GET /api/rooms` | | the rooms with the receivers heard on the network, what is amiss in each and the speakers proposed for receivers that have none, the rooms that receivers wait for, the receivers in no room, and the receivers of other senders |
 | `POST /api/room` | `name`, `layout` | make a room that a receiver waits for, if the helper is installed |
+| `POST /api/receiver` | `id`, and any of `room`, `speakers` (a list, one for each output, `"-"` for a silent one), `label`, `one_dac` | tell a receiver what is its own from now on; `id` is the one it announces |
+| `POST /api/identify` | `id` | have a receiver play a tone on each of its outputs in turn |
 | `POST /api/add` | `paths`, `how`: `now`, `next` or `end`, `start` | queue files or whole folders; `now` replaces the queue and plays, from the track `start` if given |
 | `POST /api/play` | `id`, or nothing | play a track of the queue, or go on |
 | `POST /api/pause`, `stop`, `next`, `previous` | | |
@@ -215,12 +245,18 @@ On one machine, Ubuntu 24.04:
 - Choosing a card, with silent files on a machine with two: the player moved to the other card, reported one that another program held, and warned of a card that no sender took the sound of.
 - The page was looked at in Firefox, at the width of a desk and of a phone, on a library of 7.1.4 WAV and 7.1 FLAC files on a network disk.
 - `install-player.sh` in a container, with a stand-in for `systemctl`.
+- Setting receivers up, on a Linux PC with a 7.1.6 test room and receivers that played into nothing, started with a DAC and a settings file alone.
+  Two of eight channels, then one of eight with two of two and one of one, then fourteen of one channel: each was listed as new, named and put in the room, and took the speakers the page proposed; every speaker of the room was then played once, by receivers that were all receiving.
+  One was moved to a room of its own, set to bit for bit, moved back (it was set to keep step again and given the room's buffer) and taken out of its room.
+  The Rooms tab was looked at in Firefox in each state, and Fill in, a changed output and Apply all were pressed there by a script.
+  `player_test.py` has the proposals, the warnings, the message to a receiver and the requests that must be refused.
 
 Not checked:
 
 - Music through it to speakers has not been confirmed by ear.
 - A folded file from the player through a sender to speakers, and stereo into a card whose sender has a larger layout; the tests cover the sums, not the way through the card.
 - The Rooms list with receivers on other machines; it was tried with a receiver on the same one.
+- Setting up a real receiver on another machine from the page, sound through it, and the Sound, Name and Room controls pressed by hand in a browser; their requests were sent by a script.
 - Naming a program of another account that holds a card without playing; it was tried with one of the same account.
 - The installed service on a real machine, and a machine other than the one the players of other kinds run on.
 - Apple Lossless tags and pictures, and browsers other than Firefox.

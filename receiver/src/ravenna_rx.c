@@ -163,47 +163,171 @@ static uint64_t mono_now_ns(void)
  * left where it was until the new start takes it over. */
 #define STUCK_S 30.0
 
-/* --settings FILE: the link offset that a sender's page has set is kept there
- * and goes before the one of the command line, so that it stays over a new
- * start. The file is one line, link_offset_ms=N. */
+/* --settings FILE: what a sender's page has set is kept there and goes before
+ * the same on the command line, so that it stays over a new start. The file
+ * has a line for each: link_offset_ms=N, room=NAME, speakers=L,R,-, label=TEXT,
+ * one_dac=1. */
 static char **g_argv;
 static const char *g_settings;
+static struct kept {
+    double offset_ms;                      /* 0: none */
+    int    has_speakers;
+    char   speakers[160];
+    int    has_room;                       /* also with "": in none, whatever --room says */
+    char   room[32];
+    char   label[32];
+    int    one_dac;                        /* 1, 0, or -1: as the command line says */
+} g_kept = { .one_dac = -1 };              /* what the file holds */
 static double g_offset_ms;                 /* the one in use, as asked for */
-static volatile sig_atomic_t g_set;        /* another was set: start again with it */
+static char g_speakers[160];               /* likewise, or "" */
+static char g_room[32];
+static int g_one_dac;
+static int g_named;                        /* it plays speakers by their names, so they can be set */
+static volatile sig_atomic_t g_set;        /* something was set: start again with it */
+static volatile sig_atomic_t g_identify;   /* asked to say which box this is */
+static const char *g_dac;
+static int g_most;                         /* its channels, or 0 */
 
-static double settings_read(const char *file)
+static void settings_read(const char *file, struct kept *k)
 {
     FILE *f = fopen(file, "r");
-    double ms = 0.0;
-    if (!f) return 0.0;
-    if (fscanf(f, "link_offset_ms=%lf", &ms) != 1 || !(ms >= 0.25 && ms <= 1000.0)) ms = 0.0;
-    fclose(f);
-    return ms;
+    char line[256];
+    memset(k, 0, sizeof(*k));
+    k->one_dac = -1;
+    while (f && fgets(line, sizeof(line), f)) {
+        double ms;
+        line[strcspn(line, "\r\n")] = 0;
+        if (sscanf(line, "link_offset_ms=%lf", &ms) == 1 && ms >= 0.25 && ms <= 1000.0) {
+            k->offset_ms = ms;
+        } else if (strncmp(line, "speakers=", 9) == 0 && line[9] && strlen(line + 9) < sizeof(k->speakers)) {
+            snprintf(k->speakers, sizeof(k->speakers), "%s", line + 9);
+            k->has_speakers = 1;
+        } else if (strncmp(line, "room=", 5) == 0 && strlen(line + 5) < sizeof(k->room)) {
+            snprintf(k->room, sizeof(k->room), "%s", line + 5);
+            k->has_room = 1;
+        } else if (strncmp(line, "label=", 6) == 0 && strlen(line + 6) < sizeof(k->label)) {
+            snprintf(k->label, sizeof(k->label), "%s", line + 6);
+        } else if (strcmp(line, "one_dac=1") == 0 || strcmp(line, "one_dac=0") == 0) {
+            k->one_dac = line[8] == '1';
+        }
+    }
+    if (f) fclose(f);
+}
+
+static int settings_write(const struct kept *k)
+{
+    char tmp[1024];
+    if (snprintf(tmp, sizeof(tmp), "%s.new", g_settings) >= (int)sizeof(tmp)) return -1;
+    FILE *f = fopen(tmp, "w");
+    int ok = f != NULL;
+    if (ok && k->offset_ms > 0.0) ok = fprintf(f, "link_offset_ms=%.6g\n", k->offset_ms) > 0;
+    if (ok && k->has_room) ok = fprintf(f, "room=%s\n", k->room) > 0;
+    if (ok && k->has_speakers) ok = fprintf(f, "speakers=%s\n", k->speakers) > 0;
+    if (ok && k->label[0]) ok = fprintf(f, "label=%s\n", k->label) > 0;
+    if (ok && k->one_dac >= 0) ok = fprintf(f, "one_dac=%d\n", k->one_dac) > 0;
+    if ((f && fclose(f) != 0) || !ok || rename(tmp, g_settings) != 0) {
+        fprintf(stderr, "ravenna-rx: a sender's page set something, but %s cannot be written (%s); "
+                        "staying as it is\n", g_settings, strerror(errno));
+        return -1;
+    }
+    return 0;
 }
 
 /* Called from the thread that announces, see announce_settable(). */
-static void set_offset(double ms)
+static void set_kept(const struct set_msg *m)
 {
-    if (fabs(ms - g_offset_ms) < 1e-6) return;
-    char tmp[1024];
-    if (snprintf(tmp, sizeof(tmp), "%s.new", g_settings) >= (int)sizeof(tmp)) return;
-    FILE *f = fopen(tmp, "w");
-    const int ok = f && fprintf(f, "link_offset_ms=%.6g\n", ms) > 0;
-    if ((f && fclose(f) != 0) || !ok || rename(tmp, g_settings) != 0) {
-        fprintf(stderr, "ravenna-rx: a link offset of %.6g ms was set from a sender's page, but %s cannot be "
-                        "written (%s); staying at %.6g ms\n", ms, g_settings, strerror(errno), g_offset_ms);
+    struct kept k = g_kept;
+    if (g_set) return;
+    if (m->identify) g_identify = 1;
+    const int offset = m->link_offset_ms > 0.0 && fabs(m->link_offset_ms - g_offset_ms) >= 1e-6;
+    const int room = m->has_room && strcasecmp(m->room, g_room) != 0;
+    /* Speakers are a room's: in another one, those that come with it or none. */
+    const int speakers = g_named && (m->has_speakers ? strcasecmp(m->speakers, g_speakers) != 0 : room && g_speakers[0]);
+    const int label = m->has_label && strcmp(m->label, k.label) != 0;
+    const int one = m->one_dac >= 0 && m->one_dac != g_one_dac;
+    if (!offset && !room && !speakers && !label && !one) return;
+    if (offset) k.offset_ms = m->link_offset_ms;
+    if (room) {
+        snprintf(k.room, sizeof(k.room), "%s", m->room);
+        k.has_room = 1;
+    }
+    if (speakers) {
+        snprintf(k.speakers, sizeof(k.speakers), "%s", m->has_speakers ? m->speakers : "");
+        k.has_speakers = k.speakers[0] != 0;
+    }
+    if (label) snprintf(k.label, sizeof(k.label), "%s", m->label);
+    if (one) k.one_dac = m->one_dac;
+    if (settings_write(&k) != 0) return;
+    if (label) {
+        /* A name changes nothing that plays. */
+        fprintf(stderr, "ravenna-rx: named \"%s\" from a sender's page; kept in %s\n", k.label, g_settings);
+        announce_label(k.label);
+    }
+    if (offset)
+        fprintf(stderr, "ravenna-rx: a link offset of %.6g ms was set from a sender's page (it was %.6g ms); kept in %s; "
+                        "starting again with it\n", k.offset_ms, g_offset_ms, g_settings);
+    if (room)
+        fprintf(stderr, "ravenna-rx: put in %s%s from a sender's page (it was in %s%s); kept in %s; starting again there\n",
+                k.room[0] ? "the room " : "no room", k.room, g_room[0] ? "the room " : "none", g_room, g_settings);
+    if (speakers)
+        fprintf(stderr, "ravenna-rx: the speakers %s were set from a sender's page (%s%s); kept in %s; "
+                        "starting again with them\n", k.speakers[0] ? k.speakers : "(none)",
+                g_speakers[0] ? "they were " : "none were set before", g_speakers, g_settings);
+    if (one)
+        fprintf(stderr, "ravenna-rx: set from a sender's page to %s; kept in %s; starting again so\n",
+                k.one_dac ? "play at the DAC's own speed, bit for bit" : "keep step with other receivers", g_settings);
+    g_kept = k;
+    if (offset || room || speakers || one) g_set = 1;
+}
+
+/* Which box is this, and which of its outputs is which: a quiet tone, on each
+ * channel of the DAC in turn. The DAC must not be open. */
+static void identify_now(void)
+{
+    const int ch = g_most > 0 ? g_most : 2, rate = 48000;
+    long room = 0;
+    int refused = 0;
+    g_identify = 0;
+    struct dac *d = dac_open(g_dac, ch, rate, 200000, &room, &refused);
+    if (!d) {
+        fprintf(stderr, "ravenna-rx: asked from a sender's page to sound, but the DAC cannot be opened for it\n");
         return;
     }
-    fprintf(stderr, "ravenna-rx: a link offset of %.6g ms was set from a sender's page (it was %.6g ms); kept in %s; "
-                    "starting again with it\n", ms, g_offset_ms, g_settings);
-    g_offset_ms = ms;
-    g_set = 1;
+    fprintf(stderr, "ravenna-rx: asked from a sender's page to sound: a tone on each of the DAC's %d channels in turn\n", ch);
+    static uint8_t buf[480 * MAX_CHANNELS * 3];
+    int started = 0;
+    for (int c = 0; c < ch && !g_stop && !g_set; c++) {
+        for (int block = 0; block < 100; block++) {        /* a second: 0.7 s of tone and a pause */
+            memset(buf, 0, sizeof(buf));
+            for (int i = 0; block < 70 && i < 480; i++) {
+                const int n = block * 480 + i;
+                const double fade = n < 960 ? n / 960.0 : n > 70 * 480 - 960 ? (70 * 480 - n) / 960.0 : 1.0;
+                const int32_t v = (int32_t)(sin(2.0 * M_PI * 440.0 * n / rate) * fade * 0.0316 * 8388607.0);
+                uint8_t *at = buf + ((size_t)i * (size_t)ch + (size_t)c) * 3;
+                at[0] = (uint8_t)v;
+                at[1] = (uint8_t)(v >> 8);
+                at[2] = (uint8_t)(v >> 16);
+            }
+            if (dac_write(d, buf, 480, (size_t)ch * 3) < 0) {
+                c = ch;
+                break;
+            }
+            if (!started && block == 9) {
+                dac_start(d, 0);
+                started = 1;
+            }
+            announce_alive();
+        }
+    }
+    if (started) dac_drain(d);
+    dac_close(d);
 }
 
 /* For the places that wait before there is anything to play, for a room or
  * for its sender: there the new start needs nothing put back first. */
 static void again_if_set(void)
 {
+    if (g_identify && !g_set && g_argv) identify_now();
     if (!g_set || !g_argv) return;
     for (int fd = 3; fd < 1024; fd++) close(fd);
     execvp(g_argv[0], g_argv);
@@ -288,14 +412,16 @@ static void usage(const char *prog)
         "                       without, the sender is asked for a copy of them,\n"
         "                       as with --from. Also spelled --card\n"
         "  --speakers L,R       (--room, --from) the DAC's channels, by the names that\n"
-        "                       ravenna-tx prints. Default: all\n"
+        "                       ravenna-tx prints; - is one that stays silent, as\n"
+        "                       in L,R,-,-. Default: all, or the first that fit\n"
         "  --clock MODE         auto (default): PTP while it agrees with the\n"
         "                       stream, else the stream's own packets. ptp: only\n"
         "                       the system's TAI clock. sender: the time asked\n"
         "                       from the sender (the default with --from)\n"
         "  --port N             UDP port (default %d)\n"
         "  --channels N         channels in the stream, 1..%d (default %d). Not\n"
-        "                       needed with several groups\n"
+        "                       needed with several groups. With speakers by their\n"
+        "                       names: the channels of a DAC that does not say\n"
         "  --rate HZ            play only this sample rate. Default: whatever the\n"
         "                       stream has, also when it changes (with --sync clock:\n"
         "                       %d)\n"
@@ -327,8 +453,11 @@ static void usage(const char *prog)
         "                       for DSD64. With --sync resample the DSD is decoded,\n"
         "                       interpolated and re-modulated; with --sync none it\n"
         "                       reaches the DAC bit for bit\n"
-        "  --settings FILE      let a sender's page set the link offset of the room:\n"
-        "                       it is kept in FILE and goes before --link-offset-ms\n"
+        "  --settings FILE      let a sender's page set this receiver's room, speakers,\n"
+        "                       name, link offset and whether it plays as --one-dac:\n"
+        "                       they are kept in FILE and go before the options.\n"
+        "                       With --dac and nothing else, it waits to be given a\n"
+        "                       room. --dac auto takes the DAC it finds\n"
         "  --no-conceal         play a lost packet as silence. Otherwise the sound\n"
         "                       before it is carried on through the gap, for up to\n"
         "                       10 ms, so that the loss does not click; see conceal.h\n"
@@ -374,7 +503,45 @@ struct out_path {
     double           per;      /* frames of the stream in one of the DAC's */
     int              carry;    /* a frame that waits for its pair */
     uint8_t          carried[MAX_CHANNELS * 3];
+    int              wide;     /* the DAC's channels, if not each of ours is one of them; else 0 */
+    signed char      chan[MAX_CHANNELS];   /* ...and which of ours is on each, or -1: silent */
 };
+
+/* dac_write() for a DAC with channels that are left silent, or with ours in
+ * another order: each row is laid out anew. `row` is that of our channels. */
+static long path_write(struct out_path *o, const uint8_t *p, size_t frames, size_t row)
+{
+    static uint8_t out[BLOCK_FRAMES * MAX_CHANNELS * 4];
+    if (!o->wide) return dac_write(o->pcm, p, frames, row);
+    const size_t one = row / (size_t)o->channels, to = one * (size_t)o->wide;
+    long total = 0;
+    while (frames) {
+        const size_t n = frames < BLOCK_FRAMES ? frames : BLOCK_FRAMES;
+        for (size_t f = 0; f < n; f++) {
+            const uint8_t *in = p + f * row;
+            uint8_t *at = out + f * to;
+            /* Silence is zeros, but DSD's is a pattern, and DoP's has the
+             * marker of its frame above it. */
+            const int dop = one == 3 && (in[2] == 0x05 || in[2] == 0xFA) && (o->dop || o->dsd_out);
+            for (int c = 0; c < o->wide; c++, at += one) {
+                if (o->chan[c] >= 0) {
+                    memcpy(at, in + (size_t)o->chan[c] * one, one);
+                } else if (dop) {
+                    at[0] = at[1] = 0x69;
+                    at[2] = in[2];
+                } else {
+                    memset(at, one == 3 ? 0 : 0x69, one);
+                }
+            }
+        }
+        const long w = dac_write(o->pcm, out, n, to);
+        if (w < 0) return w;
+        total += w;
+        p += n * row;
+        frames -= n;
+    }
+    return total;
+}
 
 static int dop_rate(int rate_hz)
 {
@@ -426,17 +593,17 @@ static long play_direct(struct out_path *o, const uint8_t *in, size_t frames)
         done += n;
         long w;
         if (!o->dsd_out) {
-            w = dac_write(o->pcm, buf, n, row);
+            w = path_write(o, buf, n, row);
         } else {
             dop_clean(&o->enc, buf + held * row, n);
             size_t have = held + n;
             if (!o->bytes) {
-                w = dac_write(o->pcm, buf, have, row);
+                w = path_write(o, buf, have, row);
             } else {
                 o->carry = o->bytes == 4 && (have & 1);
                 have -= (size_t)o->carry;
                 memcpy(o->carried, buf + have * row, (size_t)o->carry * row);
-                w = dac_write(o->pcm, native,
+                w = path_write(o, native,
                               dop_to_native(buf, have, o->channels, o->bytes, o->little, native),
                               (size_t)(o->channels * o->bytes));
             }
@@ -489,20 +656,20 @@ static long play(struct out_path *o, const uint8_t *in,
                 m = dsd_sync_process_gap(o->dsd, 2 * n, dsd_out,
                                          SYNC_CHUNK_FRAMES + 4);
             }
-            w = dac_write(o->pcm, out, dop_pack(&o->enc, dsd_out, m, out),
+            w = path_write(o, out, dop_pack(&o->enc, dsd_out, m, out),
                           row);
         } else if (o->asrc) {
             const size_t m = asrc_process_s24_3le(o->asrc, src, n, out,
                                                   SYNC_CHUNK_FRAMES + 4);
-            w = dac_write(o->pcm, out, m, row);
+            w = path_write(o, out, m, row);
         } else if (o->dop && !src) {
             /* Untouched DoP: fill lost audio with DSD silence under
              * markers that carry on from the last real frame, so the DAC
              * stays in DSD mode. */
             dop_idle(&o->enc, n, out);
-            w = dac_write(o->pcm, out, n, row);
+            w = path_write(o, out, n, row);
         } else {
-            w = dac_write(o->pcm, src ? src : zeros, n, row);
+            w = path_write(o, src ? src : zeros, n, row);
             if (o->dop && src) {
                 const uint8_t last = src[(n - 1) * row + 2];
                 o->enc.marker = (last == 0x05) ? 0xFA : 0x05;
@@ -556,6 +723,13 @@ struct asking {
     int                    discover;
     struct in_addr         addr;         /* who has it */
     char                   names[160];   /* the speakers asked for, "L,R" */
+    /* What is on each channel of the DAC (unicast_card_map()). */
+    int                    lenient;      /* a speaker that the sender lacks stays silent */
+    int                    most;         /* the DAC's channels; 0: not known */
+    int                    wide;
+    signed char            chan[UNICAST_MAX_CH];
+    char                   first[160];   /* the speakers taken when none were asked for and not all fit */
+    int                    said_none;
 };
 
 static const char *card_name(const struct asking *a)
@@ -577,18 +751,50 @@ static int find_groups(struct asking *a)
             /* Of several senders with the room, the one that plays to it. */
             if (a->discover && c.idle && now - start_ns < LOOK_FIRST_NS) continue;
             a->idle = c.idle;
-            a->req.channels = unicast_card_pick(&c, a->speakers, a->req.group);
-            if (a->req.channels < 1) {
+            if (!a->speakers && a->most > 0 && c.channels > a->most) {
+                /* A room with more speakers than this DAC has channels, and
+                 * nobody has said which are ours: the first ones, then. */
+                a->first[0] = 0;
+                for (int i = 0; i < a->most; i++)
+                    snprintf(a->first + strlen(a->first), sizeof(a->first) - strlen(a->first), "%s%s", i ? "," : "",
+                             c.speaker[i]);
+                a->speakers = a->first;
+                fprintf(stderr, "ravenna-rx: the room %s has %d speakers and the DAC %d channels; playing the first, "
+                                "%s, until it is told which are its own\n", c.name, c.channels, a->most, a->first);
+            }
+            a->req.channels = unicast_card_map(&c, a->speakers, a->lenient, a->req.group, a->chan, &a->wide);
+            if (a->req.channels < 0) {
                 fprintf(stderr, "ravenna-rx: not all of --speakers %s are sent; there are:", a->speakers);
                 for (int i = 0; i < c.channels; i++) fprintf(stderr, " %s", c.speaker[i]);
                 fprintf(stderr, "\n");
                 return -1;
             }
+            if (a->req.channels == 0) {
+                /* Another sender of the room may have them. */
+                if (!a->said_none)
+                    fprintf(stderr, "ravenna-rx: the room %s has none of this receiver's speakers (%s) at that sender; "
+                                    "still asking\n", c.name, a->speakers);
+                a->said_none = 1;
+                continue;
+            }
+            /* As the sender spells them, and as they were asked for where it has none. */
             a->names[0] = 0;
-            for (int i = 0; i < a->req.channels; i++)
-                for (int k = 0; k < c.channels; k++)
-                    if (c.group[k].s_addr == a->req.group[i].s_addr && strlen(a->names) + UNICAST_SPEAKER + 1 < sizeof(a->names))
-                        snprintf(a->names + strlen(a->names), UNICAST_SPEAKER + 1, "%s%s", i ? "," : "", c.speaker[k]);
+            const char *asked = a->speakers;
+            for (int w = 0; w < a->wide; w++) {
+                const size_t len = asked ? strcspn(asked, ",") : 0, at = strlen(a->names);
+                const char *name = "-";
+                for (int k = 0; a->chan[w] >= 0 && k < c.channels; k++)
+                    if (c.group[k].s_addr == a->req.group[a->chan[w]].s_addr) name = c.speaker[k];
+                if (a->chan[w] >= 0 || !asked) {
+                    snprintf(a->names + at, sizeof(a->names) - at, "%s%s", w ? "," : "", name);
+                } else {
+                    snprintf(a->names + at, sizeof(a->names) - at, "%s%.*s", w ? "," : "", (int)len, asked);
+                    if (!(len == 1 && asked[0] == '-'))
+                        fprintf(stderr, "ravenna-rx: the room %s has no speaker %.*s at that sender; channel %d of the "
+                                        "DAC stays silent\n", c.name, (int)len, asked, w + 1);
+                }
+                if (asked) asked += len + (asked[len] != 0);
+            }
             if (a->discover) {
                 char ip[INET_ADDRSTRLEN];
                 a->addr = a->find.addr;
@@ -606,7 +812,7 @@ static int find_groups(struct asking *a)
         }
         /* A room whose sender is idle is passed over at first, see above: it is
          * not missing, so nothing is said of it until it could have been taken. */
-        if (now - start_ns > (a->discover ? LOOK_FIRST_NS + 1000000000ull : 1000000000ull)) {
+        if (!a->said_none && now - start_ns > (a->discover ? LOOK_FIRST_NS + 1000000000ull : 1000000000ull)) {
             char say[400];
             if (a->discover)
                 snprintf(say, sizeof(say), "no sender on this network has a room %s%s%s",
@@ -653,7 +859,7 @@ static int has_moved(struct asking *a, uint64_t now_ns)
             continue;
         }
         struct in_addr g[UNICAST_MAX_CH];
-        if (unicast_card_pick(&c, a->speakers, g) != a->req.channels
+        if (unicast_card_map(&c, a->speakers, a->lenient, g, NULL, NULL) != a->req.channels
             || memcmp(g, a->req.group, sizeof(g[0]) * (size_t)a->req.channels) != 0) return 1;
         a->idle = c.idle;
         a->same = 1;
@@ -869,6 +1075,33 @@ int main(int argc, char **argv)
         default:  usage(argv[0]); return 2;
         }
     }
+    /* What a sender's page has set goes before the command line. */
+    if (g_settings) {
+        settings_read(g_settings, &g_kept);
+        if (g_kept.has_room) {
+            from.find.card = g_kept.room[0] ? g_kept.room : NULL;
+            if (g_kept.room[0])
+                fprintf(stderr, "ravenna-rx: the room is %s, as set from a sender's page (%s)\n", g_kept.room, g_settings);
+        }
+        if (g_kept.one_dac == 1 && (sync_given || dop))
+            fprintf(stderr, "ravenna-rx: a sender's page set it to play at the DAC's own speed, which does not go "
+                            "with --sync and --dop; left as it is\n");
+        else if (g_kept.one_dac >= 0)
+            one_dac = g_kept.one_dac;
+    }
+    static char dac_found[60];
+    if (dac && strcmp(dac, "auto") == 0) {
+        if (dac_auto(dac_found, sizeof(dac_found)) != 0) {
+            fprintf(stderr, "ravenna-rx: --dac auto: no sound card that could be a DAC; looking again in a moment\n");
+            sleep(5);
+            return 1;
+        }
+        fprintf(stderr, "ravenna-rx: --dac auto: %s\n", dac_found);
+        dac = dac_found;
+    }
+    /* A box that was told nothing but its DAC waits to be given a room. */
+    const int homeless = g_settings && dac && !from.host && !group_s && !from.find.card
+                         && (!iface || (g_kept.has_room && !g_kept.room[0]));
     /* A room by its name alone: whoever on the network has it is the sender.
      * With an interface its streams are listened for; without one, on Wi-Fi,
      * the sender is asked for a copy of them.
@@ -893,7 +1126,7 @@ int main(int argc, char **argv)
         from.discover = 1;
         from.host = "the network";
     }
-    if ((!iface && !from.host) || !dac) {
+    if (((!iface && !from.host) || !dac) && !homeless) {
         usage(argv[0]);
         return 2;
     }
@@ -901,14 +1134,43 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: --room and --speakers go instead of --group, and --speakers with --room or --from\n");
         return 2;
     }
+    /* Where speakers go by their names, --channels is how many the DAC has,
+     * for one that does not say: the speakers are on the first of them. */
+    g_named = homeless || (!group_s && (from.host || from.find.card));
+    const int dac_wide = g_named ? channels : 0;
+    if (g_named) channels = 0;
+    const int most = dac_wide ? dac_wide : dac_channels(dac);
+    static char fitting[160];
+    g_dac = dac;
+    g_most = most;
+    g_one_dac = one_dac;
+    snprintf(g_room, sizeof(g_room), "%s", card_name(&from));
     if (g_settings) {
-        const double kept = settings_read(g_settings);
+        const double kept = g_kept.offset_ms;
         if (kept > 0.0) {
             fprintf(stderr, "ravenna-rx: the link offset is %.6g ms, as set from a sender's page (%s)\n", kept, g_settings);
             link_offset_ms = kept;
             if (latency_us && kept * 1000.0 > (double)latency_us) latency_us = 0;    /* as much as it needs */
         }
+        if (g_kept.has_speakers && g_named) {
+            fprintf(stderr, "ravenna-rx: the speakers are %s, as set from a sender's page (%s)\n", g_kept.speakers,
+                    g_settings);
+            /* Set for a DAC with more channels than the one that is here now. */
+            snprintf(fitting, sizeof(fitting), "%s", g_kept.speakers);
+            int n = 1;
+            for (char *at = fitting; most > 0 && (at = strchr(at, ',')) != NULL; at++)
+                if (n++ == most) {
+                    fprintf(stderr, "ravenna-rx: the DAC has %d channels; left out: %s\n", most, at + 1);
+                    *at = 0;
+                    break;
+                }
+            from.speakers = fitting;
+            from.lenient = 1;
+        }
     }
+    snprintf(g_speakers, sizeof(g_speakers), "%s", g_kept.has_speakers && g_named ? g_kept.speakers
+                                                   : from.speakers ? from.speakers : "");
+    from.most = most;
     if (one_dac) {
         if (sync_given || dop) {
             fprintf(stderr, "ravenna-rx: --one-dac goes without --sync and --dop\n");
@@ -962,11 +1224,28 @@ int main(int argc, char **argv)
     snprintf(me.speakers, sizeof(me.speakers), "%s", from.speakers ? from.speakers : "");
     me.link_offset_ms = g_offset_ms = link_offset_ms;
     me.settable = g_settings != NULL;
-    if (g_settings) announce_settable(set_offset);
+    endpoint_id(me.id, dac);
+    me.channels = most;
+    me.given = from.speakers != NULL;
+    snprintf(me.sync, sizeof(me.sync), "%s", sync_clock ? "clock" : sync_resample ? "resample" : "none");
+    if (g_settings) announce_settable(set_kept);
     if (announce_start(&me) != 0) perror("ravenna-rx: cannot say that it is here (continuing)");
+    announce_label(g_kept.label);
     g_argv = argv;
     announce_watch(STUCK_S, stuck);
+    if (homeless) {
+        fprintf(stderr, "ravenna-rx: in no room yet; a sender's page can put it in one\n");
+        while (!g_stop) {
+            const struct timespec nap = { 0, 100000000 };
+            announce_alive();
+            again_if_set();
+            nanosleep(&nap, NULL);
+        }
+        announce_stop();
+        return 0;
+    }
 
+    const struct asking *named = NULL;     /* where the speakers' channels were found out */
     if (from.host && !group_s) {
         from.by_name = 1;
         from.find.host = from.discover ? NULL : from.host;
@@ -974,6 +1253,7 @@ int main(int argc, char **argv)
         sk.groups = from.req.channels;
         memcpy(sk.group, from.req.group, sizeof(sk.group[0]) * (size_t)sk.groups);
         snprintf(me.speakers, sizeof(me.speakers), "%s", from.names);
+        named = &from;
     }
     if (wired_room) {
         /* Ask which streams the room's speakers are, then listen for them, and
@@ -987,6 +1267,7 @@ int main(int argc, char **argv)
         sk.groups = look.req.channels;
         memcpy(sk.group, look.req.group, sizeof(sk.group[0]) * (size_t)sk.groups);
         snprintf(me.speakers, sizeof(me.speakers), "%s", look.names);
+        named = &look;
         if (!single && rx_copies_parse(&sk, group2_s) < 0) {
             fprintf(stderr, "ravenna-rx: --group2 must have a multicast address for each speaker\n");
             return 2;
@@ -1174,6 +1455,17 @@ int main(int argc, char **argv)
     struct out_path path;
     memset(&path, 0, sizeof(path));
     path.channels = channels;
+    if (named) {
+        /* The DAC's channels: those of the speakers, and for a device that
+         * cannot be opened with fewer than it has, the rest of them, silent. */
+        int wide = named->wide, plain = 1;
+        memcpy(path.chan, named->chan, sizeof(path.chan));
+        if (most > wide && (dac_wide || strncmp(dac, "hw:", 3) == 0))
+            while (wide < most) path.chan[wide++] = -1;
+        for (int i = 0; i < wide; i++) plain = plain && path.chan[i] == i;
+        if (wide != channels || !plain) path.wide = wide;
+    }
+    const int dac_ch = path.wide ? path.wide : channels;
     path.dop = dop;
     path.direct = one_dac;
     path.per = 1.0;
@@ -1229,6 +1521,9 @@ int main(int argc, char **argv)
             dop ? "DoP" : "PCM",
             one_dac ? "none (one DAC)" : imx_pll_s ? "clock (i.MX audio PLL)" : sync_clock ? "clock (Si5345)" : !sync_resample ? "none"
                            : dop ? "resample (DSD re-modulated)" : "resample");
+    if (path.wide)
+        fprintf(stderr, "ravenna-rx: on the DAC's %d channels: %s%s\n", path.wide, me.speakers,
+                path.wide > named->wide ? ", and the rest silent" : "");
 
     if (iface2 || group2_s) {
         fprintf(stderr, "ravenna-rx: copies of the streams (ST 2022-7) are taken from %s%s%s\n",
@@ -1249,6 +1544,8 @@ int main(int argc, char **argv)
     unsigned clock_changes = 0;
     int said_clock = 0, said_flight = 0, rc = 0;
     int again = 0;                       /* go to another sender of the room */
+    int sound = 0;                       /* ...after the tone that says which box this is */
+    uint64_t last_rx_ns = 0;
     int ask_it = 0;                      /* ask this one for its streams, which do not get here */
     uint64_t plays_ns = 0;               /* with --iface: since when ours has had something to play; 0: it has not */
     int came = 0;                        /* a packet has, from it */
@@ -1296,6 +1593,16 @@ int main(int argc, char **argv)
             again = 1;
             break;
         }
+        if (g_identify) {
+            /* Not into music: only while nothing comes from the sender. */
+            if (last_rx_ns && mono_now_ns() - last_rx_ns < 1000000000ull) {
+                fprintf(stderr, "ravenna-rx: asked from a sender's page to sound, but it is playing; not now\n");
+                g_identify = 0;
+            } else {
+                sound = again = 1;
+                break;
+            }
+        }
         rx_clock_tick(&clock, mono_now_ns());
         announce_state(rate_ok ? rate_hz : 0, rate_hz > 0 ? lost_frames * 1000u / (uint64_t)rate_hz : 0,
                        clock.source == RX_CLOCK_PTP ? "PTP" : clock.source == RX_CLOCK_SENDER ? "sender"
@@ -1320,7 +1627,7 @@ int main(int argc, char **argv)
             fix = 0;
             if (one_dac && want_dsd) {
                 if (!dsd_dop) {
-                    pcm = dac_open_dsd(dac, channels, rate_hz, latency_us, &buf_frames, &path.bytes,
+                    pcm = dac_open_dsd(dac, dac_ch, rate_hz, latency_us, &buf_frames, &path.bytes,
                                        &path.little);
                     if (pcm) path.per = path.bytes / 2.0;
                 }
@@ -1335,7 +1642,7 @@ int main(int argc, char **argv)
             } else if (follow && dop && !dop_rate(rate_hz)) {
                 fprintf(stderr, "ravenna-rx: that cannot be DoP\n");
                 refused = 1;
-            } else if (!(pcm = dac_open(dac, channels, rate_hz, latency_us, &buf_frames, &refused)) &&
+            } else if (!(pcm = dac_open(dac, dac_ch, rate_hz, latency_us, &buf_frames, &refused)) &&
                        !(follow && refused)) {
                 rc = 1;
                 break;
@@ -1611,6 +1918,7 @@ int main(int argc, char **argv)
             rx++;
             came = 1;
             announce_packet(at_ns);
+            last_rx_ns = mono_now_ns();
             if (rate_ok && lead) rx_clock_packet(&clock, pkt_ts, at_ns);
             else if (one_dac) {
                 const enum dop_content c = dop_look(payload, bytes / part, channels / streams);
@@ -1995,6 +2303,7 @@ int main(int argc, char **argv)
         si5345_restore(&clk);
         si5345_i2c_close(&clk_io);
     }
+    if (sound && !g_stop) identify_now();
     if (again || ask_it) {
         /* As if started again: everything is as it was found, and the room is looked for anew;
          * with --asking or, from there, without it. */

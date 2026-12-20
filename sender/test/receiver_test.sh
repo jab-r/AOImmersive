@@ -21,7 +21,12 @@
 # groups where nothing arrives and the copies as --group2, so that all it
 # plays comes from the copies.
 #
-# usage: [RESTARTS_OK=1] [FROM=1|find] [ROOM=1] [REDUNDANT=1|only] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
+# SILENT=1, with FROM=find or ROOM=1 and two channels, has the receiver play
+# them crossed on a DAC of four channels (--speakers ch02,-,ch01 --channels 4):
+# the second and fourth must be silent and the others every sample. Needs
+# python3.
+#
+# usage: [RESTARTS_OK=1] [FROM=1|find] [ROOM=1] [SILENT=1] [REDUNDANT=1|only] test/receiver_test.sh [IFACE [CHANNELS RATE SECONDS LINK_OFFSET_MS]]
 
 set -eu
 
@@ -74,10 +79,11 @@ addr=$(ip -4 -o addr show dev "$iface" | awk '{ sub(/\/.*/, "", $4); print $4; e
 ears=$!
 if [ "${FROM:-}" = find ]; then
     # It asks before the sender is there, and must find it when it comes.
-    "$rx/ravenna-rx" --room find-test --dac rec --sync none \
+    "$rx/ravenna-rx" --room find-test --dac rec --sync none ${SILENT:+--speakers ch02,-,ch01 --channels 4} \
         --link-offset-ms "$offset" --latency-us $((offset * 2000)) 2> "$tmp/rx.log" &
 elif [ -n "${ROOM:-}" ]; then
     "$rx/ravenna-rx" --iface "$iface" --room find-test --dac rec --rate "$rate" --sync none \
+        ${SILENT:+--speakers ch02,-,ch01 --channels 4} \
         --link-offset-ms "$offset" --latency-us $((offset * 2000)) 2> "$tmp/rx.log" &
 else
     "$rx/ravenna-rx" ${FROM:+--from "$addr:5198"} --iface "$iface" --dac rec --group "$groups" --rate "$rate" --sync none \
@@ -103,6 +109,20 @@ if ! grep -q '"receiving":true,"rate":'"$rate"'.*"dac":"rec"' "$tmp/here.log"; t
     echo "the receiver did not say that it is here and receiving:"
     tail -2 "$tmp/here.log"
     rc=1
+fi
+if [ -n "${SILENT:-}" ]; then
+    grep "on the DAC's 4 channels: ch02,-,ch01, and the rest silent" "$tmp/rx.log" || rc=1
+    grep -q '"speakers":"ch02,-,ch01"' "$tmp/here.log" || { echo "the receiver did not say what is on its channels"; rc=1; }
+    # Four channels of three bytes: the third and the first are the file's two.
+    python3 - "$tmp/rec.raw" <<'EOP' || rc=1
+import sys
+raw = open(sys.argv[1], 'rb').read()
+rows = [raw[i:i + 12] for i in range(0, len(raw) - len(raw) % 12, 12)]
+if any(r[3:6] != b'\0\0\0' or r[9:12] != b'\0\0\0' for r in rows):
+    sys.exit('a channel that should be silent is not')
+open(sys.argv[1], 'wb').write(b''.join(r[6:9] + r[0:3] for r in rows))
+print('the second and fourth channel of the DAC are silent in all %d frames' % len(rows))
+EOP
 fi
 "$tx/rtp-check" rec "$tmp/rec.raw" "$channels" $((rate * seconds)) \
     ${RESTARTS_OK:+restarts-ok} || rc=$?

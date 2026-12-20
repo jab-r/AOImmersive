@@ -75,6 +75,17 @@ int main()
               && g[3].s_addr == g[2].s_addr);
     check("a speaker it does not have", unicast_card_pick(&c, "L,Ltf", g) == -1 && unicast_card_pick(&c, "L,", g) == -1
                                             && unicast_card_pick(&c, "", g) == -1 && unicast_card_pick(&c, "Ls", g) == -1);
+    signed char ch[UNICAST_MAX_CH];
+    int wide = 0;
+    check("a channel of the DAC left silent",
+          unicast_card_map(&c, "L,-,C,-", 0, g, ch, &wide) == 2 && wide == 4 && ch[0] == 0 && ch[1] == -1 && ch[2] == 1
+              && ch[3] == -1 && g[0].s_addr == g2.s_addr && ntohl(g[1].s_addr) == ntohl(g2.s_addr) + 2);
+    check("a speaker it does not have, silent if that is allowed",
+          unicast_card_map(&c, "L,Ltf,R", 0, g, ch, &wide) == -1
+              && unicast_card_map(&c, "L,Ltf,R", 1, g, ch, &wide) == 2 && wide == 3 && ch[1] == -1 && ch[2] == 1
+              && ntohl(g[1].s_addr) == ntohl(g2.s_addr) + 1);
+    check("none of them: nothing to play", unicast_card_map(&c, "Ltf,Rtf", 1, g, ch, &wide) == 0 && wide == 2);
+    check("all of them, each on its channel", unicast_card_map(&c, nullptr, 0, g, ch, &wide) == 6 && wide == 6 && ch[5] == 5);
     check("no such card: the others are named", look("127.0.0.1", "office", c, &seen) == 0
                                                      && (seen == "ravenna atmos" || seen == "atmos ravenna"));
     check("no name: the usual port", look("127.0.0.1", nullptr, c) == UNICAST_PORT);

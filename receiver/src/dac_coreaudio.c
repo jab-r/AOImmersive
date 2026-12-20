@@ -148,6 +148,20 @@ int dac_probe(const char *name)
     return find(name, 1) ? 0 : -1;
 }
 
+int dac_auto(char *out, size_t len)
+{
+    /* The one that the system plays to. */
+    snprintf(out, len, "default");
+    return find(out, 0) ? 0 : -1;
+}
+
+int dac_channels(const char *name)
+{
+    const AudioObjectID dev = find(name, 0);
+    const int has = dev ? out_channels(dev) : 0;
+    return has >= 1 && has <= 64 ? has : 0;
+}
+
 /* Whether the device says it can run at this rate. */
 static int has_rate(AudioObjectID dev, double rate)
 {

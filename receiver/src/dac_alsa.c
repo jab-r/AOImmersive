@@ -29,6 +29,57 @@ int dac_probe(const char *name)
     return 0;
 }
 
+int dac_auto(char *out, size_t len)
+{
+    char first[64] = "", usb[64] = "";
+    int usbs = 0;
+    for (int card = -1; snd_card_next(&card) == 0 && card >= 0; ) {
+        char ctl[16], path[64];
+        snd_ctl_t *c = NULL;
+        snd_ctl_card_info_t *info;
+        snd_ctl_card_info_alloca(&info);
+        snprintf(ctl, sizeof(ctl), "hw:%d", card);
+        if (snd_ctl_open(&c, ctl, 0) < 0) continue;
+        const int ok = snd_ctl_card_info(c, info) == 0;
+        char id[40] = "", what[120] = "";
+        if (ok) {
+            snprintf(id, sizeof(id), "%s", snd_ctl_card_info_get_id(info));
+            snprintf(what, sizeof(what), "%s %s", snd_ctl_card_info_get_driver(info), snd_ctl_card_info_get_name(info));
+        }
+        snd_ctl_close(c);
+        /* Not a screen's sound, and not the card of a sender on this machine. */
+        if (!ok || strstr(what, "HDMI") || strstr(what, "NVidia") || strstr(what, "Loopback")) continue;
+        snprintf(path, sizeof(path), "/proc/asound/card%d/usbid", card);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            fclose(f);
+            if (!usbs++) snprintf(usb, sizeof(usb), "%s", id);
+        }
+        if (!first[0]) snprintf(first, sizeof(first), "%s", id);
+    }
+    const char *id = usbs ? usb : first;
+    if (!id[0]) return -1;
+    if (usbs > 1) fprintf(stderr, "ravenna-rx: several USB sound cards; taking the first, %s. --dac names another\n", id);
+    /* Through plug, which makes 24 bits of what the card takes and changes no sample. */
+    snprintf(out, len, "plughw:CARD=%s,DEV=0", id);
+    return 0;
+}
+
+int dac_channels(const char *name)
+{
+    /* Only the hardware itself has a number; a plugin takes any. */
+    if (strncmp(name, "plughw:", 7) == 0) name += 4;
+    if (strncmp(name, "hw:", 3) != 0) return 0;
+    snd_pcm_t *pcm = NULL;
+    snd_pcm_hw_params_t *hw;
+    unsigned most = 0;
+    if (snd_pcm_open(&pcm, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) return 0;
+    snd_pcm_hw_params_alloca(&hw);
+    if (snd_pcm_hw_params_any(pcm, hw) < 0 || snd_pcm_hw_params_get_channels_max(hw, &most) < 0) most = 0;
+    snd_pcm_close(pcm);
+    return most >= 1 && most <= 64 ? (int)most : 0;
+}
+
 /* Playout is started by us at the presentation instant, not by ALSA when
  * the buffer fills. */
 static int no_autostart(snd_pcm_t *pcm, long *buf_frames)

@@ -22,6 +22,7 @@ usage() {
 usage: sudo $0 [--instead-of SERVICE]... IFACE RAVENNA-RX-OPTIONS...
        sudo $0 [--instead-of SERVICE]... --from SENDER RAVENNA-RX-OPTIONS...
        sudo $0 [--instead-of SERVICE]... --room NAME RAVENNA-RX-OPTIONS...
+       sudo $0 [--instead-of SERVICE]... --shipped [RAVENNA-RX-OPTIONS...]
        sudo $0            install a new build, with the settings as they are
        sudo $0 --remove   undo all of it
 
@@ -40,6 +41,11 @@ is the name of a sound card there; leave it out if there is only one.
 The third is the same without saying where the sender is: the receiver asks the
 network for the room, and finds it again when the sender's address changes.
 The fourth is the first with the room's name for its streams' addresses.
+
+--shipped is for a box that is sent to somebody: it is told nothing but to
+take the DAC it finds (--dac auto), and waits to be given its room, speakers
+and name from the page of a sender (docs/player.md). Nobody has to log in to
+it again. It asks the sender for its streams, on a wire as on Wi-Fi.
 
 --instead-of switches off a service that uses the same DAC, such as
 networkaudiod. Services that set the clock ($CLOCKS) are
@@ -68,7 +74,7 @@ if [ "${1:-}" = --remove ]; then
         while read -r u; do systemctl enable --now "$u.service" || true; done < "$OFF"
     fi
     rm -f "$CONF" "$OFF" "$BIN" "$SYSCTL" "$LIB/set-tai-offset.py"
-    rm -rf /var/lib/aoimmersive-rx /var/lib/private/aoimmersive-rx    # the buffer that a page has set
+    rm -rf /var/lib/aoimmersive-rx /var/lib/private/aoimmersive-rx    # what a page has set
     rmdir "$LIB" /etc/aoimmersive 2>/dev/null || true
     echo "removed"
     exit 0
@@ -81,9 +87,14 @@ while [ "${1:-}" = --instead-of ]; do
     shift 2
 done
 
+if [ "${1:-}" = --shipped ]; then
+    shift
+    set -- --dac auto "$@"
+fi
+
 # Without an interface in the settings the receiver asks the sender for all.
 if [ $# -gt 0 ]; then
-    case "$1" in --from|--card|--room) wired=0 ;; *) wired=1 ;; esac
+    case "$1" in --from|--card|--room|--dac) wired=0 ;; *) wired=1 ;; esac
 else
     [ -e "$CONF" ] || { usage >&2; exit 2; }
     grep -q '^IFACE=.' "$CONF" && wired=1 || wired=0

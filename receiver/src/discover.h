@@ -62,17 +62,53 @@ struct endpoint {
     char clock[16];            /* "PTP", "sender", "arrival" or "" */
     double link_offset_ms;     /* the delay it plays with; 0 if not known yet */
     int  settable;             /* it takes SET_WORD messages and keeps what they say */
+    char id[20];               /* which receiver this is: the same at every start, see endpoint_id() */
+    int  channels;             /* that its DAC has; 0 if it does not say */
+    char sync[12];             /* how it keeps step: "resample", "clock" or "none" */
+    char label[32];            /* what its owner calls it, if anything; see announce_label() */
+    int  given;                /* its speakers were said to it; if not, it took what there was */
 };
 
-/* Sent to the address and port that a receiver's line came from:
+/* Sent to the address and port that a receiver's line came from. A receiver
+ * that was started with a file to keep settings in takes them as its own
+ * from then on. Only from its own network.
+ *
+ * For all the receivers of a room, the delay they play with:
  *   aoimmersive-set-1 {"card":"desk","link_offset_ms":500}
- * A receiver of that room which was started with a file to keep it in takes
- * the delay as its own from then on. Only from its own network. */
+ * For one receiver, by its id, any of: the room it is in ("" for none), the
+ * speaker on each channel of its DAC, with "-" for a channel that stays
+ * silent ("" for none said), a name for it, whether it plays at its DAC's
+ * own speed, and the delay:
+ *   aoimmersive-set-1 {"to":"3f9c0a1b22d4e871","room":"theatre","speakers":"L,R,-,-",
+ *                      "label":"front","one_dac":false,"link_offset_ms":300}
+ * A receiver that is in no room yet is given one this way. And to find out
+ * which box it is, and which of its outputs is which:
+ *   aoimmersive-set-1 {"to":"3f9c0a1b22d4e871","identify":true} */
 #define SET_WORD          "aoimmersive-set-1 "
 #define SET_EVERY_NS      3000000000ull        /* a receiver takes none sooner after its start */
 
-/* What such a message asks, or 0 if it is none, or not for `card`. */
-double set_get(const char *msg, size_t len, const char *card);
+struct set_msg {
+    double link_offset_ms;     /* 0: not said */
+    int    has_speakers;
+    char   speakers[160];
+    int    has_room;
+    char   room[32];
+    int    has_label;
+    char   label[32];
+    int    one_dac;            /* 1, 0, or -1: not said */
+    int    identify;
+};
+
+/* What such a message asks of the receiver `me`. Returns 1, or 0 if it is
+ * none, not for this receiver, or asks what cannot be: a delay out of range,
+ * a speaker's name that is not letters and digits, one named twice, or more
+ * of them than the DAC has channels, a room's name that is none. */
+int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_msg *out);
+
+/* The id of the receiver that plays to `dac` on this machine: 16 hex digits
+ * made of the machine's own id and the DAC's name, from which neither can be
+ * read. */
+void endpoint_id(char out[20], const char *dac);
 
 /* The line for it. Returns its length, at most DISCOVER_MAX. */
 size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
@@ -83,9 +119,11 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
  * next to nothing. Returns 0, or -1 if it cannot. */
 int announce_start(const struct endpoint *e);
 void announce_text(const struct endpoint *e);
-/* From now on a SET_WORD message for this receiver's room calls set(ms),
- * from the thread that announces. */
-void announce_settable(void (*set)(double ms));
+/* The label is not among them: it is kept up with this, from any thread. */
+void announce_label(const char *label);
+/* From now on a SET_WORD message for this receiver calls set(), from the
+ * thread that announces. */
+void announce_settable(void (*set)(const struct set_msg *m));
 void announce_packet(uint64_t mono_ns);        /* one arrived, by CLOCK_MONOTONIC_RAW */
 void announce_state(int rate_hz, uint64_t missing_ms, const char *clock);
 void announce_stop(void);

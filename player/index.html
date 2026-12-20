@@ -86,6 +86,18 @@ main { flex: 1; overflow-y: auto; padding: 14px 16px 24px; }
 .make code { display: block; margin-top: 6px; color: var(--text); overflow-wrap: anywhere; }
 .make .pill { margin: 0 0 0 6px; }
 .rows span.what small { white-space: normal; }
+.rows li.box { flex-wrap: wrap; }
+.set { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--dim); }
+.set label { display: inline-flex; align-items: center; gap: 4px; }
+.set select, .set input[type=text] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.set input[type=text] { width: 11em; }
+.set .pill, .fill .pill { margin: 0; padding: 4px 12px; }
+.set .pill:disabled, .fill .pill:disabled { color: var(--dim); background: none; border-color: var(--line); cursor: default; }
+.fill { margin: 8px 8px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--dim); }
+.plan { margin: 8px 8px 0; display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.plan span { border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; color: var(--dim); }
+.plan span b { color: var(--text); font-weight: 600; }
+.plan span.none b, .plan span.twice b { color: var(--bad); }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 6px; }
 
 footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); }
@@ -351,18 +363,127 @@ function showQueue() {
 
 /* ---- Rooms: the sound cards and the receivers that play them ---- */
 
-function endpointRow(e) {
+/* What the user has chosen for a receiver and not sent yet: id -> the speaker of each output. */
+const drafts = {};
+let rooms = { rooms: [], new: [] };
+const title = e => e.label || e.name || e.address;
+function current(e) {
+    const have = e.given ? e.outputs.slice(0, e.channels) : [];
+    while (have.length < e.channels) have.push('-');
+    return have;
+}
+async function tell(what, body) {
+    await ask(what, body);
+    setTimeout(() => { if (tab === 'rooms') showRooms(); }, 1500);
+}
+function sound(e) {
+    return el('button', { class: 'pill', title: 'Play a quiet tone on each of its outputs in turn', onclick: () => {
+        if (confirm(title(e) + ' will play a quiet tone on each of its ' + (e.channels || '') + ' outputs in turn, a second each.\n\n'
+                    + 'It does so only while no music comes to it.')) tell('identify', { id: e.id });
+    } }, 'Sound');
+}
+function rename(e) {
+    return el('button', { class: 'pill', onclick: () => {
+        const name = prompt('A name for this receiver, such as "front left":', e.label || '');
+        if (name != null) tell('receiver', { id: e.id, label: name });
+    } }, 'Name');
+}
+/* The room of a receiver: those there are, one more by a new name, or none. */
+function roomPick(e, now) {
+    const names = rooms.rooms.map(r => r.name);
+    const pick = el('select', { 'aria-label': 'Room of ' + title(e) },
+        el('option', { value: '', selected: !now }, now ? 'no room' : 'choose a room…'),
+        ...names.map(n => el('option', { value: n, selected: n === now }, n)),
+        el('option', { value: '+' }, 'a new room…'));
+    pick.addEventListener('change', () => {
+        let to = pick.value;
+        if (to === '+') {
+            to = (prompt('The name of the new room: small letters and digits, a letter first, 15 at most.') || '').trim().toLowerCase();
+            if (!/^[a-z][a-z0-9]{0,14}$/.test(to)) { pick.value = now || ''; if (to) complain('That cannot be the name of a room.'); return; }
+        }
+        if (to === (now || '')) return;
+        if (now && !confirm(to ? 'Move ' + title(e) + ' from ' + now + ' to ' + to + '?' : 'Take ' + title(e) + ' out of ' + now + '?')) { pick.value = now; return; }
+        delete drafts[e.id];
+        tell('receiver', { id: e.id, room: to });
+        pick.blur();
+    });
+    return el('label', {}, 'Room ', pick);
+}
+/* The controls of a receiver that takes its settings from a page. */
+function setRow(e, r) {
+    if (!e.settable || !e.id) return null;
+    const kids = [];
+    if (r && r.speakers && e.channels && !e.elsewhere) {
+        const have = current(e), want = drafts[e.id] || have;
+        const send = el('button', { class: 'pill main', disabled: String(want) === String(have) }, 'Apply');
+        want.forEach((s, i) => {
+            const pick = el('select', { 'aria-label': 'Output ' + (i + 1) + ' of ' + title(e) },
+                el('option', { value: '-', selected: s === '-' }, '—'),
+                ...r.speakers.map(n => el('option', { value: n, selected: n === s }, n)),
+                r.speakers.includes(s) || s === '-' ? null : el('option', { value: s, selected: true }, s));
+            pick.addEventListener('change', () => {
+                const d = drafts[e.id] = (drafts[e.id] || have).slice();
+                /* A speaker is on one output of a box. */
+                d.forEach((x, k) => { if (k !== i && x === pick.value && x !== '-') d[k] = '-'; });
+                d[i] = pick.value;
+                pick.blur();
+                showRooms();
+            });
+            kids.push(el('label', {}, String(i + 1), pick));
+        });
+        send.addEventListener('click', () => { const d = drafts[e.id]; delete drafts[e.id]; tell('receiver', { id: e.id, speakers: d }); });
+        kids.push(send);
+        if (drafts[e.id]) kids.push(el('button', { class: 'pill', onclick: () => { delete drafts[e.id]; showRooms(); } }, 'Undo'));
+    }
+    kids.push(sound(e), rename(e), roomPick(e, r ? r.name : ''));
+    if (r && r.endpoints.length === 1 && !e.elsewhere) {
+        const bit = el('input', { type: 'checkbox', checked: e.sync === 'none' });
+        bit.addEventListener('change', () => tell('receiver', { id: e.id, one_dac: bit.checked }));
+        kids.push(el('label', { title: 'Play every sample as it is, at the DAC\'s own speed. Only for a receiver that is alone in its room.' }, bit, 'bit for bit'));
+    }
+    return el('div', { class: 'set' }, ...kids);
+}
+/* A room by its speakers: who plays each, and on which output. */
+function plan(r) {
+    if (!r.speakers || !r.endpoints.length) return null;
+    return el('p', { class: 'plan' }, ...r.speakers.map(s => {
+        const by = [];
+        for (const e of r.endpoints) e.outputs.forEach((x, i) => { if (x === s) by.push(title(e) + (e.channels > 1 ? ' ' + (i + 1) : '')); });
+        return el('span', { class: by.length === 1 ? '' : by.length ? 'twice' : 'none' }, el('b', {}, s), ' ' + (by.join(' + ') || 'nobody'));
+    }));
+}
+/* Speakers for the receivers of a room that have none of their own. */
+function fill(r) {
+    const ids = Object.keys(r.proposed || {});
+    const waiting = r.endpoints.filter(e => drafts[e.id]);
+    if (!ids.length && !waiting.length) return null;
+    const kids = [];
+    if (ids.length) {
+        kids.push(ids.length + (ids.length === 1 ? ' receiver has' : ' receivers have') + ' not been given speakers.');
+        kids.push(el('button', { class: 'pill', onclick: () => { for (const id of ids) drafts[id] = r.proposed[id]; showRooms(); } }, 'Fill in'));
+    }
+    if (waiting.length)
+        kids.push(el('button', { class: 'pill main', onclick: async () => {
+            for (const e of waiting) { const d = drafts[e.id]; delete drafts[e.id]; await ask('receiver', { id: e.id, speakers: d }); }
+            setTimeout(() => { if (tab === 'rooms') showRooms(); }, 1500);
+        } }, 'Apply all'));
+    return el('p', { class: 'fill' }, ...kids);
+}
+function endpointRow(e, r) {
     const rate = e.rate ? (Number.isInteger(e.rate / 1000) ? e.rate / 1000 : (e.rate / 1000).toFixed(1)) + ' kHz' : '';
     const how = e.elsewhere ? ['with another sender of this room, until this one plays and that one does not']
               : e.receiving ? ['receiving', rate, e.clock ? 'clock: ' + e.clock : null]
                             : ['waiting for the sender'];
     if (e.missing_ms) how.push((e.missing_ms >= 1000 ? (e.missing_ms / 1000).toFixed(1) + ' s' : e.missing_ms + ' ms') + ' missing');
-    return el('li', { class: e.receiving || e.elsewhere ? '' : 'bad' },
+    if (r === null) how.splice(0, how.length, 'in no room yet');
+    return el('li', { class: 'box' + (e.receiving || e.elsewhere || r === null ? '' : ' bad') },
         el('span', { class: 'what' },
-            el('b', {}, (e.name || e.address) + (e.speakers.length ? ' · ' + e.speakers.join(', ') : '')),
-            el('small', {}, [e.dac, e.address, e.receiving && !e.elsewhere ? (e.asks ? 'asks the sender' : 'multicast') : null,
-                           e.link_offset_ms ? 'buffer ' + e.link_offset_ms + ' ms' : null, ...how].filter(Boolean).join(' · '))),
-        el('span', { class: 'time' }, e.up_s ? 'up ' + clock(e.up_s) : ''));
+            el('b', {}, title(e) + (e.speakers.length ? ' · ' + e.speakers.join(', ') : '')),
+            el('small', {}, [e.label ? e.name : null, e.dac, e.channels ? e.channels + (e.channels === 1 ? ' channel' : ' channels') : null,
+                           e.address, e.receiving && !e.elsewhere ? (e.asks ? 'asks the sender' : 'multicast') : null,
+                           e.link_offset_ms && r !== null ? 'buffer ' + e.link_offset_ms + ' ms' : null, ...how].filter(Boolean).join(' · '))),
+        el('span', { class: 'time' }, e.up_s ? 'up ' + clock(e.up_s) : ''),
+        setRow(e, r));
 }
 /* A room that receivers wait for and this machine does not have. */
 let making = '';
@@ -399,18 +520,25 @@ async function showRooms() {
     }
     if (tab !== 'rooms') return;
     const out = [];
+    rooms = d;
+    if (d.new && d.new.length)
+        out.push(el('h2', {}, 'New receivers'),
+                 el('p', { class: 'fill' }, 'These are on the network and in no room. Sound tells which box is which; then choose its room.'),
+                 el('ul', { class: 'rows' }, ...d.new.map(e => endpointRow(e, null))));
     for (const r of d.rooms) {
         out.push(el('h2', {}, r.name + ' · ' + (r.wanted ? 'not on this sender yet' : r.layout || 'no sender')));
-        if (r.endpoints.length) out.push(el('ul', { class: 'rows' }, ...r.endpoints.map(endpointRow)));
+        out.push(plan(r));
+        if (r.endpoints.length) out.push(el('ul', { class: 'rows' }, ...r.endpoints.map(e => endpointRow(e, r))));
         else out.push(el('p', { class: 'note' }, 'No receiver has been heard from.'));
-        if (r.missing.length) out.push(el('p', { class: 'lack' }, 'No receiver plays: ' + r.missing.join(', ')));
+        out.push(fill(r));
+        for (const w of r.warnings || []) out.push(el('p', { class: 'lack' }, w));
         if (!r.findable) out.push(el('p', { class: 'lack' }, 'Receivers cannot find this room by its name: its sender runs without --unicast.'));
         if (r.wanted) out.push(wantedRoom(r, d.can_make));
     }
-    if (d.others.length) out.push(el('h2', {}, 'Other receivers'), el('ul', { class: 'rows' }, ...d.others.map(endpointRow)));
+    if (d.others.length) out.push(el('h2', {}, 'Other receivers'), el('ul', { class: 'rows' }, ...d.others.map(e => endpointRow(e))));
     if (d.why) out.push(el('p', { class: 'lack' }, 'The receivers cannot be listed: ' + d.why));
-    if (!out.length) out.push(el('p', { class: 'note' }, 'No sound card and no receiver here yet.'));
-    view.replaceChildren(...out);
+    if (!out.some(Boolean)) out.push(el('p', { class: 'note' }, 'No sound card and no receiver here yet.'));
+    view.replaceChildren(...out.filter(Boolean));
 }
 
 function show() {

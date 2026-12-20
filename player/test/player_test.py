@@ -115,6 +115,7 @@ def main():
     check('a new buffer is told to the receivers of the room that take one, and to no other',
           told == 1 and len(got) == 2 and set(got) == {b'aoimmersive-set-1 {"card":"den","link_offset_ms":300}'}, str((told, got)))
     check('and to nobody when there is none', eps.set_offset('bare', 300) == 0)
+    box_sock, box_port = box, box.getsockname()[1]
 
     cards = [{'name': 'atmos', 'layout': '7.1.4', 'group': '239.69.2.10'}, {'name': 'den', 'layout': 'stereo', 'group': '239.69.1.10'},
              {'name': 'odd', 'layout': 'its room file', 'group': '239.69.3.10'}, {'name': 'bare', 'layout': None, 'group': None}]
@@ -147,6 +148,60 @@ def main():
     check('a name that cannot be a sound card', not next(x for x in r['rooms'] if x['name'] == 'bad_name')['can_be_made'])
     check('the layout that fits', rp.fitting_layout([]) == 'stereo' and rp.fitting_layout(['C']) == '5.1'
           and rp.fitting_layout(['Lw']) == '9.1.6' and rp.fitting_layout(['Ltm', 'L']) == '7.1.6')
+    # Receivers that are set up from here: a room of several, and one in no room.
+    def box(i, ch, **k):
+        return said(**dict({'name': 'box%d' % i, 'dac': 'hw:%d' % i, 'id': 'id%d' % i, 'channels': ch, 'settable': True,
+                            'sender': '10.0.0.1:5104', 'clock': 'sender'}, **k))
+    big = [{'name': 'cinema', 'layout': '7.1.6', 'group': '239.69.5.10'}]
+    r = rp.rooms(big, [box(1, 8, card='cinema', speakers='L,R,C,LFE,Lss,Rss,Lrs,Rrs'),
+                       box(2, 8, card='cinema', speakers='L,R,C,LFE,Lss,Rss,Lrs,Rrs', clock='PTP', sender=''), box(3, 2)])
+    cinema = r['rooms'][0]
+    check('a receiver in no room is listed apart, to be put in one', [e['id'] for e in r['new']] == ['id3'] and r['others'] == [])
+    check('two boxes of eight in 7.1.6: the one on PTP gets the bed, the other the heights and two silent channels',
+          cinema['proposed'] == {'id2': rp.LAYOUTS['7.1'], 'id1': ['Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr', '-', '-']}, str(cinema['proposed']))
+    check('what they play meanwhile is not called a fault', cinema['warnings'] == [], str(cinema['warnings']))
+    lay = rp.LAYOUTS['7.1.6']
+    p = rp.propose(lay, rp.rooms(big, [box(i, 2, card='cinema') for i in range(7)])['rooms'][0]['endpoints'])
+    check('seven stereo boxes: a pair each, and C with LFE',
+          [p['id%d' % i] for i in range(7)] == [['L', 'R'], ['C', 'LFE'], ['Lss', 'Rss'], ['Lrs', 'Rrs'], ['Ltf', 'Rtf'], ['Ltm', 'Rtm'], ['Ltr', 'Rtr']], str(p))
+    p = rp.propose(lay, rp.rooms(big, [box(i, 1, card='cinema') for i in range(1, 15)])['rooms'][0]['endpoints'])
+    check('fourteen boxes of one channel: the layout in its order', [p['id%d' % i][0] for i in range(1, 15)] == lay, str(p))
+    p = rp.propose(rp.LAYOUTS['7.1.4'], rp.rooms([dict(big[0], layout='7.1.4')], [box(1, 1, card='cinema'), box(2, 2, card='cinema'),
+                                                                                   box(3, 8, card='cinema')])['rooms'][0]['endpoints'])
+    check('a mix: the largest first, pairs kept, one channel last', p == {'id3': rp.LAYOUTS['7.1'], 'id2': ['Ltf', 'Rtf'], 'id1': ['Ltr']}, str(p))
+    r = rp.rooms(big, [box(1, 8, card='cinema', speakers='L,R,C,LFE,Lss,Rss,Lrs,Rrs', given=True), box(2, 8, card='cinema')])
+    check('what a receiver was given is left to it', r['rooms'][0]['proposed'] == {'id2': ['Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr', '-', '-']})
+    r = rp.rooms(big, [box(1, 4, card='cinema', speakers='L,-,C,Lss', given=True, label='left', link_offset_ms=300.0),
+                       box(2, 4, card='cinema', speakers='R,C,-,Rss', given=True, sync='none', clock='PTP')])['rooms'][0]
+    check('a silent channel is no speaker', r['endpoints'][0]['outputs'] == ['L', '-', 'C', 'Lss'] and r['endpoints'][0]['speakers'] == ['L', 'C', 'Lss']
+          and 'C' not in r['missing'] and 'LFE' in r['missing'])
+    w = ' '.join(r['warnings'])
+    check('a room of several is told what is amiss: a speaker twice, a box at its own speed, buffers, a pair apart',
+          'C is played by left and box2.' in w and "box2 plays at its DAC's own speed" in w and 'different buffers' in w
+          and 'L and R (left, box2)' in w and 'Lss and Rss (left, box2)' in w and len(r['warnings']) == 4, str(r['warnings']))
+    r = rp.rooms(big, [box(1, 2, card='cinema', speakers='L,R', given=True, sync='none')])['rooms'][0]
+    check('and a box alone in its room nothing', r['warnings'] == [])
+    r = rp.rooms(big, [box(1, 8, card='lounge', receiving=False), box(2, 8, card='lounge', receiving=False)])
+    check('a room to be made for boxes that name no speakers: the largest layout their channels hold',
+          next(x for x in r['rooms'] if x['name'] == 'lounge')['suggested'] == '9.1.6' and rp.holding_layout(14) == '7.1.6'
+          and rp.holding_layout(2) == 'stereo' and rp.holding_layout(1) == 'stereo')
+    eps.seen.clear()
+    for i, e in enumerate([box(1, 8, card='cinema', address='127.0.0.1', port=box_port), box(1, 8, card='cinema', address='127.0.0.2', port=box_port),
+                           box(2, 8, address='127.0.0.1', port=box_port, settable=False)]):
+        e['heard'] = time.monotonic()
+        eps.seen[i] = e
+    check('a receiver heard from two of its addresses is one', [e['address'] for e in eps.now() if e['id'] == 'id1'] == ['127.0.0.1'])
+    told = eps.set('id1', {'room': 'den', 'speakers': 'L,R,-'})
+    got = []
+    try:
+        while True:
+            got.append(box_sock.recv(2000))
+    except OSError:
+        pass
+    check('a receiver is told what is its own by its id, twice in case one is lost',
+          told and got == [b'aoimmersive-set-1 {"room":"den","speakers":"L,R,-","to":"id1"}'] * 2, str(got))
+    check('and not one that takes nothing from a page, nor one that is not there', not eps.set('id2', {'room': 'den'}) and not eps.set('', {})
+          and not eps.set('id9', {'room': 'den'}))
     # The headroom of a mix, said to each card's sender in a file.
     rp.LEVEL_DIR = os.path.join(tmp, 'run')
     os.mkdir(rp.LEVEL_DIR)
@@ -290,6 +345,10 @@ def main():
         check('no buffer without a card to set it for', post('buffer', {'ms': 300})[0] == 400
               and post('buffer', {'ms': 301})[0] == 400 and post('buffer', {'ms': True})[0] == 400
               and get('/api/state')[1]['buffer'] == {'ms': None, 'can': False})
+        check('nothing is set on a receiver that is not heard, and nothing without saying on which',
+              post('receiver', {'id': 'none-such', 'room': 'den'})[0] == 404 and post('identify', {'id': 'none-such'})[0] == 404
+              and post('receiver', {'room': 'den'})[0] == 400 and post('identify', {})[0] == 400)
+        check('the rooms are listed with the receivers that are in none', get('/api/rooms')[1].get('new') is not None)
         check('no level without a card to set it for', post('level', {'db': 3})[0] == 400
               and post('level', {'db': 'loud'})[0] == 400 and get('/api/state')[1]['level']['can'] is False)
 

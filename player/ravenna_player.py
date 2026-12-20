@@ -44,6 +44,9 @@ LEVEL_DIR = os.environ.get('RAVENNA_LEVEL_DIR', '/run/aoimmersive')
 LEVELS = (None, 9.0, 6.0, 3.0, 0.0)      # None: the automatic one, which cannot clip
 LEVEL = 3.0                              # until the user says another
 ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
+SPEAKER = re.compile(r'[A-Za-z0-9]{1,7}$')
+# Speakers that make an image between them: best on one box, or on boxes that keep the same time.
+PAIRS = [('L', 'R'), ('Lss', 'Rss'), ('Lrs', 'Rrs'), ('Lw', 'Rw'), ('Ltf', 'Rtf'), ('Ltm', 'Rtm'), ('Ltr', 'Rtr')]
 LAYOUTS = {'9.1.6': ORDER, '7.1.6': ORDER[:8] + ORDER[10:], '7.1.4': ORDER[:8] + ORDER[10:12] + ORDER[14:],
            '7.1': ORDER[:8], '5.1': ORDER[:6], 'quad': ['L', 'R', 'Lss', 'Rss'], 'stereo': ['L', 'R']}
 FOUND_AT_MOST = 200
@@ -515,8 +518,10 @@ class Endpoints:
             try:
                 said = json.loads(msg[len(ENDPOINT_WORD):])
                 e = {'address': address, 'port': port, 'heard': time.monotonic()}
-                for key in ('name', 'dac', 'card', 'speakers', 'groups', 'sender', 'clock'):
+                for key in ('name', 'dac', 'card', 'speakers', 'groups', 'sender', 'clock', 'id', 'label', 'sync'):
                     e[key] = str(said.get(key, ''))[:400]
+                e['channels'] = min(max(int(said.get('channels', 0)), 0), 64)
+                e['given'] = said.get('given') is True
                 e['receiving'] = said.get('receiving') is True
                 for key in ('rate', 'missing_ms', 'up_s'):
                     e[key] = int(said.get(key, 0))
@@ -542,11 +547,31 @@ class Endpoints:
                     pass
         return len(told)
 
+    def set(self, rid, what):
+        """Tell one receiver, by its id, what is its own from now on: any of room, speakers, label, one_dac,
+        link_offset_ms, identify (receiver/src/discover.h). Returns whether there is such a receiver."""
+        told = [e for e in self.now() if rid and e.get('id') == rid and e['settable']]
+        msg = SET_WORD + json.dumps(dict(what, to=rid), separators=(',', ':')).encode()
+        for e in told:
+            for _ in range(2):
+                try:
+                    self.sock.sendto(msg, (e['address'], e['port']))
+                except OSError:
+                    pass
+        return bool(told)
+
     def now(self):
         with self.lock:
             for key in [k for k, e in self.seen.items() if time.monotonic() - e['heard'] > ENDPOINT_GONE_S]:
                 del self.seen[key]
-            return [dict(e) for e in self.seen.values()]
+            # A machine on two networks is heard from both of its addresses: once is enough.
+            out, ids = [], set()
+            for e in self.seen.values():
+                if e.get('id') and e['id'] in ids:
+                    continue
+                ids.add(e.get('id'))
+                out.append(dict(e))
+            return out
 
 
 def buffer_of(card, endpoints):
@@ -554,6 +579,82 @@ def buffer_of(card, endpoints):
     differ, and whether there is any such receiver."""
     have = sorted({e['link_offset_ms'] for e in endpoints if e['card'] == card and e['settable']})
     return {'ms': have[0] if len(have) == 1 else None, 'can': bool(have)}
+
+
+def holding_layout(channels):
+    """The largest layout that so many channels can play; stereo at least."""
+    for name in ('9.1.6', '7.1.6', '7.1.4', '7.1', '5.1', 'quad'):
+        if len(LAYOUTS[name]) <= channels:
+            return name
+    return 'stereo'
+
+
+def propose(speakers, endpoints):
+    """Speakers for the receivers of a room that were not given any: {id: one for each channel, '-' for none}.
+    `speakers` is the room's layout. What receivers were given is left to them. The rest goes out in the order of
+    the layout, first to the boxes that keep PTP time, so that the front speakers are on those; a box with two
+    channels or more gets whole pairs while there are any, and boxes of one channel take what is left."""
+    taken = {s for e in endpoints if e.get('given') for s in e['outputs'] if s != '-'}
+    free = [s for s in speakers if s not in taken]
+    todo = [e for e in endpoints if e.get('settable') and e.get('id') and e.get('channels') and not e.get('given')]
+    todo.sort(key=lambda e: (e['channels'] == 1, e.get('clock') != 'PTP', bool(e.get('asks')), -e['channels'],
+                             natural(e.get('label') or e['name']), e['id']))
+    partner = dict(PAIRS + [(b, a) for a, b in PAIRS])
+    out = {}
+    for e in todo:
+        mine = []
+        while len(mine) < e['channels'] and free:
+            room = e['channels'] - len(mine)
+            pick = None
+            for s in free:
+                both = partner.get(s) in free
+                # A pair goes whole; one channel takes one speaker, a single one if there is.
+                if both and room >= 2:
+                    pick = [s, partner[s]] if speakers.index(s) < speakers.index(partner[s]) else [partner[s], s]
+                    break
+                if not both and e['channels'] > 1:
+                    pick = [s]
+                    break
+                if e['channels'] == 1:
+                    pick = [s]
+                    break
+            if not pick:
+                break
+            mine += pick
+            free = [s for s in free if s not in pick]
+        out[e['id']] = mine + ['-'] * (e['channels'] - len(mine))
+    return out
+
+
+def warnings(room):
+    """What is amiss in a room that several receivers play, in words."""
+    eps, out = room['endpoints'], []
+    who = lambda e: e.get('label') or e['name'] or e['address']       # noqa: E731
+    by = collections.OrderedDict()
+    for e in eps:
+        # One that was given none plays what there was, and is said so elsewhere.
+        for s in e['speakers'] if e.get('given', True) else []:
+            by.setdefault(s, []).append(e)
+    for s, es in by.items():
+        if len(es) > 1:
+            out.append('%s is played by %s.' % (s, ' and '.join(who(e) for e in es)))
+    if len(eps) < 2:
+        return out
+    for e in eps:
+        if e.get('sync') == 'none':
+            out.append('%s plays at its DAC\'s own speed and drifts from the others; that is for a box alone in its room.'
+                       % who(e))
+    if len({e['link_offset_ms'] for e in eps if e.get('link_offset_ms')}) > 1:
+        out.append('The receivers have different buffers and do not play together; choose one under Buffer.')
+    apart = []
+    for a, b in PAIRS:
+        for x in by.get(a, [])[:1]:
+            for y in by.get(b, [])[:1]:
+                if x is not y and (x.get('clock') != 'PTP' or y.get('clock') != 'PTP'):
+                    apart.append('%s and %s (%s, %s)' % (a, b, who(x), who(y)))
+    if apart:
+        out.append('On different boxes that do not both keep PTP time, so up to about 1 ms apart: %s.' % '; '.join(apart))
+    return out
 
 
 def fitting_layout(speakers):
@@ -569,15 +670,18 @@ def rooms(cards, endpoints):
     that none of them plays, and each room that receivers ask for and this machine does not have.
     A room is its receivers', and another sender may have it too: a receiver is in its room whichever
     of them it is with at the moment, and is with the one that plays (receiver/src/unicast.h)."""
-    out, others, wanted = [], [], collections.OrderedDict()
+    out, others, wanted, new = [], [], collections.OrderedDict(), []
     for c in cards:
         out.append({'name': c['name'], 'layout': c['layout'], 'speakers': LAYOUTS.get(c['layout']),
                     'endpoints': [], 'missing': [], 'findable': bool(c.get('findable', True))})
     for e in sorted(endpoints, key=lambda e: (e['name'], e['dac'], e['address'])):
         shown = {k: e[k] for k in ('name', 'address', 'dac', 'receiving', 'rate', 'missing_ms', 'up_s', 'clock',
                                    'link_offset_ms', 'settable')}
+        shown.update({k: e.get(k, d) for k, d in (('id', ''), ('label', ''), ('sync', ''), ('channels', 0), ('given', False))})
         shown['asks'] = bool(e['sender'])
-        shown['speakers'] = [s for s in e['speakers'].split(',') if s]
+        # What is on each channel of its DAC, and of that the speakers.
+        shown['outputs'] = [s for s in e['speakers'].split(',') if s]
+        shown['speakers'] = [s for s in shown['outputs'] if s != '-']
         groups = []
         for g in e['groups'].split(','):
             try:
@@ -606,16 +710,23 @@ def rooms(cards, endpoints):
             # A room that this machine does not have: one to be made here, whether or not another sender has it.
             shown['elsewhere'] = bool(e['receiving'])
             wanted.setdefault(e['card'].lower(), []).append(shown)
+        elif not groups and e.get('settable') and e.get('id'):
+            new.append(shown)           # in no room yet, and waiting to be put in one
         else:
             others.append(shown)
     for r in out:
         played = {s for e in r['endpoints'] for s in e['speakers']}
         r['missing'] = [s for s in r['speakers'] or [] if s not in played] if r['endpoints'] else []
+        r['proposed'] = propose(r['speakers'], r['endpoints']) if r['speakers'] else {}
     for name, waiting in wanted.items():
+        named = [s for e in waiting for s in e['speakers']]
         out.append({'name': name, 'layout': None, 'speakers': None, 'endpoints': waiting, 'missing': [], 'wanted': True,
-                    'findable': True, 'can_be_made': bool(ROOM_NAME.match(name)),
-                    'suggested': fitting_layout([s for e in waiting for s in e['speakers']])})
-    return {'rooms': out, 'others': others}
+                    'findable': True, 'can_be_made': bool(ROOM_NAME.match(name)), 'proposed': {},
+                    'suggested': fitting_layout(named) if named or not sum(e['channels'] for e in waiting)
+                    else holding_layout(sum(e['channels'] for e in waiting))})
+    for r in out:
+        r['warnings'] = warnings(r)
+    return {'rooms': out, 'others': others, 'new': new}
 
 
 def make_room(name, layout):
@@ -1049,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
         out['buffer'] = buffer_of(out['card'], self.server.endpoints.now()) if out['card'] else {'ms': None, 'can': False}
         if out['cards']:
             for card, room in zip(out['cards'], rooms(out['cards'], self.server.endpoints.now())['rooms']):
-                card['receivers'] = [{'name': e['name'] or e['address'], 'speakers': e['speakers'],
+                card['receivers'] = [{'name': e.get('label') or e['name'] or e['address'], 'speakers': e['speakers'],
                                       'receiving': e['receiving'], 'elsewhere': bool(e.get('elsewhere'))}
                                      for e in room['endpoints']]
         return out
@@ -1175,6 +1286,49 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.endpoints.set_offset(card, ms):
                     self.refuse(409, 'no receiver of the room %s takes its buffer from here' % card)
                     return
+            elif what in ('/api/receiver', '/api/identify'):
+                rid = str(ask['id'])
+                eps = self.server.endpoints
+                me = next((e for e in eps.now() if rid and e.get('id') == rid and e['settable']), None)
+                if not me:
+                    self.refuse(404, 'no such receiver is heard, or it takes nothing from a page')
+                    return
+                tell = {}
+                if what == '/api/identify':
+                    tell['identify'] = True
+                if 'room' in ask:
+                    room = str(ask['room'])
+                    if room and not ROOM_NAME.match(room):
+                        raise ValueError
+                    tell['room'] = room
+                if 'speakers' in ask:
+                    names = ask['speakers']
+                    said = [n for n in names if n != '-']
+                    if (not isinstance(names, list) or len(names) > (me['channels'] or 64) or len(set(said)) != len(said)
+                            or not all(isinstance(n, str) and (n == '-' or SPEAKER.match(n)) for n in names)):
+                        raise ValueError
+                    tell['speakers'] = ','.join(names)
+                if 'label' in ask:
+                    label = ''.join(c for c in str(ask['label']) if c >= ' ' and c not in '"\\\x7f').strip()
+                    tell['label'] = label.encode()[:31].decode(errors='ignore')
+                if 'one_dac' in ask:
+                    if not isinstance(ask['one_dac'], bool):
+                        raise ValueError
+                    tell['one_dac'] = ask['one_dac']
+                if tell.get('room') and tell['room'].lower() != me['card'].lower():
+                    # Into a room that others play: with their buffer, and in step with them, all of them.
+                    there = [e for e in eps.now() if e['card'].lower() == tell['room'].lower() and e.get('id') != rid]
+                    ms = buffer_of(tell['room'], there)['ms'] if there else None
+                    if ms:
+                        tell['link_offset_ms'] = ms
+                    if there:
+                        tell['one_dac'] = False
+                    for e in there:
+                        if e.get('sync') == 'none' and e['settable'] and e.get('id'):
+                            eps.set(e['id'], {'one_dac': False})
+                if not tell:
+                    raise ValueError
+                eps.set(rid, tell)
             elif what == '/api/room':
                 name, layout = str(ask['name']), str(ask['layout'])
                 if not ROOM_NAME.match(name) or layout not in LAYOUTS:
