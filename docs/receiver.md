@@ -861,6 +861,7 @@ ravenna-rx --room theatre --dac hw:CARD=B,DEV=0 --speakers Ltf,Rtf,Ltm,Rtm,Ltr,R
 - **Not `--one-dac`.**
   A receiver in that mode runs at its DAC's own speed and puts the drift right only in silence, which can be tens of milliseconds between two boxes.
   Each receiver says how it keeps step (`"sync":"resample"`, `"clock"` or `"none"`) in its line, so that a page can warn.
+  It also says whether its speakers were said to it (`"given":true`) or are just what there was.
 - **A box on Wi-Fi is about 1 ms from a wired one at worst**, see "Wi-Fi": put the speakers of a pair on the same kind of connection, the fronts on a wire.
 - A sender gives copies of its streams to 16 receivers that ask for them at most (`--room` without `--iface`, or `--from`); those that listen with `--iface` are not counted.
 

@@ -66,6 +66,7 @@ struct endpoint {
     int  channels;             /* that its DAC has; 0 if it does not say */
     char sync[12];             /* how it keeps step: "resample", "clock" or "none" */
     char label[32];            /* what its owner calls it, if anything; see announce_label() */
+    int  given;                /* its speakers were said to it; if not, it took what there was */
 };
 
 /* Sent to the address and port that a receiver's line came from. A receiver

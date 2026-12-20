@@ -126,11 +126,11 @@ int main(void)
           strlen(one) == 16 && strcmp(one, again) == 0 && strcmp(one, two) != 0);
     char line[DISCOVER_MAX + 1];
     struct endpoint e = { .name = "n", .card = "desk", .link_offset_ms = 500.0, .settable = 1, .id = "00aa11bb22cc33dd",
-                          .channels = 8, .sync = "resample", .label = "front" };
+                          .channels = 8, .sync = "resample", .label = "front", .given = 1 };
     endpoint_put(line, &e);
     check("a receiver says which one it is, its DAC's channels and how it keeps step",
           strstr(line, "\"id\":\"00aa11bb22cc33dd\"") && strstr(line, "\"channels\":8") && strstr(line, "\"sync\":\"resample\"")
-              && strstr(line, "\"label\":\"front\""));
+              && strstr(line, "\"label\":\"front\"") && strstr(line, "\"given\":true"));
     check("a receiver says its delay and that it can be set", strstr(line, "\"link_offset_ms\":500,\"settable\":true") != NULL);
     e.link_offset_ms = 0.0;
     endpoint_put(line, &e);

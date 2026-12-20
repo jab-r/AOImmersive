@@ -1226,6 +1226,7 @@ int main(int argc, char **argv)
     me.settable = g_settings != NULL;
     endpoint_id(me.id, dac);
     me.channels = most;
+    me.given = from.speakers != NULL;
     snprintf(me.sync, sizeof(me.sync), "%s", sync_clock ? "clock" : sync_resample ? "resample" : "none");
     if (g_settings) announce_settable(set_kept);
     if (announce_start(&me) != 0) perror("ravenna-rx: cannot say that it is here (continuing)");

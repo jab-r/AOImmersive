@@ -124,6 +124,7 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "id", e->id);
     at = put_text(out, at, "sync", e->sync);
     at = put_text(out, at, "label", e->label);
+    if (e->given) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"given\":true");
     if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
     out[at++] = '}';
     out[at] = 0;
