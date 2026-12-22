@@ -288,7 +288,7 @@ Requirements:
 - No kernel driver may own the chip.
   The receiver uses the plain I2C device interface and refuses to share.
 - All of the DAC's clocks (system, bit and frame) must come from outputs on the steered divider.
-  The wiring is in [`../hardware/tier2-imx8mp/`](../hardware/tier2-imx8mp/README.md).
+  One way to wire it is in [`../hardware/tier2-imx8mp/`](../hardware/tier2-imx8mp/README.md), an earlier paper design that was not built.
 
 **Status:** the arithmetic and the register traffic are tested against a simulated register map (`make check`, `si5345-test`).
 It has never been run against a real chip, and the chip's jitter with a fractional, moving divider has not been measured.
