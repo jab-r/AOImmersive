@@ -10,10 +10,12 @@ This is the mono form of AOEther's M11 "Path C" endpoint: the DAC's sample clock
 Read AOEther's `docs/recipe-milan-pathc.md` first.
 It explains the clock chain and which links are mainline; this document only adds what is specific to a mono build and names parts.
 
-**Status: a paper design.**
-Part and driver facts were checked against vendor datasheets and the mainline kernel in December 2026.
-Nothing has been assembled, and the clock-steering code has never been run against the real part (see "The clock loop").
-Do not buy parts expecting a finished recipe.
+**Status: an earlier paper design, no longer the plan.**
+The Tier 2 prototype is being designed around other parts than the ones named here, and this document will be replaced when that design can be described.
+What stays true is the principle, a DAC clock that follows the network's time so that the samples are left untouched, and what `ravenna-rx` does for it: see "The clock loop" below, and "Steering the DAC clock" in [`../../docs/receiver.md`](../../docs/receiver.md) for the clock parts the receiver can steer.
+Part and driver facts below were checked against vendor datasheets and the mainline kernel in December 2026.
+Nothing was assembled from this design, and the clock-steering code has never been run against the real part.
+Do not buy parts from this document.
 
 ## Block diagram
 

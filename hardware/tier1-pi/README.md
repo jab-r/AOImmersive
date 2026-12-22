@@ -11,7 +11,7 @@ It is buildable today from off-the-shelf boards and this project's `ravenna-rx`.
 It starts every speaker in phase, to within one sample, and then keeps it there in software.
 Each board's audio oscillator free-runs, so the receiver measures the phase error all the time and trims the playout rate by a few parts per million with a band-limited resampler.
 See "Staying in phase" below.
-For a design that holds phase without touching the samples, see [`../tier2-imx8mp/`](../tier2-imx8mp/).
+For the principle of a design that holds phase without touching the samples, see [`../tier2-imx8mp/`](../tier2-imx8mp/), an earlier paper design; the Tier 2 prototype is being designed around other parts.
 
 **Status:** parts and driver facts below were checked against vendor pages and kernel sources in December 2026.
 Nothing has been assembled or measured.

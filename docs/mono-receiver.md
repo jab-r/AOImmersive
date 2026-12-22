@@ -15,13 +15,13 @@ The receiving software is this project's own `ravenna-rx`, described in [`receiv
 
 | | Tier 1 — start today | Tier 2 — reference |
 |---|---|---|
-| Hardware | Raspberry Pi 5 or Compute Module + HiFiBerry DAC or amp HAT | Toradex Verdin iMX8M Plus + Si5345 clock cleaner + PCM1794A in mono mode |
+| Hardware | Raspberry Pi 5 or Compute Module + HiFiBerry DAC or amp HAT | A board whose DAC clock can be steered; the parts are being chosen anew |
 | Audio clock | The HAT's own oscillator, free-running | Derived from the network PTP clock |
 | Starts in phase | Yes, within one sample on hardware-PTP boards | Yes |
 | Stays in phase | Yes, in software: a sync loop resamples by a few ppm (unmeasured on hardware) | Yes, with samples untouched: the same loop steers the DAC's clock chip (written, never run on the part) |
-| Buildable now | Yes | Parts yes; the clock chip's configuration and the steering code are unproven on hardware |
+| Buildable now | Yes | No: a prototype is being designed, and the steering code is unproven on hardware |
 | Good for | A working array from off-the-shelf boards | The bit-exact reference array |
-| Details | [`../hardware/tier1-pi/`](../hardware/tier1-pi/README.md) | [`../hardware/tier2-imx8mp/`](../hardware/tier2-imx8mp/README.md) |
+| Details | [`../hardware/tier1-pi/`](../hardware/tier1-pi/README.md) | [`../hardware/tier2-imx8mp/`](../hardware/tier2-imx8mp/README.md), an earlier paper design that the prototype does not follow |
 
 Both tiers run the same software and the same commands.
 What differs is where the DAC's sample clock comes from, and that decides whether alignment holds.
