@@ -7,9 +7,14 @@ usage: dac_check.py tone FILE.wav [--hz F] [--low F] [--rate HZ] [--seconds N] [
        dac_check.py one RECORDING.wav [--hz F] [--channel N] [--skip S] [--csv FILE] [--note TEXT]
        dac_check.py two RECORDING.wav... [--hz F] [--low F] [--channels A,B] [--skip S] [--csv FILE] [--note TEXT]
 
+       dac_check.py quiet FILE.wav [--hz F] [--rate HZ] [--level DB]
+       dac_check.py spurs RECORDING.wav... [--hz F] [--packets HZ] [--also HZ]... [--channel N] [--note TEXT]
        dac_check.py pan FILE.wav [--rate HZ]
        dac_check.py image RECORDING.wav [--channels A,B] [--csv FILE] [--note TEXT]
 
+quiet write silence and then one tone that is away from the rate of packets
+spurs what there is in an output at the rate of the packets and its
+      multiples, in silence, under the tone and beside it
 pan   write sounds that are placed between left and right, by level and
       by time, each made of tones from 40 Hz to 20 kHz
 image where those sounds are at the outputs, against where they were made
@@ -83,11 +88,19 @@ def cmd_tone(a, out=print):
 
 # ---------------------------------------------------------------- reading
 
-def samples_of(raw, width):
+def samples_of(raw, width, all_bits=False):
     """The samples of some frames as an array of integers.
 
-    Of 24 bits the upper 16 are taken, which is far more than a time needs."""
-    if width == 2:
+    Of 24 bits the upper 16 are taken, which is far more than a time needs,
+    unless all are asked for: then they come as the upper 24 of 32."""
+    if width == 3 and all_bits:
+        b = bytearray(len(raw) // 3 * 4)
+        b[1::4] = raw[0::3]
+        b[2::4] = raw[1::3]
+        b[3::4] = raw[2::3]
+        s = array.array('i')
+        s.frombytes(bytes(b))
+    elif width == 2:
         s = array.array('h')
         s.frombytes(raw)
     elif width == 3:
@@ -430,6 +443,199 @@ def two_verdict(r, hz):
     return '; '.join(said)
 
 
+# ---------------------------------------------------------------- quiet and spurs
+
+QUIET_SILENT_S = 20
+QUIET_TONE_S = 40
+SPUR_BESIDE = 40                       # the noise is taken this many hertz to each side
+SPUR_STANDS_DB = 6.0                   # above the noise beside it, something is there
+SPUR_SIDES = 5                         # how many multiples to each side of the tone are looked at
+
+
+def cmd_quiet(a, out=print):
+    if not 0 < a.hz < a.rate / 2:
+        sys.exit('the tone must be below half the rate')
+    peak = (2 ** 23 - 1) * 10 ** (a.level / 20.0)
+    with wave.open(a.file, 'wb') as w:
+        w.setnchannels(2)
+        w.setsampwidth(3)
+        w.setframerate(a.rate)
+        w.writeframes(bytes(6 * a.rate * QUIET_SILENT_S))
+        for s in range(QUIET_TONE_S):
+            frames = bytearray()
+            for i in range(s * a.rate, (s + 1) * a.rate):
+                frames += struct.pack('<i', int(round(peak * math.sin(2 * math.pi * a.hz * i / a.rate))))[:3] * 2
+            w.writeframes(bytes(frames))
+    out('%s: %d s of silence, then %d s of %g Hz at %d dBFS, 2 channels, 24 bits, %d Hz' % (
+        a.file, QUIET_SILENT_S, QUIET_TONE_S, a.hz, a.level, a.rate))
+
+
+def spur_plan(rate, tone, packets, also):
+    """The frequencies to look at: by themselves, and to each side of the tone."""
+    top = min(0.45 * rate, 20000.0)
+    alone, k = [], 1
+    while k * packets <= top:
+        alone.append(k * packets)
+        k += 1
+    alone += [f for f in also if f not in alone and 20 < f <= top]
+    beside = []
+    for step in [k * packets for k in range(1, SPUR_SIDES + 1)] + list(also):
+        for f in (tone - step, tone + step):
+            if 100 < f <= top and f not in beside:
+                beside.append(f)
+    near_tone = [f for f in alone if abs(f - tone) < 150]
+    if near_tone:
+        sys.exit('the tone of %g Hz is too near %g Hz, which is looked at: write and measure another, with --hz' % (tone, near_tone[0]))
+    return sorted(alone), sorted(f for f in beside if all(abs(f - g) > 100 for g in alone))
+
+
+def spur_listen(path, channel, tone, freqs):
+    """For every tenth of a second: how large the tone is, and the power at each frequency.
+
+    Each tenth is weighted towards its middle (a Hann window), so that the
+    tone does not spill over the others. Sizes are of a sine against full scale."""
+    try:
+        w = wave.open(path, 'rb')
+    except (wave.Error, EOFError) as e:
+        sys.exit('%s: %s (a WAV file of integers is needed, not of floating point)' % (path, e))
+    with w:
+        rate, width, n_ch = w.getframerate(), w.getsampwidth(), w.getnchannels()
+        if not 0 <= channel < n_ch:
+            sys.exit('%s has %d channel%s, and channel %d was asked for' % (path, n_ch, '' if n_ch == 1 else 's', channel + 1))
+        if width not in (2, 3, 4):
+            sys.exit('the recording has %d bits a sample; 16, 24 and 32 can be read' % (8 * width))
+        block = rate // BLOCKS_A_SECOND
+        full = float(2 ** (15 if width == 2 else 31))
+        hann = [0.5 - 0.5 * math.cos(2 * math.pi * i / block) for i in range(block)]
+        every = [tone] + list(freqs)
+        tables = [([h * math.cos(2 * math.pi * f * i / rate) for i, h in enumerate(hann)],
+                   [h * math.sin(2 * math.pi * f * i / rate) for i, h in enumerate(hann)]) for f in every]
+        unit = (4.0 / block / full) ** 2
+        tones, powers = [], []
+        while True:
+            raw = w.readframes(block)
+            if len(raw) < block * n_ch * width:
+                break
+            x = samples_of(raw, width, all_bits=True)[channel::n_ch]
+            row = [(sum(map(float.__mul__, c, x)) ** 2 + sum(map(float.__mul__, s, x)) ** 2) * unit for c, s in tables]
+            tones.append(row[0])
+            powers.append(row[1:])
+    return rate, tones, powers
+
+
+def spur_stats(tones, powers, freqs):
+    """The level at each frequency while the tone sounds and while it does not.
+
+    Returns ({'silent': levels, 'tone': levels}, seconds of each, the tone's level),
+    levels being a list of dB in the order of freqs, or None where there was no such time."""
+    loud, soft = 10 ** (-40 / 10.0), 10 ** (-80 / 10.0)
+    kinds = ['tone' if t > loud else 'silent' if t < soft else None for t in tones]
+    # A tenth of a second counts only if those around it are of its kind: not where the tone begins or ends.
+    steady = [k if k and all(kinds[j] == k for j in range(max(0, i - 2), min(len(kinds), i + 3))) else None
+              for i, k in enumerate(kinds)]
+    levels, seconds = {}, {}
+    for kind in ('silent', 'tone'):
+        rows = [p for p, k in zip(powers, steady) if k == kind]
+        seconds[kind] = len(rows) / float(BLOCKS_A_SECOND)
+        levels[kind] = [10 * math.log10(max(sum(r[i] for r in rows) / len(rows), 1e-30)) for i in range(len(freqs))] if rows else None
+    in_tone = [t for t, k in zip(tones, steady) if k == 'tone']
+    return levels, seconds, (10 * math.log10(sum(in_tone) / len(in_tone)) if in_tone else None)
+
+
+def spurs_of(path, a):
+    """One recording: for each kind of time and frequency, (level, noise beside it)."""
+    channel = a.channel - 1
+    with wave.open(path, 'rb') as w:
+        rate = w.getframerate()
+    alone, beside = spur_plan(rate, a.hz, a.packets, a.also or [])
+    wanted = alone + beside
+    freqs = []
+    for f in wanted:
+        freqs += [f, f - SPUR_BESIDE, f + SPUR_BESIDE]
+    rate, tones, powers = spur_listen(path, channel, a.hz, freqs)
+    levels, seconds, tone_db = spur_stats(tones, powers, freqs)
+    found = {}
+    for kind in ('silent', 'tone'):
+        if levels[kind] is None:
+            found[kind] = None
+            continue
+        v = levels[kind]
+        # Of the two sides the quieter is the noise, as mains hum may lie on one of them.
+        found[kind] = {f: (v[3 * i], min(v[3 * i + 1], v[3 * i + 2])) for i, f in enumerate(wanted)}
+    return {'alone': alone, 'beside': beside, 'found': found, 'seconds': seconds, 'tone_db': tone_db}
+
+
+def stands(pair):
+    return pair[0] - pair[1] >= SPUR_STANDS_DB
+
+
+def spur_cell(pair):
+    return '%7.1f %s' % (pair[0], '*' if stands(pair) else ' ') if pair else '        -'
+
+
+def cmd_spurs(a, out=print):
+    files = [a.file] if isinstance(a.file, str) else a.file
+    if len(files) > 1 and a.note:
+        sys.exit('--note is for one recording')
+    a.file = files[0]
+    out, done = noting(a, out)
+    results = [spurs_of(f, a) for f in files]
+    for f, r in zip(files, results):
+        said = ['%.0f s of silence' % r['seconds']['silent'] if r['found']['silent'] else 'no silence']
+        said.append('%.0f s of the tone of %g Hz at %.1f dBFS' % (r['seconds']['tone'], a.hz, r['tone_db']) if r['found']['tone'] else 'no tone of %g Hz' % a.hz)
+        out('%s, channel %d: %s' % (f, a.channel, ', '.join(said)))
+        if not r['found']['silent'] and not r['found']['tone']:
+            sys.exit('%s has neither silence nor the tone: is it the right --hz and input?' % f)
+    r = results[0]
+    out('levels in dBFS, as of a sine, in a band of 15 Hz; * stands out of the noise %d Hz to each side by %d dB or more' % (SPUR_BESIDE, SPUR_STANDS_DB))
+    if len(files) == 1:
+        silent, tone = r['found']['silent'], r['found']['tone']
+        out('at the rate of the packets, %g a second, and its multiples%s:' % (a.packets, ', and at ' + ', '.join('%g Hz' % f for f in a.also) if a.also else ''))
+        out('  %9s   %-21s %-21s' % ('', 'in silence   noise', 'under the tone  noise'))
+        for f in r['alone']:
+            out('  %6g Hz   %s %7s      %s %7s' % (
+                f, spur_cell(silent and silent[f]), '%.1f' % silent[f][1] if silent else '-',
+                spur_cell(tone and tone[f]), '%.1f' % tone[f][1] if tone else '-'))
+        if tone:
+            out('beside the tone, at that many hertz from it, against the tone (dBc):')
+            for f in r['beside']:
+                out('  %6g Hz   %s %7.1f noise' % (f, spur_cell((tone[f][0] - r['tone_db'], tone[f][1] - r['tone_db'])), tone[f][1] - r['tone_db']))
+    else:
+        for kind, title in (('silent', 'in silence'), ('tone', 'under the tone')):
+            if not any(x['found'][kind] for x in results):
+                continue
+            out('%s, at the rate of the packets and its multiples; one column for each recording:' % title)
+            for f in r['alone']:
+                out('  %6g Hz   %s' % (f, '  '.join(spur_cell(x['found'][kind] and x['found'][kind][f]) for x in results)))
+        if any(x['found']['tone'] for x in results):
+            out('beside the tone, against the tone (dBc):')
+            for f in r['beside']:
+                out('  %6g Hz   %s' % (f, '  '.join(
+                    spur_cell((x['found']['tone'][f][0] - x['tone_db'], x['found']['tone'][f][1] - x['tone_db']) if x['found']['tone'] else None)
+                    for x in results)))
+    for f, x in zip(files, results):
+        out('=> ' + (f + ': ' if len(files) > 1 else '') + spur_verdict(x))
+    done()
+
+
+def spur_verdict(r):
+    out_of = []
+    for kind, name in (('silent', 'in silence'), ('tone', 'under the tone')):
+        found = r['found'][kind]
+        if not found:
+            continue
+        for f in r['alone'] + (r['beside'] if kind == 'tone' else []):
+            if stands(found[f]):
+                out_of.append((found[f][0] - found[f][1], f, found[f][0], name if f in r['alone'] else 'beside the tone'))
+    floors = [pair[1] for kind in ('silent', 'tone') if r['found'][kind] for pair in r['found'][kind].values()]
+    if not out_of:
+        return 'nothing stands out of the noise, which is at %.0f dBFS at its highest: what there may be is below that' % max(floors)
+    out_of.sort(reverse=True)
+    above, f, level, where = out_of[0]
+    return '%d stand%s out of the noise; the strongest is at %g Hz %s, %.1f dBFS, %.0f dB above the noise beside it' % (
+        len(out_of), 's' if len(out_of) == 1 else '', f, where, level, above)
+
+
 # ---------------------------------------------------------------- pan and image
 
 # Every tone is a multiple of ten hertz, so a tenth of a second holds whole cycles of all.
@@ -734,6 +940,20 @@ def main(argv=None):
     s.add_argument('--csv')
     s.add_argument('--note')
     s.set_defaults(run=cmd_two)
+    s = sub.add_parser('quiet')
+    s.add_argument('file')
+    s.add_argument('--hz', type=float, default=5200.0)
+    s.add_argument('--rate', type=int, default=48000)
+    s.add_argument('--level', type=float, default=-12.0)
+    s.set_defaults(run=cmd_quiet)
+    s = sub.add_parser('spurs')
+    s.add_argument('file', nargs='+')
+    s.add_argument('--hz', type=float, default=5200.0, help='the tone of the file (5200)')
+    s.add_argument('--packets', type=float, default=1000.0, help='how many packets a second the stream has (1000)')
+    s.add_argument('--also', type=float, action='append', help='another frequency to look at, such as 8000 for USB; may be given again')
+    s.add_argument('--channel', type=int, default=1)
+    s.add_argument('--note')
+    s.set_defaults(run=cmd_spurs)
     s = sub.add_parser('pan')
     s.add_argument('file')
     s.add_argument('--rate', type=int, default=48000)

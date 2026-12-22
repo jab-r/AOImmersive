@@ -14,6 +14,8 @@ It needs Python 3 and nothing else, and a recorder with two inputs: an audio int
 tools/dac_check.py tone tone.wav                 # 1 kHz with 100 Hz under it, 11 minutes, to play through the system
 tools/dac_check.py one recording.wav             # one DAC: how far the tone's timing wanders
 tools/dac_check.py two recording.wav             # two DACs, one on each input: the time between them
+tools/dac_check.py quiet quiet.wav               # 20 s of silence, then 40 s of a tone of 5200 Hz
+tools/dac_check.py spurs recording.wav           # what there is at the rate of the packets and its multiples
 tools/dac_check.py pan pan.wav                   # sounds placed between left and right, 3 minutes
 tools/dac_check.py image recording.wav           # where those sounds are at the outputs
 ```
@@ -58,6 +60,63 @@ tools/dac_check.py two start1.wav start2.wav start3.wav
 ```
 
 `--note "wired box and Wi-Fi box, kept in step, 48 kHz"` keeps the report in a file beside the recording, with those words and the time of measuring.
+
+## `quiet` and `spurs`: do the packets leave something in the output
+
+A receiver's work comes in bursts, one for every packet, and what a machine does in bursts can reach a DAC through its power and its ground.
+If it does, it is at the rate of the packets, a thousand a second for packets of a millisecond, and at multiples of that; and under a tone it is beside the tone, that many hertz to each side.
+`one` cannot see this, and a tone of 1 kHz would hide it.
+
+`quiet` writes 20 seconds of silence and then 40 seconds of a tone of 5200 Hz, which is away from every multiple of 1 kHz.
+Play it, record one output from the beginning to the end, and give the recording to `spurs`:
+
+```
+recording.wav, channel 1: 19 s of silence, 39 s of the tone of 5200 Hz at -12.4 dBFS
+levels in dBFS, as of a sine, in a band of 15 Hz; * stands out of the noise 40 Hz to each side by 6 dB or more
+at the rate of the packets, 1000 a second, and its multiples:
+              in silence   noise     under the tone  noise
+    1000 Hz    -131.2 *   -142.0      -130.8 *      -141.5
+    2000 Hz    -141.6     -142.3      -141.9        -141.8
+    ...
+beside the tone, at that many hertz from it, against the tone (dBc):
+    4200 Hz    -129.5     -129.9 noise
+    ...
+=> 2 stand out of the noise; the strongest is at 1000 Hz in silence, -131.2 dBFS, 11 dB above the noise beside it
+```
+
+- A level is given beside the noise 40 Hz to each side of it, and marked when it stands out of that by 6 dB or more.
+  What does not stand out may be there and smaller: the noise, which is the recorder's and the DAC's, is the limit of what can be said, and the last line gives it.
+- Something at these frequencies is not yet the packets' doing.
+  A USB DAC is sent to 1000 or 8000 times a second by USB itself, and mains hum has multiples that fall on some of them.
+  So record the cases side by side and give them together, which prints one column for each:
+
+```sh
+tools/dac_check.py spurs wired.wav wifi.wav busy.wav
+```
+
+| Case | What it shows |
+|---|---|
+| the DAC on a wired receiver, the network quiet | what is there in any case |
+| the same DAC on a receiver on Wi-Fi | whether packets that come unevenly change it |
+| either, while the network is busy | whether it grows with the network's trouble |
+
+  What is the same in every column comes with the rate of packets, or of USB, and not with their timing.
+- **To tell the packets from USB, play at 44.1 kHz.**
+  A packet holds 48 samples at 48 kHz and at 44.1 kHz alike, so at 44.1 kHz there are 918.75 packets a second, while USB stays at its 1000 and 8000.
+  What the packets leave is then at 918.75 Hz and its multiples, and what USB leaves is where it was:
+
+```sh
+tools/dac_check.py quiet quiet44.wav --rate 44100
+tools/dac_check.py spurs recording44.wav --packets 918.75 --also 1000 --also 8000
+```
+
+  The recorder can stay at 48 kHz.
+  The same holds for 88.2 kHz against 96 kHz, and so on up.
+- `--packets HZ` is for any other packet time, and `--also HZ` adds a frequency.
+  A tone that lies on one of the frequencies looked at is refused; `--hz` chooses another for both commands.
+- Many DACs switch their output off in digital silence, and then the silence shows the DAC at rest, not at work; the part under the tone is the one to go by.
+
+A recording of a minute takes about 40 seconds to measure.
 
 ## `pan` and `image`: is a sound where it was put
 
@@ -126,6 +185,7 @@ Faster ones, such as sidebands some hundred hertz from a tone, are for a spectru
 
 `make -C sender check-dac`: recordings that are made by the test, of two channels a known time apart, steady, wandering and drifting through several cycles, at 16, 24 and 32 bits, and of one channel with a known speed and wander, are measured as they were made.
 So are recordings with the low tone, of channels more than a cycle apart and of a channel that is turned over.
+A recording with noise in which there is 2 kHz at -100 dBFS, and something 1 kHz above the tone at -98 dB against it, is measured so, with a recorder 30 ppm off, and nothing else in it stands out.
 The placed sounds, through a pretend system whose second output is late, quieter and turned over, are found where they were made at every tone, and the system's own difference is reported as it was set.
 
 Not checked: a recording of a real DAC.

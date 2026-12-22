@@ -45,7 +45,7 @@ Homes have switches without PTP, and Wi-Fi, and this project is meant to work th
 - **The buffer is a room's setting**, from 50 ms to 1 s, changed on the page: longer rides out a slow network.
 - **Short losses are bridged**, so that they do not click, and the page says how much was lost and how late packets come.
 - **`tools/network_check.py`** measures on any machine what a network does: PTP accuracy, packet timing and what it drops.
-- **`tools/dac_check.py`** measures what comes of it at the DACs, from a recording of their outputs: whether one DAC's output stays steady, and whether two stay together, and whether a sound that is placed between left and right is there at the outputs, at every pitch.
+- **`tools/dac_check.py`** measures what comes of it at the DACs, from a recording of their outputs: whether one DAC's output stays steady, and whether two stay together, whether the packets leave anything in an output at their own rate, and whether a sound that is placed between left and right is there at the outputs, at every pitch.
 
 A millisecond is what 34 cm of distance to a speaker makes, so speakers that form a stereo image belong on the same box or on a wire.
 See "When the hardware falls short" in [`docs/receiver.md`](docs/receiver.md).

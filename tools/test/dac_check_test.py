@@ -5,6 +5,7 @@
 
 import math
 import os
+import random
 import struct
 import sys
 import tempfile
@@ -59,6 +60,7 @@ class Args:
     def __init__(self, **kw):
         self.hz, self.skip, self.csv, self.channel, self.channels = 1000, 0.0, None, 1, '1,2'
         self.low, self.note = 100, None
+        self.packets, self.also = 1000.0, None
         self.__dict__.update(kw)
 
 
@@ -212,6 +214,68 @@ with tempfile.TemporaryDirectory() as tmp:
         check(False, 'a recording of something else is refused')
     except SystemExit as e:
         check(e.code == 1, 'a recording of something else is refused')
+
+    # What packets may leave in an output: a recording with noise, 3 s of silence and 6 s of a tone
+    # of 5510 Hz, in which there is 2 kHz at -100 dBFS all the time and, while the tone sounds,
+    # something 1 kHz above it at -110 dBFS. The recorder's clock is 30 ppm off.
+    def spurred(path, with_spurs=True, tone=True, seconds=9):
+        rnd = random.Random(7)
+        full, off = 2 ** 23 - 1, 1 + 30e-6
+        with wave.open(path, 'wb') as w:
+            w.setnchannels(1)
+            w.setsampwidth(3)
+            w.setframerate(48000)
+            for sec in range(seconds):
+                frames = bytearray()
+                for i in range(sec * 48000, (sec + 1) * 48000):
+                    t = i / 48000.0 * off
+                    v = rnd.gauss(0, 4.0)
+                    if with_spurs:
+                        v += full * 10 ** (-100 / 20.0) * math.sin(2 * math.pi * 2000 * t)
+                    if tone and sec >= 3:
+                        v += full * 10 ** (-12 / 20.0) * math.sin(2 * math.pi * 5510 * t)
+                        if with_spurs:
+                            v += full * 10 ** (-110 / 20.0) * math.sin(2 * math.pi * 6510 * t)
+                    frames += struct.pack('<i', int(round(v)))[:3]
+                w.writeframes(bytes(frames))
+
+    spur = Args(hz=5510.0)
+    spurred(f)
+    r = dc.spurs_of(f, spur)
+    silent, toned = r['found']['silent'], r['found']['tone']
+    check(near(r['seconds']['silent'], 2.7, 0.2) and near(r['seconds']['tone'], 5.7, 0.2) and near(r['tone_db'], -12.0, 0.1), 'spurs: the silence and the tone are told apart', '%.1f s, %.1f s, %.1f dBFS' % (r['seconds']['silent'], r['seconds']['tone'], r['tone_db']))
+    check(near(silent[2000][0], -100.0, 0.5) and dc.stands(silent[2000]), '2 kHz at -100 dBFS is found in the silence', '%.1f' % silent[2000][0])
+    check(near(toned[2000][0], -100.0, 0.5) and dc.stands(toned[2000]), 'and under the tone', '%.1f' % toned[2000][0])
+    check(near(toned[6510][0] - r['tone_db'], -98.0, 0.5) and dc.stands(toned[6510]), 'what is 1 kHz above the tone is found at -98 dBc', '%.1f' % (toned[6510][0] - r['tone_db']))
+    others = [f0 for f0 in r['alone'] if f0 != 2000 and (dc.stands(silent[f0]) or dc.stands(toned[f0]))] + [f0 for f0 in r['beside'] if f0 != 6510 and dc.stands(toned[f0])]
+    check(not others and len(r['alone']) == 20 and 4510 in r['beside'], 'nothing else stands out, of 20 multiples and the places beside the tone', str(others))
+    check(silent[1000][1] < -140, 'the noise is told at its own level, the tone not spilling over', '%.0f dBFS' % toned[1000][1])
+    v = dc.spur_verdict(r)
+    check(v.startswith('3 stand out') and 'at 2000 Hz' in v, 'the last line names the strongest', v[:44])
+    clean = os.path.join(tmp, 'clean.wav')
+    spurred(clean, with_spurs=False)
+    check(dc.spur_verdict(dc.spurs_of(clean, spur)).startswith('nothing stands out'), 'a recording with noise only: nothing stands out')
+    text = said(dc.cmd_spurs, Args(hz=5510.0, file=[clean, f]))
+    check(text.count('=> ') == 2 and 'one column for each recording' in text and '-100.' in text, 'two recordings are shown side by side')
+    spurred(clean, tone=False, seconds=4)
+    r = dc.spurs_of(clean, spur)
+    check(r['found']['tone'] is None and dc.stands(r['found']['silent'][2000]), 'a recording of silence only is measured as that')
+
+    # At 44.1 kHz a packet has 48 samples too, so there are 918.75 a second, which USB's thousand is not.
+    alone, beside = dc.spur_plan(48000, 5200.0, 918.75, [1000.0, 8000.0])
+    check(alone[0] == 918.75 and 1000.0 in alone and 8000.0 in alone and 5512.5 in alone and 4281.25 in beside, 'packets at 918.75 a second: its multiples, USB\'s rates, and beside the tone')
+    try:
+        dc.spur_plan(48000, 5510.0, 918.75, [])
+        check(False, 'a tone that lies on a multiple is refused')
+    except SystemExit as e:
+        check('too near 5512.5' in str(e.code), 'a tone that lies on a multiple is refused')
+
+    # The file that the tool writes for it: silence, then the tone.
+    dc.QUIET_SILENT_S, dc.QUIET_TONE_S = 2, 3
+    dc.cmd_quiet(Args(file=t, hz=5510.0, rate=48000, level=-12.0), lambda s: None)
+    r = dc.spurs_of(t, spur)
+    highest = max(pair[0] for pair in r['found']['tone'].values())
+    check(near(r['seconds']['silent'], 1.7, 0.2) and near(r['tone_db'], -12.0, 0.05) and highest < -170, 'the written file: silence, the tone at -12 dBFS, and beside it only the rounding to 24 bits', '%.0f dBFS' % highest)
 
     # What cannot be measured is refused.
     recording(f, [lambda t: 0.0], seconds=2, level=0.0)
