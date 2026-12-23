@@ -103,6 +103,12 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define ONE_QUIET_LEVEL       16              /* of 2^23, -114 dB: dithered silence is below */
 #define ONE_WAIT_NS           2000000000ull   /* between corrections, to measure again */
 #define ONE_PCM_S             0.020           /* PCM for this long ends DSD */
+#define ALONE_S               3.0             /* no other receiver for this long: alone again */
+#define ALONE_QUIET_S         0.5             /* and silence for this long, to change in */
+/* A sender still knows for a moment of a receiver that has stopped asking
+ * without a word, and tells the one that starts in its place of it: of itself.
+ * So "another receiver" from a sender counts once it has said so for this long. */
+#define SAID_SETTLE_NS        (UNICAST_TIMEOUT_NS + 500000000ull)
 #define ONE_ZERO_S            0.200           /* and so do zeros, which DSD never is */
 #define SETTLE_DRIFT_S        0.0002          /* the DAC is steady when steps differ less than this, */
 #define SETTLE_STEPS          2               /* ... so many times in a row */
@@ -768,6 +774,7 @@ struct asking {
     int                    native;       /* ask for native DSD of a sender that knows the asking */
     int                    others;       /* it knows of another receiver of the card; -1: it does not say */
     unsigned               replies;
+    uint64_t               others_ns;    /* since when it says that there is another; 0: it does not */
     int                    status;       /* last told to the user; -1: nothing */
     /* Without --group the sender is asked which groups these are. */
     int                    by_name;
@@ -902,6 +909,18 @@ static int find_groups(struct asking *a)
 /* After the sender was away its cards may have changed. Returns 1 if ours is
  * another one now; 2 if ours has nothing to play and another sender plays to
  * the room; 3 if ours does not answer and another sender has the room. */
+/* Whether this receiver is alone with its sender's card: 1, 0, or -2 while
+ * it is too early to know. The sender says it to one that asks, and the
+ * other receivers of the room are heard; what is not known counts as not. */
+static int alone_now(const struct asking *a)
+{
+    const int heard = announce_others();
+    const int said = a->host && a->replies ? a->others : -1;
+    if (heard == 1) return 0;
+    if (said == 1) return mono_now_ns() - a->others_ns < SAID_SETTLE_NS ? -2 : 0;
+    return said == 0 || heard == 0 ? 1 : heard == -2 ? -2 : 0;
+}
+
 static int has_moved(struct asking *a, uint64_t now_ns)
 {
     struct unicast_card c;
@@ -975,6 +994,8 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     a->wire_rate = (int)r.rate_hz;
     a->rate_hz = a->dsd_bytes ? dsd_wire_dop_rate((int)r.rate_hz, a->dsd_bytes) : (int)r.rate_hz;
     a->replies++;
+    if (a->others != 1) a->others_ns = 0;
+    else if (!a->others_ns) a->others_ns = mono_now_ns();
     if ((int)r.status != a->status) {
         a->status = (int)r.status;
         fprintf(stderr, "ravenna-rx: %s %s\n", a->host, say[r.status]);
@@ -1704,6 +1725,7 @@ int main(int argc, char **argv)
     uint64_t pcm_frames = 0;   /* of PCM in a row while the DAC is open for DSD */
     uint64_t zero_frames = 0;  /* of zeros, likewise */
     uint64_t quiet = 0;        /* frames of silence in a row */
+    uint64_t alone_frames = 0; /* frames in a row for which no other receiver was known of */
     int64_t fix = 0;           /* like `jump`, but only while it is silent */
     uint64_t fix_ns = 0;       /* not before */
     const double asked_ms = link_offset_ms;
@@ -1782,7 +1804,7 @@ int main(int argc, char **argv)
             path.dsd_out = path.bytes = 0;
             path.per = 1.0;
             mute = 0;
-            pcm_frames = zero_frames = quiet = 0;
+            pcm_frames = zero_frames = quiet = alone_frames = 0;
             fix = 0;
             /* The way for DSD, of a receiver that resamples: alone with its
              * card it plays the bits as they are, at the DAC's own speed, as
@@ -1791,12 +1813,9 @@ int main(int argc, char **argv)
             int alone = 0;
             undecided = level_wait = 0;
             if (auto_dsd) {
-                const int heard_others = announce_others();
-                const int said = from.host && from.replies ? from.others : -1;
-                if (want_dsd && said != 1 && heard_others != 1) {
-                    alone = said == 0 || heard_others == 0;
-                    undecided = !alone && heard_others == -2;
-                }
+                const int is = want_dsd ? alone_now(&from) : 0;
+                alone = is == 1;
+                undecided = is == -2;
                 direct = dop_now = 0;
                 path.asrc = asrc_kept;
                 path.dsd = NULL;
@@ -2318,9 +2337,20 @@ int main(int argc, char **argv)
             mended_frames += mended;
             if (dop_now && present) join_fill_dop(block, frames, streams, present);
         }
-        if (undecided && announce_others() != -2) {
+        if (undecided && alone_now(&from) != -2) {
             open_rate = rate_hz;
             continue;
+        }
+        if (auto_dsd && dop_now && path.dsd) {
+            /* It makes the DSD anew for receivers that are gone, or that the
+             * first moments only seemed to show: bit for bit from the next silence. */
+            quiet = !present || is_quiet(&path, block, frames) ? quiet + frames : 0;
+            alone_frames = alone_now(&from) == 1 ? alone_frames + frames : 0;
+            if ((double)alone_frames > ALONE_S * rate_hz && (double)quiet > ALONE_QUIET_S * rate_hz) {
+                fprintf(stderr, "ravenna-rx: no other receiver plays this card any more\n");
+                open_rate = rate_hz;
+                continue;
+            }
         }
         if (one_dac || auto_dsd) {
             const enum dop_content c = present ? dop_look(block, frames, channels) : DOP_UNKNOWN;
