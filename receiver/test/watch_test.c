@@ -113,6 +113,9 @@ int main(void)
     check("how it keeps step is said as true or false",
           SET(TO "\"one_dac\":true}", &desk) && m.one_dac == 1 && SET(TO "\"one_dac\": false}", &desk) && m.one_dac == 0
               && !SET(TO "\"one_dac\":1}", &desk));
+    check("and whether its DAC takes DoP likewise",
+          SET(TO "\"dop\":true}", &desk) && m.dop == 1 && m.one_dac == -1 && SET(TO "\"dop\":false}", &desk) && m.dop == 0
+              && !SET(TO "\"dop\":\"yes\"}", &desk) && SET(TO "\"one_dac\":true}", &desk) && m.dop == -1);
     check("asked to sound", SET(TO "\"identify\":true}", &desk) && m.identify && !SET(TO "\"identify\":false}", &desk));
     check("none of that for a whole room",
           !SET("{\"card\":\"desk\",\"room\":\"x\"}", &desk) && !SET("{\"card\":\"desk\",\"identify\":true}", &desk)

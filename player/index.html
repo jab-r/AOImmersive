@@ -453,6 +453,18 @@ function setRow(e, r) {
         bit.addEventListener('change', () => tell('receiver', { id: e.id, one_dac: bit.checked }));
         kids.push(el('label', { title: 'Play every sample as it is, at the DAC\'s own speed. Only for a receiver that is alone in its room.' }, bit, 'bit for bit'));
     }
+    if (r && !e.elsewhere) {
+        const dop = el('input', { type: 'checkbox', checked: !!e.dop });
+        dop.addEventListener('change', () => {
+            if (dop.checked && !confirm('Only for a DAC that is known to take DSD as DoP (its manual says so).\n\n'
+                                        + 'One that does not plays DoP as noise. Send DSD to the DAC of ' + title(e) + ' as DoP?')) {
+                dop.checked = false;
+                return;
+            }
+            tell('receiver', { id: e.id, dop: dop.checked });
+        });
+        kids.push(el('label', { title: 'Give this DAC DSD as DoP. For a DAC without a DSD format of its own that is known to take DoP; any other plays noise.' }, dop, 'DSD as DoP'));
+    }
     return el('div', { class: 'set' }, ...kids);
 }
 /* A room by its speakers: who plays each, and on which output. */

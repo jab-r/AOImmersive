@@ -175,7 +175,7 @@ static uint64_t mono_now_ns(void)
 /* --settings FILE: what a sender's page has set is kept there and goes before
  * the same on the command line, so that it stays over a new start. The file
  * has a line for each: link_offset_ms=N, room=NAME, speakers=L,R,-, label=TEXT,
- * one_dac=1. */
+ * one_dac=1, dop=1. */
 static char **g_argv;
 static const char *g_settings;
 static struct kept {
@@ -186,11 +186,13 @@ static struct kept {
     char   room[32];
     char   label[32];
     int    one_dac;                        /* 1, 0, or -1: as the command line says */
-} g_kept = { .one_dac = -1 };              /* what the file holds */
+    int    dop;                            /* likewise: the DAC takes DSD as DoP */
+} g_kept = { .one_dac = -1, .dop = -1 };   /* what the file holds */
 static double g_offset_ms;                 /* the one in use, as asked for */
 static char g_speakers[160];               /* likewise, or "" */
 static char g_room[32];
 static int g_one_dac;
+static int g_dop;
 static int g_named;                        /* it plays speakers by their names, so they can be set */
 static volatile sig_atomic_t g_set;        /* something was set: start again with it */
 static volatile sig_atomic_t g_identify;   /* asked to say which box this is */
@@ -202,7 +204,7 @@ static void settings_read(const char *file, struct kept *k)
     FILE *f = fopen(file, "r");
     char line[256];
     memset(k, 0, sizeof(*k));
-    k->one_dac = -1;
+    k->one_dac = k->dop = -1;
     while (f && fgets(line, sizeof(line), f)) {
         double ms;
         line[strcspn(line, "\r\n")] = 0;
@@ -218,6 +220,8 @@ static void settings_read(const char *file, struct kept *k)
             snprintf(k->label, sizeof(k->label), "%s", line + 6);
         } else if (strcmp(line, "one_dac=1") == 0 || strcmp(line, "one_dac=0") == 0) {
             k->one_dac = line[8] == '1';
+        } else if (strcmp(line, "dop=1") == 0 || strcmp(line, "dop=0") == 0) {
+            k->dop = line[4] == '1';
         }
     }
     if (f) fclose(f);
@@ -234,6 +238,7 @@ static int settings_write(const struct kept *k)
     if (ok && k->has_speakers) ok = fprintf(f, "speakers=%s\n", k->speakers) > 0;
     if (ok && k->label[0]) ok = fprintf(f, "label=%s\n", k->label) > 0;
     if (ok && k->one_dac >= 0) ok = fprintf(f, "one_dac=%d\n", k->one_dac) > 0;
+    if (ok && k->dop >= 0) ok = fprintf(f, "dop=%d\n", k->dop) > 0;
     if ((f && fclose(f) != 0) || !ok || rename(tmp, g_settings) != 0) {
         fprintf(stderr, "ravenna-rx: a sender's page set something, but %s cannot be written (%s); "
                         "staying as it is\n", g_settings, strerror(errno));
@@ -254,7 +259,8 @@ static void set_kept(const struct set_msg *m)
     const int speakers = g_named && (m->has_speakers ? strcasecmp(m->speakers, g_speakers) != 0 : room && g_speakers[0]);
     const int label = m->has_label && strcmp(m->label, k.label) != 0;
     const int one = m->one_dac >= 0 && m->one_dac != g_one_dac;
-    if (!offset && !room && !speakers && !label && !one) return;
+    const int dop = m->dop >= 0 && m->dop != g_dop;
+    if (!offset && !room && !speakers && !label && !one && !dop) return;
     if (offset) k.offset_ms = m->link_offset_ms;
     if (room) {
         snprintf(k.room, sizeof(k.room), "%s", m->room);
@@ -266,6 +272,7 @@ static void set_kept(const struct set_msg *m)
     }
     if (label) snprintf(k.label, sizeof(k.label), "%s", m->label);
     if (one) k.one_dac = m->one_dac;
+    if (dop) k.dop = m->dop;
     if (settings_write(&k) != 0) return;
     if (label) {
         /* A name changes nothing that plays. */
@@ -285,8 +292,11 @@ static void set_kept(const struct set_msg *m)
     if (one)
         fprintf(stderr, "ravenna-rx: set from a sender's page to %s; kept in %s; starting again so\n",
                 k.one_dac ? "play at the DAC's own speed, bit for bit" : "keep step with other receivers", g_settings);
+    if (dop)
+        fprintf(stderr, "ravenna-rx: set from a sender's page to give the DAC DSD %s; kept in %s; starting again so\n",
+                k.dop ? "as DoP, which it is said to take" : "in its own DSD format only", g_settings);
     g_kept = k;
-    if (offset || room || speakers || one) g_set = 1;
+    if (offset || room || speakers || one || dop) g_set = 1;
 }
 
 /* Which box is this, and which of its outputs is which: a quiet tone, on each
@@ -1216,6 +1226,12 @@ int main(int argc, char **argv)
     g_dac = dac;
     g_most = most;
     g_one_dac = one_dac;
+    if (g_settings && g_kept.dop >= 0) {
+        dsd_dop = g_kept.dop;
+        fprintf(stderr, "ravenna-rx: DSD goes to the DAC %s, as set from a sender's page (%s)\n",
+                dsd_dop ? "as DoP" : "in its own DSD format only", g_settings);
+    }
+    g_dop = dsd_dop;
     snprintf(g_room, sizeof(g_room), "%s", card_name(&from));
     if (g_settings) {
         const double kept = g_kept.offset_ms;
@@ -1300,6 +1316,7 @@ int main(int argc, char **argv)
     me.channels = most;
     me.given = from.speakers != NULL;
     me.native_dsd = takes_native;
+    me.dop = dsd_dop;
     from.native = takes_native;
     snprintf(me.sync, sizeof(me.sync), "%s", sync_clock ? "clock" : sync_resample ? "resample" : "none");
     if (g_settings) announce_settable(set_kept);
@@ -1761,7 +1778,7 @@ int main(int argc, char **argv)
             if (auto_dsd) {
                 const int heard_others = announce_others();
                 const int said = from.host && from.replies ? from.others : -1;
-                if (want_dsd && g_kept.one_dac != 0 && said != 1 && heard_others != 1) {
+                if (want_dsd && said != 1 && heard_others != 1) {
                     alone = said == 0 || heard_others == 0;
                     undecided = !alone && heard_others == -2;
                 }
@@ -1788,7 +1805,7 @@ int main(int argc, char **argv)
                                     "another receiver plays %s too\n", me.card);
                 else if (mute)
                     fprintf(stderr, "ravenna-rx: the stream is DSD and %s has no DSD format for it; "
-                                    "silent. If it is known to take DoP, use --dsd dop\n", dac);
+                                    "silent. If it is known to take DoP, use --dsd dop or say so on a sender's page\n", dac);
                 else if (auto_dsd) {
                     path.asrc = NULL;
                     if (alone) {

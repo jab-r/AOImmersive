@@ -127,6 +127,7 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "dsd", e->dsd);
     if (e->given) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"given\":true");
     if (e->native_dsd && at + 24 < DISCOVER_MAX) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"native_dsd\":true");
+    if (e->dop && at + 16 < DISCOVER_MAX) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"dop\":true");
     if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
     if (e->has_health && at + 200 < DISCOVER_MAX) {
         const struct endpoint_health *h = &e->health;
@@ -210,7 +211,7 @@ int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_m
         if (end == at || !(ms >= 0.25 && ms <= 1000.0)) return 0;
         out->link_offset_ms = ms;
     }
-    out->one_dac = -1;
+    out->one_dac = out->dop = -1;
     /* The rest is asked of one box alone. */
     if (!mine) return !value_of(text, "speakers") && out->link_offset_ms > 0.0;
     if (value_of(text, "speakers")) {
@@ -235,10 +236,15 @@ int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_m
         else if (strncmp(at, "false", 5) == 0) out->one_dac = 0;
         else return 0;
     }
+    if ((at = value_of(text, "dop")) != NULL) {
+        if (strncmp(at, "true", 4) == 0) out->dop = 1;
+        else if (strncmp(at, "false", 5) == 0) out->dop = 0;
+        else return 0;
+    }
     at = value_of(text, "identify");
     out->identify = at && strncmp(at, "true", 4) == 0;
     return out->link_offset_ms > 0.0 || out->has_speakers || out->has_room || out->has_label || out->one_dac >= 0
-           || out->identify;
+           || out->dop >= 0 || out->identify;
 }
 
 int endpoint_get(const char *msg, size_t len, struct endpoint *e)

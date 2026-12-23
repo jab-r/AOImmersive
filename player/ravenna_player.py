@@ -634,6 +634,7 @@ class Endpoints:
                     e[key] = str(said.get(key, ''))[:400]
                 e['channels'] = min(max(int(said.get('channels', 0)), 0), 64)
                 e['given'] = said.get('given') is True
+                e['dop'] = said.get('dop') is True
                 e['receiving'] = said.get('receiving') is True
                 for key in ('rate', 'missing_ms', 'up_s'):
                     e[key] = int(said.get(key, 0))
@@ -679,7 +680,7 @@ class Endpoints:
 
     def set(self, rid, what):
         """Tell one receiver, by its id, what is its own from now on: any of room, speakers, label, one_dac,
-        link_offset_ms, identify (receiver/src/discover.h). Returns whether there is such a receiver."""
+        dop, link_offset_ms, identify (receiver/src/discover.h). Returns whether there is such a receiver."""
         told = [e for e in self.now() if rid and e.get('id') == rid and e['settable']]
         msg = SET_WORD + json.dumps(dict(what, to=rid), separators=(',', ':')).encode()
         for e in told:
@@ -768,7 +769,7 @@ def health(e, past):
         bad = bad or of_late['starts'] >= 10
     if e.get('receiving') and e.get('dsd') == 'silent':
         says.append('It is silent: the music is DSD, and its DAC has no DSD format. '
-                    'A DAC that is known to take DSD as DoP can be given it so: --dsd dop on the receiver.')
+                    'If the DAC is known to take DSD as DoP, tick "DSD as DoP" for this receiver.')
         bad = True
     buffer = e.get('link_offset_ms') or 0
     if e.get('receiving') and buffer and e.get('late_ms', 0) > 0.75 * buffer:
@@ -918,7 +919,7 @@ def rooms(cards, endpoints):
     for e in sorted(endpoints, key=lambda e: (e['name'], e['dac'], e['address'])):
         shown = {k: e[k] for k in ('name', 'address', 'dac', 'receiving', 'rate', 'missing_ms', 'up_s', 'clock',
                                    'link_offset_ms', 'settable')}
-        shown.update({k: e.get(k, d) for k, d in (('id', ''), ('label', ''), ('sync', ''), ('channels', 0), ('given', False))})
+        shown.update({k: e.get(k, d) for k, d in (('id', ''), ('label', ''), ('sync', ''), ('channels', 0), ('given', False), ('dop', False))})
         shown['asks'] = bool(e['sender'])
         # What is on each channel of its DAC, and of that the speakers.
         shown['outputs'] = [s for s in e['speakers'].split(',') if s]
@@ -1561,6 +1562,10 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(ask['one_dac'], bool):
                         raise ValueError
                     tell['one_dac'] = ask['one_dac']
+                if 'dop' in ask:
+                    if not isinstance(ask['dop'], bool):
+                        raise ValueError
+                    tell['dop'] = ask['dop']
                 if tell.get('room') and tell['room'].lower() != me['card'].lower():
                     # Into a room that others play: with their buffer, and in step with them, all of them.
                     there = [e for e in eps.now() if e['card'].lower() == tell['room'].lower() and e.get('id') != rid]

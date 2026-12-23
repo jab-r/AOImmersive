@@ -195,13 +195,14 @@ So when the stream turns to DSD it changes its way by itself, in the pause that 
 
 1. **What the DAC takes is decided first.**
    A DAC with a DSD format gets DSD in it.
-   One that is said to take DoP (`--dsd dop`) gets DoP.
+   One that is said to take DoP gets DoP: `--dsd dop`, or **DSD as DoP** under the receiver on a sender's page, which the receiver keeps.
+   Nothing can find that out of a DAC, and one that does not take DoP plays it as noise, so it is for whoever knows the DAC to say.
    Any other stays silent, since DoP into a DAC that does not know it is noise; the receiver says why in its log and in what it announces, and a sender's page shows it under the receiver.
 2. **Alone with its sender's card, it plays the bits as they are**, at the DAC's own speed, with the drift put right in silence: what `--one-dac` does, for as long as the DSD lasts.
 3. **With another receiver of the card, it makes the DSD anew** to keep step with it: what `--dop` does, described above, and not the bits of the recording.
    That takes far more of the processor than anything else here; see "Processor load".
 
-It is alone unless something says otherwise: the sender, in its replies to a receiver that asks it for a copy or a room; another receiver that is heard announcing the same card; or a sender's page that has set it to keep step (`one_dac=0` in its settings).
+It is alone unless something says otherwise: the sender, in its replies to a receiver that asks it for a copy, or another receiver that is heard announcing the same card.
 A receiver with no room (only `--group`) cannot know, and makes the DSD anew.
 One that has just started is silent for up to five seconds of DSD until it knows.
 If a second receiver comes while it plays bit for bit, it changes at the next silence of two seconds; until then the two drift apart as two `--one-dac` receivers do.
