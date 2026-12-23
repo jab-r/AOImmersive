@@ -491,6 +491,8 @@ static void usage(const char *prog)
         "                       it is, not as DoP (default %d); such packets are\n"
         "                       made DoP on arrival, and --one-dac, --dop and --dsd\n"
         "                       apply as to DoP\n"
+        "  --dsd-wire dop       say that DSD is taken as DoP only, for a sender that\n"
+        "                       would send it as it is\n"
         "  --payload-type N     take only packets of this payload type, and those\n"
         "                       of --dsd-payload-type (default: any)\n"
         "  --iface2 IF          a second network, for the copies of the streams that\n"
@@ -728,6 +730,7 @@ struct asking {
     int                    rate_hz;      /* the sender's; 0: not heard from. Of DSD, that of the DoP it is made */
     int                    dsd_bytes;    /* it sends native DSD with so many bytes in a frame (dsd_wire.h); 0: L24 */
     int                    wire_rate;    /* ... whose frames are counted at this rate */
+    int                    native;       /* ask for native DSD of a sender that knows the asking */
     unsigned               replies;
     int                    status;       /* last told to the user; -1: nothing */
     /* Without --group the sender is asked which groups these are. */
@@ -930,7 +933,7 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     a->lost = 0;
     /* Native DSD is asked for of a sender that knows the asking; what
      * comes is made DoP on arrival, so that is the rate from here on. */
-    a->req.native = r.knows;
+    a->req.native = a->native && r.knows;
     a->dsd_bytes = dsd_wire_is_bytes(r.dsd_bytes) ? r.dsd_bytes : 0;
     a->wire_rate = (int)r.rate_hz;
     a->rate_hz = a->dsd_bytes ? dsd_wire_dop_rate((int)r.rate_hz, a->dsd_bytes) : (int)r.rate_hz;
@@ -1011,6 +1014,7 @@ int main(int argc, char **argv)
     int single = 0;
     int asking = 0;            /* --asking: see NOT_HERE_NS */
     int dsd_pt = DEFAULT_DSD_PT, only_pt = 0;
+    int takes_native = 1;
 
     static const struct option opts[] = {
         { "iface",          required_argument, 0, 'i' },
@@ -1041,6 +1045,7 @@ int main(int argc, char **argv)
         { "settings",       required_argument, 0, 1020 },
         { "dsd-payload-type", required_argument, 0, 1021 },
         { "payload-type",   required_argument, 0, 1022 },
+        { "dsd-wire",       required_argument, 0, 1023 },
         { "asking",         no_argument,       0, 1018 },    /* by itself: see NOT_HERE_NS */
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
@@ -1091,6 +1096,13 @@ int main(int argc, char **argv)
         case 1018: asking = 1; break;
         case 1021: dsd_pt = atoi(optarg); break;
         case 1022: only_pt = atoi(optarg); break;
+        case 1023:
+            if (strcmp(optarg, "dop") != 0 && strcmp(optarg, "native") != 0) {
+                fprintf(stderr, "ravenna-rx: --dsd-wire must be dop or native\n");
+                return 2;
+            }
+            takes_native = strcmp(optarg, "native") == 0;
+            break;
         case 1014: iface2 = optarg; break;
         case 1015: group2_s = optarg; break;
         case 1016: skew_ms = atof(optarg); break;
@@ -1263,7 +1275,8 @@ int main(int argc, char **argv)
     endpoint_id(me.id, dac);
     me.channels = most;
     me.given = from.speakers != NULL;
-    me.native_dsd = 1;
+    me.native_dsd = takes_native;
+    from.native = takes_native;
     snprintf(me.sync, sizeof(me.sync), "%s", sync_clock ? "clock" : sync_resample ? "resample" : "none");
     if (g_settings) announce_settable(set_kept);
     if (announce_start(&me) != 0) perror("ravenna-rx: cannot say that it is here (continuing)");

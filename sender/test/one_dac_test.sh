@@ -161,5 +161,45 @@ run 176400 iiididi -1000 88200 --from "$from:5199"
 is native 0 1
 corrected 2
 
+# A room. Its receivers listen to the streams and say what they take, and the
+# sender sends DSD as it is only while all of them take that.
+# room PARTS [options of a second receiver]
+room() {
+    rate=176400 parts=$1
+    shift
+    rm -f "$tmp"/raw.* "$tmp"/raw2.*
+    "$rx/dop-tool" gen "$tmp/a.wav" "$rate" "$parts"
+    FAKE_DAC_OUT="$tmp/notes" FAKE_DAC_RAW="$tmp/raw" FAKE_DAC_DSD=88200 LD_PRELOAD="$rx/fake-dac.so" \
+        "$rx/ravenna-rx" --iface "$iface" --room onedactest --dac x --one-dac 2> "$tmp/rx.log" &
+    pid=$!
+    pid2=
+    if [ $# -gt 0 ]; then
+        FAKE_DAC_OUT="$tmp/notes2" FAKE_DAC_RAW="$tmp/raw2" FAKE_DAC_DSD=88200 LD_PRELOAD="$rx/fake-dac.so" \
+            "$rx/ravenna-rx" --iface "$iface" --room onedactest --dac y --one-dac "$@" 2> "$tmp/rx2.log" &
+        pid2=$!
+    fi
+    sleep 0.5
+    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+        --card onedactest --lead-in 6 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 || true
+    sleep 1.5
+    kill "$pid" $pid2
+    wait "$pid" $pid2 || true
+    pid=
+}
+echo "A room whose receiver takes DSD as it is"
+room iiididi
+is native 0 1
+sent_native
+echo "A room with one that does not: DoP for both"
+room iiididi --dsd-wire dop
+is native 0 1
+"$rx/dop-tool" check "$tmp/raw2.1" native "$parts" "$rate" 0 || bad
+if ! grep -q 'as it is (native)' "$tmp/tx.log" || grep -q 'as DoP from here' "$tmp/tx.log"; then
+    echo "  sent as DoP: ok"
+else
+    echo "  sent as DoP: FAIL"
+    bad
+fi
+
 if [ "$rc" -eq 0 ]; then echo "one-dac-test: ALL PASS"; else echo "one-dac-test: FAIL"; fi
 exit "$rc"

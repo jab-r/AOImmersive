@@ -522,6 +522,13 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
         const int64_t lag = (int64_t)(host_now_ns() - due);
         if (lag > LATE_NS) late++;
         if (lag > worst_ns) worst_ns = lag;
+        if (!native && silent && dsd_bytes && o.dsd_wire == options::WIRE_AUTO && uni.listeners_native()) {
+            /* Before the music, there is nothing to hear of the change. */
+            native = true;
+            g_format.say(dsd_wire_rate(o.rate_hz), 2 * out.frames / dsd_bytes, dsd_bytes);
+            printf("ravenna-tx: every receiver heard listening to the streams takes DSD as it is (native): so from here\n");
+            fflush(stdout);
+        }
         if (native && o.dsd_wire == options::WIRE_AUTO && !uni.listeners_native()) {
             native = false;
             g_format.say(o.rate_hz, out.frames, 0);
