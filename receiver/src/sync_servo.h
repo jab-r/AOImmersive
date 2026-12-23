@@ -49,3 +49,10 @@ void sync_servo_add(struct sync_servo *s, double err_s);
  * the time since that call. Returns the new ratio. With no readings the
  * ratio is left where it was. */
 double sync_servo_update(struct sync_servo *s, double dt_s);
+
+/* The same where nothing follows the ratio, as while a DAC plays at its own
+ * speed: the mean of the readings is taken, and the ratio and the rate
+ * offset that was learned stay as they are. Fed to the loop, an error that
+ * nothing puts right would take the offset to its limit, and what follows
+ * the ratio next would begin that far off. */
+void sync_servo_watch(struct sync_servo *s, double dt_s);

@@ -2081,7 +2081,11 @@ int main(int argc, char **argv)
                 } else if (now_ns - sync_last_ns >= SYNC_UPDATE_NS) {
                     const double dt_s = (double)(now_ns - sync_last_ns) * 1e-9;
                     sync_last_ns = now_ns;
-                    const double ratio = sync_servo_update(&servo, dt_s);
+                    /* Bit for bit at the DAC's own speed nothing follows the
+                     * ratio: the error is only looked at. */
+                    if (correcting) sync_servo_update(&servo, dt_s);
+                    else sync_servo_watch(&servo, dt_s);
+                    const double ratio = 1.0 + servo.offset;
                     err_sum += servo.mean_err_s;
                     err_sum2 += servo.mean_err_s * servo.mean_err_s;
                     err_n++;
