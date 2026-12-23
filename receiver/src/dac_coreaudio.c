@@ -224,10 +224,33 @@ int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product)
     return 0;
 }
 
+/* A device shows macOS a volume control or it does not; where the control
+ * acts cannot be asked. Without one nothing sets a level. With one, of all
+ * its outputs or of each, the level is as given when every one of them is
+ * at full and nothing is muted: below that either the driver has scaled the
+ * samples or the DAC will, and only a trial says whether that DAC still
+ * knows DoP then. */
 int dac_level_untouched(const char *name)
 {
-    (void)name;
-    return -1;
+    const AudioObjectID dev = find(name, 0);
+    if (!dev) return -1;
+    const int channels = out_channels(dev);
+    for (UInt32 el = 0; el <= (UInt32)channels; el++) {
+        AudioObjectPropertyAddress a = {kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, el};
+        UInt32 muted = 0, size = sizeof(muted);
+        if (AudioObjectHasProperty(dev, &a)) {
+            if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &muted) != noErr) return -1;
+            if (muted) return 0;
+        }
+        a.mSelector = kAudioDevicePropertyVolumeScalar;
+        Float32 level = 1.0f;
+        size = sizeof(level);
+        if (AudioObjectHasProperty(dev, &a)) {
+            if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &level) != noErr) return -1;
+            if (level < 1.0f) return 0;
+        }
+    }
+    return 1;
 }
 
 int dac_channels(const char *name)

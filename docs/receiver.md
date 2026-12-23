@@ -706,14 +706,19 @@ What is different there:
   DoP is PCM as far as CoreAudio knows, so a Mac's receiver plays DSD only as DoP: with `--dsd dop`, with **DSD as DoP** set to yes for it on a sender's page, or without either for a USB DAC that is on the receiver's list of those taken to play DoP (`receiver/src/dop_dacs.c`; see "A receiver that resamples changes its way for DSD").
   The DAC's ids are read from what CoreAudio says of its model, which was seen on one USB DAC.
   Without that it is silent while the music is DSD and says why, on the page too; see "A receiver that resamples changes its way for DSD".
-- **DoP on a Mac goes through the system's volume, unless the DAC has its own.**
-  macOS applies the output volume of a DAC that has no control of its own to the samples, and DoP with its level changed is no longer DSD to the DAC: it plays as PCM, which is noise.
-  A DAC that offers macOS its own volume control gets the samples untouched and sets the level itself.
-  So before DSD as DoP is switched on for a DAC that is not known: its volume in macOS at the maximum, no other program playing into it, and the first try with the amplifier down or the headphones off.
-  A DAC in DSD may also take no notice of the volume and play at full level.
+- **The volume and DoP on a Mac.**
+  As far as is known here, macOS does not scale the samples of a USB DAC itself: a DAC that shows it no volume control gets them as they are, and the volume of one that does is carried out in the DAC.
+  Whether such a DAC still knows DoP below full volume is its own affair.
+  The GO link 2 Max does: with DSD playing, the Mac's volume changes the loudness and it stays music.
+  A maker's own driver, or a virtual device, may do otherwise.
+  So a DAC that the receiver takes to play DoP only because Linux knows it to play DSD (see the list, above) is given DoP only while it has no volume control, or has it at full and is not muted; else the receiver is silent and says so, and plays when the volume is at full or **DSD as DoP** says yes.
+  A DAC that was tried, or that was said to take DoP, gets it at any volume.
+- **Other programs break DoP.**
+  CoreAudio adds what every program plays into a device, and the receiver does not take the DAC for itself, so a sound of the system or of another program during DSD is a burst of noise.
+  A DAC that plays DSD for the receiver should not be the Mac's output for anything else.
 - **Played on a Mac:** on 2026-12-23 a DSD64 file (DSF) from the Mac's page went to an iFi GO link 2 Max through the installed receiver, which was silent with the reason in its log until **DSD as DoP** was ticked on the page, and then played "bit for bit at the DAC's own speed".
   The DAC's light showed DSD (cyan, where PCM is green) and the listener heard the music, with the Mac's volume for the DAC at about 30 percent, so this DAC sets the level itself.
-  Not tried: a DAC without a volume control of its own, DSD128 and above, a second receiver in the room, and the change back to PCM by ear.
+  Not tried: a DAC without a volume control of its own, one of the list's inferred rows, another program playing into the DAC meanwhile, DSD128 and above, and a second receiver in the room.
 - **No `--sync clock`**, and `--rt-prio` asks for the highest priority an ordinary program gets instead of a fixed one.
 - When several programs listen on one port, macOS hands each of them every group; `ravenna-rx` leaves out what it did not ask for.
 - **A device that combines several outputs** (a Multi-Output Device of Audio MIDI Setup) plays only into those of its devices that are there.
