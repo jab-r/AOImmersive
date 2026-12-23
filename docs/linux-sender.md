@@ -322,5 +322,7 @@ make -C sender check-player         # the web player of player.md, with the soun
 `check-phase` makes a network namespace and compares when receivers with different clocks and crystals are heard; the pauses of a virtual machine add several hundred microseconds to its figures, and can fail it.
 Both need an interface with an address (`eth0`, or the first argument of the script in `sender/test/`); their packets have TTL 0 and stay on the machine.
 
-If the machine stalls for more than 20 ms, `ravenna-tx` restarts on the clock and carries on from the same place in the file.
+If the machine stalls, `ravenna-tx` sends what it owes at four times the stream's rate until it has caught up, which a receiver with a buffer longer than the stall does not notice.
+After a stall of more than half a second it restarts on the clock and carries on from the same place in the file; that leaves a hole of the stall and 50 ms.
+Until 2026-12-23 it restarted after 20 ms, and each restart was a tick in DSD played bit for bit, heard from a Mac's sender about every ten seconds.
 The tests count that as a failure, unless `RESTARTS_OK=1` is set, as a virtual machine needs.
