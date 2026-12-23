@@ -51,6 +51,11 @@ player/ravenna_player.py --music /srv/music
 
 **Music** shows the folders as they are on the disk, and the search field finds folders and tracks by the words of their names and of the folders they are in.
 **Rescan** reads the folders again, for music that was added, changed or taken away since the player started; the button says "Reading…" until it is done.
+
+**Folders of music**, under the folders on the first page of **Music**, lists where the music is and takes more: the path of a folder as the player's machine has it, and **Add**.
+The folders of the install (`--music`) stay as they are; those added on the page are kept for the next start, also while one is not there, such as a disk that is not plugged in.
+A folder can be any that the player's account can read, and the page has no password: whoever can open it can so list the sound files of all that the account can read.
+`--choose-music here` in the player's settings (`/etc/aoimmersive/ravenna-player.conf`) leaves adding and removing to a browser on the machine itself.
 A folder with tracks in it is shown as an album, with **Play**, **Play next** and **Add to queue**.
 Choosing a track plays the album from that track on; the **+** beside it adds only that track to the end of the queue.
 

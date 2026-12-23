@@ -61,6 +61,9 @@ main { flex: 1; overflow-y: auto; padding: 14px 16px 24px; }
 .pill.main { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .pill:hover { filter: brightness(1.1); }
 
+.where { margin-top: 22px; }
+.where summary { cursor: pointer; }
+.where input { width: min(100%, 420px); margin-right: 8px; }
 .folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px; margin-bottom: 18px; }
 .folder { text-align: left; overflow-wrap: anywhere; }
 .folder .art { width: 100%; aspect-ratio: 1; border-radius: 8px; background: var(--panel); margin-bottom: 6px; overflow: hidden; display: grid; place-items: center; color: var(--dim); font-size: 34px; }
@@ -328,8 +331,28 @@ async function showMusic() {
     }
     if (d.folders.length) out.push(el('div', { class: 'folders' }, ...d.folders.map(folderTile)));
     if (d.tracks.length) out.push(el('ul', { class: 'rows' }, ...d.tracks.map(t => trackRow(t, d.path))));
-    if (!d.folders.length && !d.tracks.length) out.push(el('p', { class: 'note' }, 'No music in this folder.'));
+    if (!d.folders.length && !d.tracks.length)
+        out.push(el('p', { class: 'note' }, d.music ? 'No folder of music yet.' : 'No music in this folder.'));
+    if (d.music) out.push(musicFolders(d.music));
     view.replaceChildren(...out);
+}
+// Where the music is: the folders of the player's settings, and those chosen here, which it keeps.
+function musicFolders(m) {
+    const change = async body => { await ask('music', body); showMusic(); };
+    const rows = m.folders.map(f => el('li', {},
+        el('span', {}, f.folder + (f.there ? '' : ' (not there now)') + (f.fixed ? ' (from the settings)' : '')),
+        m.can && !f.fixed ? el('button', { class: 'pill', onclick: () => change({ remove: f.folder }) }, 'Remove') : null));
+    const box = el('details', { class: 'where' }, el('summary', {}, 'Folders of music'), el('ul', { class: 'rows' }, ...rows));
+    if (m.can) {
+        const field = el('input', { type: 'text', placeholder: '/path/to/a/folder', 'aria-label': 'A folder of music' });
+        const add = () => { if (field.value.trim()) change({ add: field.value }); };
+        field.addEventListener('keydown', e => { if (e.key === 'Enter') add(); });
+        box.append(el('p', {}, field, el('button', { class: 'pill', onclick: add }, 'Add')));
+    } else {
+        box.append(el('p', { class: 'note' }, 'Folders are added and removed in a browser on the machine itself.'));
+    }
+    if (!m.folders.length) box.open = true;
+    return box;
 }
 async function showFound(text) {
     const mine = ++finding;

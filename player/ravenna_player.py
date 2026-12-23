@@ -41,6 +41,7 @@ LOST_FOR_S = 3600.0           # a receiver that is heard no more is still named 
 SET_WORD = b'aoimmersive-set-1 '
 BUFFERS = (50, 100, 200, 300, 500, 750, 1000)        # ms of link offset that the page offers
 ORDER = ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Lw', 'Rw', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
+MAX_FOLDERS = 32     # of music, chosen on the page
 HELPER = os.environ.get('RAVENNA_ROOM_HELPER', '/run/aoimmersive-rooms.sock')
 # Where each card's sender reads how much headroom a mix gets; see docs/player.md.
 LEVEL_DIR = os.environ.get('RAVENNA_LEVEL_DIR', '/run/aoimmersive')
@@ -328,7 +329,9 @@ class Library:
     of those folders."""
 
     def __init__(self, roots, play, cache):
-        self.roots = [os.path.realpath(r) for r in roots]
+        self.fixed = [os.path.realpath(r) for r in roots]    # of --music; the page does not take these away
+        self.chosen = []                                     # on the page, and kept
+        self.roots = list(self.fixed)
         self.names = [os.path.basename(r.rstrip('/')) or r for r in self.roots]
         self.play = play
         self.cache_file = cache
@@ -344,6 +347,26 @@ class Library:
                 self.known = loaded['files']
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
+
+    def choose(self, folders, keep=None):
+        """The folders chosen on the page are these from now on, after those of --music. Kept in the file
+        `keep`, one on each line. Returns why not, or None."""
+        folders = [f for f in dict.fromkeys(folders) if f not in self.fixed][:MAX_FOLDERS]
+        if keep:
+            try:
+                os.makedirs(os.path.dirname(keep), exist_ok=True)
+                with open(keep + '.new', 'w', encoding='utf-8') as f:
+                    f.write(''.join(d + '\n' for d in folders))
+                os.replace(keep + '.new', keep)
+            except OSError as e:
+                return 'the choice cannot be kept: %s' % e.strerror
+        with self.lock:
+            self.chosen = folders
+            # One that is not there now, such as a disk that is not plugged in, is kept and not shown.
+            self.roots = self.fixed + [f for f in folders if os.path.isdir(f)]
+            self.names = [os.path.basename(r.rstrip('/')) or r for r in self.roots]
+            self.index = []
+        return None
 
     def save(self):
         with self.lock:
@@ -1419,6 +1442,17 @@ class Handler(BaseHTTPRequestHandler):
         self.refuse(403, 'open this page by the address or the local name of the machine')
         return False
 
+    def may_choose(self):
+        """Whether this browser may say where the music is, which can be any folder that the player can read:
+        every browser that reaches the page, as for all else on it, or with --choose-music here only one on
+        the machine itself."""
+        if getattr(self.server, 'choose_music', 'network') == 'network':
+            return True
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
+
     def do_GET(self):
         if not self.ours():
             return
@@ -1446,6 +1480,11 @@ class Handler(BaseHTTPRequestHandler):
             if shown is None:
                 self.refuse(404, 'no such folder')
             else:
+                if path == '' and getattr(self.server, 'music_file', None):
+                    shown['music'] = {'can': self.may_choose(),
+                                      'folders': [{'folder': f, 'fixed': True, 'there': True} for f in library.fixed]
+                                                 + [{'folder': f, 'fixed': False, 'there': os.path.isdir(f)}
+                                                    for f in library.chosen]}
                 self.answer(200, shown)
         elif url.path == '/api/find':
             found = library.find(q.get('q', [''])[0])
@@ -1604,6 +1643,29 @@ class Handler(BaseHTTPRequestHandler):
                 if why:
                     self.refuse(409, why)
                     return
+            elif what == '/api/music' and getattr(self.server, 'music_file', None):
+                add, remove = ask.get('add'), ask.get('remove')
+                now = list(library.chosen)
+                if not self.may_choose():
+                    why = 'the folders of music are chosen in a browser on the machine itself'
+                elif isinstance(remove, str):
+                    why = None if remove in now else 'no such folder, or one of the --music folders of its settings'
+                    now = [f for f in now if f != remove]
+                elif isinstance(add, str) and add.strip():
+                    folder = os.path.realpath(os.path.expanduser(add.strip()))
+                    why = ('%s is not a folder that the player can read' % folder
+                           if not os.path.isdir(folder) or not os.access(folder, os.R_OK | os.X_OK)
+                           else 'it is one of them already' if folder in now + library.fixed
+                           else 'at most %d folders' % MAX_FOLDERS if len(now) >= MAX_FOLDERS else None)
+                    now.append(folder)
+                else:
+                    raise ValueError
+                why = why or library.choose(now, self.server.music_file)
+                if why:
+                    self.refuse(409, why)
+                    return
+                # What is known of the files stays: they are the same files.
+                threading.Thread(target=library.scan, daemon=True).start()
             elif what == '/api/rescan':
                 library.forget()
                 threading.Thread(target=library.scan, daemon=True).start()
@@ -1636,8 +1698,12 @@ class Options(argparse.ArgumentParser):
 def main():
     ap = Options(prog='ravenna-player', description=__doc__.split('\n')[0], fromfile_prefix_chars='@',
                  epilog='@FILE reads options from a file, one on each line, such as: --music /srv/My Music')
-    ap.add_argument('--music', action='append', required=True, metavar='FOLDER',
-                    help='a folder of sound files; may be given several times')
+    ap.add_argument('--music', action='append', default=[], metavar='FOLDER',
+                    help='a folder of sound files; may be given several times. More are chosen on the page')
+    ap.add_argument('--choose-music', choices=('network', 'here'), default='network',
+                    help='who may choose folders of music on the page: every browser that reaches it (default), '
+                         'which can so list the sound files of every folder the player can read, or only one on '
+                         'this machine')
     ap.add_argument('--card', default='ravenna', metavar='NAME',
                     help='the sound card of install-tx.sh to play into, until another is chosen on the page '
                          '(default: ravenna)')
@@ -1677,6 +1743,12 @@ def main():
     except OSError as e:
         sys.exit('ravenna-player: port %d: %s' % (a.port, e.strerror))
     server.library, server.player, server.page = library, player, page
+    server.music_file, server.choose_music = os.path.join(os.path.dirname(cache), 'music'), a.choose_music
+    try:
+        with open(server.music_file, encoding='utf-8') as f:
+            library.choose([line.rstrip('\n') for line in f if line.strip()])
+    except OSError:
+        pass
     server.endpoints = Endpoints()
     server.levels = levels
     if server.endpoints.why:
@@ -1689,7 +1761,7 @@ def main():
     signal.signal(signal.SIGTERM, leave)
     threading.Thread(target=library.scan, daemon=True).start()
     print('ravenna-player: http://%s:%d plays %s into %s' % (a.bind or host, server.server_address[1],
-                                                           ', '.join(a.music),
+                                                           ', '.join(library.roots) or 'no folder yet',
                                                            player.device or 'the sound card ' + player.card), flush=True)
     try:
         server.serve_forever()
