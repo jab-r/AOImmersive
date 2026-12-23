@@ -194,12 +194,114 @@ def m4a_picture(path):
     return (data, mime) if mime and data else None
 
 
+def id3_size(b):
+    """A number in four bytes of seven bits."""
+    return b[0] << 21 | b[1] << 14 | b[2] << 7 | b[3]
+
+
+def id3_frames(d):
+    """The frames of an ID3v2 tag: (name, bytes), with the names of version 2.2 as those after it."""
+    if len(d) < 10 or d[:3] != b'ID3' or d[3] not in (2, 3, 4):
+        return
+    major, flags = d[3], d[5]
+    d = d[10:10 + id3_size(d[6:10])]
+    if flags & 0x80 and major < 4:                  # every FF 00 stands for FF
+        d = d.replace(b'\xff\x00', b'\xff')
+    if flags & 0x40 and major >= 3 and len(d) >= 4:  # an extended header, not needed
+        d = d[id3_size(d[:4]):] if major == 4 else d[4 + int.from_bytes(d[:4], 'big'):]
+    old = {b'TT2': b'TIT2', b'TP1': b'TPE1', b'TP2': b'TPE2', b'TAL': b'TALB', b'TRK': b'TRCK', b'TPA': b'TPOS',
+           b'PIC': b'APIC'}
+    at, head = 0, 6 if major == 2 else 10
+    while at + head <= len(d) and d[at]:
+        if major == 2:
+            name, n = old.get(d[at:at + 3], b''), int.from_bytes(d[at + 3:at + 6], 'big')
+        else:
+            name, n = d[at:at + 4], id3_size(d[at + 4:at + 8]) if major == 4 else int.from_bytes(d[at + 4:at + 8], 'big')
+        at += head
+        if n == 0 or at + n > len(d):
+            return
+        yield name, d[at:at + n], major
+        at += n
+
+
+def id3_text(b):
+    """The text of a frame, of which the first byte says how it is written."""
+    if not b:
+        return ''
+    code = {0: 'latin-1', 1: 'utf-16', 2: 'utf-16-be', 3: 'utf-8'}.get(b[0], 'latin-1')
+    return b[1:].decode(code, 'replace').split('\0')[0].strip()
+
+
+def id3_tags(d):
+    found = {}
+    for name, b, _ in id3_frames(d):
+        if name[:1] == b'T':
+            found.setdefault(name, id3_text(b))
+    out = {}
+    for name, key in ((b'TIT2', 'title'), (b'TPE1', 'artist'), (b'TPE2', 'artist'), (b'TALB', 'album')):
+        if found.get(name) and key not in out:
+            out[key] = found[name]
+    for name, key in ((b'TRCK', 'n'), (b'TPOS', 'disc')):
+        m = re.match(r'\d+', found.get(name, ''))
+        if m and int(m.group()):
+            out[key] = int(m.group())
+    return out
+
+
+def id3_picture(d):
+    for name, b, major in id3_frames(d):
+        if name != b'APIC' or len(b) < 6:
+            continue
+        wide = b[0] in (1, 2)
+        if major == 2:
+            mime, at = {b'JPG': 'image/jpeg', b'PNG': 'image/png'}.get(b[1:4].upper()), 4
+        else:
+            end = b.index(b'\0', 1)
+            mime, at = b[1:end].decode('latin-1').lower(), end + 1
+            mime = 'image/jpeg' if mime == 'image/jpg' else mime
+        at += 1                                     # what the picture is of
+        while at + (2 if wide else 1) <= len(b):    # its description, to the 0 that ends it
+            if not any(b[at:at + (2 if wide else 1)]):
+                break
+            at += 2 if wide else 1
+        data = b[at + (2 if wide else 1):]
+        if mime in PICTURES.values() and data:
+            return data, mime
+    return None
+
+
+def dsd_id3(path):
+    """The ID3v2 tag of a DSD file, or b'': a DSF says where it is, a DSDIFF has it as a chunk."""
+    with open(path, 'rb') as f:
+        h = f.read(28)
+        size = os.fstat(f.fileno()).st_size
+        if h[:4] == b'DSD ' and len(h) == 28:
+            at = int.from_bytes(h[20:28], 'little')
+            if 28 <= at < size and size - at <= 32 << 20:
+                f.seek(at)
+                return f.read(size - at)
+        elif h[:4] == b'FRM8' and h[12:16] == b'DSD ':
+            at = 16
+            while at + 12 <= size:
+                f.seek(at)
+                c = f.read(12)
+                if len(c) < 12:
+                    break
+                n = int.from_bytes(c[4:12], 'big')
+                if c[:4] == b'ID3 ' and n <= 32 << 20:
+                    return f.read(n)
+                at += 12 + n + (n & 1)
+    return b''
+
+
 def read_tags(path):
     try:
         if path.lower().endswith('.flac'):
             return flac_tags(path)
         if path.lower().endswith('.m4a'):
             return m4a_tags(path)
+        if path.lower().endswith(('.dsf', '.dff')):
+            return id3_tags(dsd_id3(path))
     except (OSError, ValueError, IndexError):
         pass
     return {}
@@ -404,6 +506,8 @@ class Library:
                     return flac_picture(os.path.join(real, n))
                 if n.lower().endswith('.m4a'):
                     return m4a_picture(os.path.join(real, n))
+                if n.lower().endswith(('.dsf', '.dff')):
+                    return id3_picture(dsd_id3(os.path.join(real, n)))
         except (OSError, ValueError, IndexError):
             pass
         return None
