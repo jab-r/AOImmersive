@@ -236,6 +236,7 @@ void play_queue::look(int ms)
         const int fd = accept(listen_, nullptr, nullptr);
         if (fd >= 0) {
             drop(nullptr);
+            taken_ = true;
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 #ifdef SO_NOSIGPIPE
             const int on = 1;
@@ -379,6 +380,7 @@ bool play_queue::open(const live_format &f, std::string &err)
         return false;
     }
     files_ = true;
+    taken_ = false;
     said_ = clock_type::now();
     return true;
 }
@@ -393,6 +395,11 @@ long play_queue::read(uint8_t *out, long max)
     look(0);
     long got = 0;
     while (got == 0) {
+        /* A player that takes the place of another in the middle of a file
+         * is another program: its files may be of another rate or kind, and
+         * read on into this feed they would be noise. The feed ends here and
+         * the next one begins with what the new player has. */
+        if (taken_) return 0;
         if (!file_ && !next(NEXT_MS)) return 0;
         prepare();
         bool end = false;
@@ -401,7 +408,7 @@ long play_queue::read(uint8_t *out, long max)
         if (!end) {
             /* The folder is slower than the music. Wait for it, unless the player has gone. */
             look(0);
-            if (client_ < 0) return 0;
+            if (client_ < 0 || taken_) return 0;
             continue;
         }
         if (file_->bad()) {
