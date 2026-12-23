@@ -66,7 +66,13 @@ namespace {
 constexpr uint64_t NS = 1000000000ull;
 constexpr uint64_t START_DELAY_NS = 50000000;   /* first packet after a (re)start */
 constexpr int64_t LATE_NS = 1000000;            /* counted as late */
-constexpr int64_t RESYNC_NS = 20000000;         /* too late to catch up: restart */
+/* Too late to catch up: restart. A restart leaves a hole of the stall and
+ * START_DELAY_NS in the streams, which is a tick in DSD played bit for bit;
+ * packets sent late in a burst are no loss to a receiver whose buffer is
+ * longer than the stall, and to one whose buffer is shorter the stall was a
+ * hole either way. So this is half a second, and only sleep and the like
+ * restart the streams; see where the loop waits for how fast it catches up. */
+constexpr int64_t RESYNC_NS = 500000000;
 constexpr double PTP_LOST_S = 5.0;
 constexpr uint64_t PAUSE_NS = 500000000ull;     /* for receivers to play out, before a change of format */
 constexpr double LEAD_IN_S = 2.0;       /* for them to find the rate, and for the DAC to settle */
@@ -490,6 +496,7 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     unsigned long long packets = 0, late = 0, restarts = 0, underruns = 0;
     int64_t worst_ns = 0;
     uint64_t t_log = host_now_ns();
+    uint64_t sent_ns = 0;      /* when the last packet went out */
 
     while (!g_stop.load() && (max_packets == 0 || packets < max_packets)) {
         const uint64_t read_ns = clk.last_reading_ns;
@@ -519,8 +526,13 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
         }
         if (src.dsd())
             for (int ch = 0; ch < out.channels; ch++) dop_finish(payload[ch], out.frames);
-        host_wait_until_ns(due);
-        const int64_t lag = (int64_t)(host_now_ns() - due);
+        /* What a stall left behind goes out at four times the stream's
+         * rate at most, and not in one burst, which a socket's buffer or an
+         * access point's queue would not hold. */
+        const uint64_t paced = sent_ns + samples_to_ns((uint64_t)frames, rate) / 4;
+        host_wait_until_ns(due > paced ? due : paced);
+        sent_ns = host_now_ns();
+        const int64_t lag = (int64_t)(sent_ns - due);
         if (lag > LATE_NS) late++;
         if (lag > worst_ns) worst_ns = lag;
         if (!native && silent && dsd_bytes && o.dsd_wire == options::WIRE_AUTO && uni.listeners_native()) {
