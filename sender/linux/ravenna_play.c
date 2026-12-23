@@ -66,8 +66,8 @@ static int info(int n, char **paths)
         char err[160] = "";
         struct audio_file *f = audio_open(paths[i], &in, err, sizeof(err));
         if (f)
-            printf("%d %d %d %llu %x\n", in.channels, in.rate_hz, in.bits, (unsigned long long)in.frames,
-                   (unsigned)in.mask);
+            printf("%d %d %d %llu %x %d\n", in.channels, in.rate_hz, in.bits, (unsigned long long)in.frames,
+                   (unsigned)in.mask, in.dsd ? 1 : 0);
         else printf("- %s\n", err);
         bad |= !f;
         audio_close(f);

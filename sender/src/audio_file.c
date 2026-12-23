@@ -4,6 +4,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "audio_file.h"
 
+#include "dsd_file.h"
 #include "m4a.h"
 
 #include <FLAC/metadata.h>
@@ -13,6 +14,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define DSD_CHANNELS 16         /* as many as dsd_file.c reads */
+#define DOP_HELD     128        /* DoP frames made at a time: 256 bytes of each channel */
 
 struct audio_file {
     struct audio_info info;
@@ -32,6 +36,12 @@ struct audio_file {
     uint64_t next_at;              /* FLAC: the frame after the last one read */
     int      failed;
     int      have_info;
+    /* DSF and DSDIFF: the file's DSD, as DoP */
+    struct dsd_file *dsd;
+    int      dsd_width;            /* bytes of a channel in one of the file's frames */
+    uint64_t dsd_at;               /* DoP frames given out or left out so far */
+    long     dop_frames, dop_pos;  /* of `dop` */
+    uint8_t  dop[DOP_HELD * DSD_CHANNELS * 3];
 };
 
 static uint64_t le(const uint8_t *p, int n)
@@ -390,9 +400,78 @@ static int skip_flac(struct audio_file *f, uint64_t frames)
     return 0;
 }
 
+/* DSD as DoP: two of a channel's bytes under a marker, the older first. The
+ * marker goes by the frame's count in the file, 0x05 for the first, so what is
+ * read is the same whether it was skipped to or read to. Returns the frames
+ * that are now held, 0 at the end, -1 on a read error. */
+static long next_dop(struct audio_file *f)
+{
+    const int ch = f->info.channels, w = f->dsd_width;
+    uint8_t in[2 * DOP_HELD * DSD_CHANNELS];
+    long n = dsd_read(f->dsd, in, 2 * DOP_HELD / w);
+    if (n <= 0) return n;
+    if (w == 1 && (n & 1)) {            /* the file ends on an odd byte */
+        memset(in + (size_t)n * (size_t)ch, DSD_SILENCE, (size_t)ch);
+        n++;
+    }
+    const long frames = n * w / 2;
+    uint8_t *out = f->dop;
+    for (long i = 0; i < frames; i++) {
+        const uint8_t marker = (f->dsd_at + (uint64_t)i) & 1 ? 0xFA : 0x05;
+        for (int c = 0; c < ch; c++) {
+            /* A frame of the file has all the bytes of one channel, then the next. */
+            const uint8_t *b = w == 1 ? in + (size_t)(2 * i) * (size_t)ch + c
+                                      : in + ((size_t)(2 * i / w) * (size_t)ch + (size_t)c) * (size_t)w + (size_t)(2 * i % w);
+            *out++ = marker;
+            *out++ = b[0];
+            *out++ = w == 1 ? b[ch] : b[1];
+        }
+    }
+    f->dop_frames = frames;
+    f->dop_pos = 0;
+    return frames;
+}
+
+static long read_dsd(struct audio_file *f, uint8_t *out, long frames)
+{
+    const size_t row = (size_t)f->info.channels * 3;
+    long done = 0;
+    while (done < frames) {
+        if (f->dop_pos == f->dop_frames) {
+            const long rc = next_dop(f);
+            if (rc < 0) return -1;
+            if (rc == 0) break;
+        }
+        long n = f->dop_frames - f->dop_pos;
+        if (n > frames - done) n = frames - done;
+        if (out) memcpy(out + (size_t)done * row, f->dop + (size_t)f->dop_pos * row, (size_t)n * row);
+        f->dop_pos += n;
+        f->dsd_at += (uint64_t)n;
+        done += n;
+    }
+    return done;
+}
+
+/* Whole frames of the file are left out without reading them. */
+static int skip_dsd(struct audio_file *f, uint64_t frames)
+{
+    const uint64_t held = (uint64_t)(f->dop_frames - f->dop_pos);
+    if (frames <= held) return read_dsd(f, NULL, (long)frames) < 0 ? -1 : 0;
+    frames -= held;
+    f->dsd_at += held;
+    f->dop_pos = f->dop_frames = 0;
+    const uint64_t per = f->dsd_width == 1 ? 1 : (uint64_t)f->dsd_width / 2;     /* DoP frames in `whole` of the file's */
+    const uint64_t whole = f->dsd_width == 1 ? 2 : 1;
+    const uint64_t n = frames / per;
+    if (dsd_skip(f->dsd, n * whole) != 0) return -1;
+    f->dsd_at += n * per;
+    return read_dsd(f, NULL, (long)(frames - n * per)) < 0 ? -1 : 0;
+}
+
 int audio_skip(struct audio_file *f, uint64_t frames)
 {
     if (frames == 0) return 0;
+    if (f->dsd) return skip_dsd(f, frames);
     if (f->dec) return skip_flac(f, frames);
     if (!f->m4a) return skip_pcm(f, frames);
     while (frames > 0) {
@@ -442,8 +521,23 @@ struct audio_file *audio_open(const char *path, struct audio_info *info,
         fclose(f->fp);
         f->fp = NULL;
         rc = open_flac(f, path, err, err_len);
+    } else if (got >= 4 && (memcmp(h, "DSD ", 4) == 0 || memcmp(h, "FRM8", 4) == 0)) {
+        struct dsd_info d;
+        fclose(f->fp);
+        f->fp = NULL;
+        f->dsd = dsd_open(path, &d, err, err_len);
+        rc = f->dsd ? 0 : -1;
+        if (f->dsd) {
+            f->dsd_width = d.width;
+            f->info.rate_hz = (int)(d.bit_rate_hz / 16);
+            f->info.channels = d.channels;
+            f->info.bits = 24;
+            f->info.mask = d.mask;
+            f->info.frames = (d.frames * (uint64_t)d.width + 1) / 2;
+            f->info.dsd = 1;
+        }
     } else {
-        snprintf(err, err_len, "not a WAV, W64, AIFF, FLAC or M4A file");
+        snprintf(err, err_len, "not a WAV, W64, AIFF, FLAC, M4A, DSF or DSDIFF file");
         rc = -1;
     }
     if (rc != 0) goto fail;
@@ -456,6 +550,7 @@ fail:
 
 long audio_read(struct audio_file *f, uint8_t *out, long frames)
 {
+    if (f->dsd) return read_dsd(f, out, frames);
     return f->dec || f->m4a ? read_blocks(f, out, frames) : read_pcm(f, out, frames);
 }
 
@@ -470,6 +565,7 @@ void audio_close(struct audio_file *f)
     if (f->fp) fclose(f->fp);
     if (f->dec) FLAC__stream_decoder_delete(f->dec);
     m4a_close(f->m4a);
+    dsd_close(f->dsd);
     free(f->flac_block);
     free(f);
 }

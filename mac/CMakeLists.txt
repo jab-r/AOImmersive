@@ -19,7 +19,7 @@ set(WARN -Wall -Wextra -Wpedantic)
 set(RX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../receiver/src)
 set(TX ${CMAKE_CURRENT_SOURCE_DIR}/../sender)   # shared with the Linux sender
 
-add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${RX_SRC}/discover.c ${TX}/src/audio_file.c ${TX}/src/m4a.cpp ${TX}/src/rtp_out.c
+add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${RX_SRC}/discover.c ${TX}/src/audio_file.c ${TX}/src/dsd_file.c ${TX}/src/m4a.cpp ${TX}/src/rtp_out.c
     ${TX}/src/player.cpp ${TX}/src/live.cpp ${TX}/src/play_queue.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp ${TX}/src/unicast_server.cpp
     ${TX}/src/correct.cpp
     src/host_time_mac.c ${RX_SRC}/rtp.c)
@@ -84,13 +84,14 @@ add_dependencies(vad-test vad)
 add_executable(ptp-test-master test/ptp_test_master.c)
 target_include_directories(ptp-test-master PRIVATE ${TX}/test)
 target_compile_options(ptp-test-master PRIVATE ${WARN})
-foreach(t ptp_track_test audio_file_test rtp_check)
+foreach(t ptp_track_test audio_file_test dsd_file_test rtp_check)
     string(REPLACE "_" "-" name ${t})
     add_executable(${name} ${TX}/test/${t}.c)
     target_compile_options(${name} PRIVATE ${WARN})
 endforeach()
 target_link_libraries(ptp-track-test PRIVATE txcore)
 target_link_libraries(audio-file-test PRIVATE txcore)
+target_link_libraries(dsd-file-test PRIVATE txcore)
 add_executable(speakers-test ${TX}/test/speakers_test.cpp)
 target_compile_options(speakers-test PRIVATE ${WARN})
 target_link_libraries(speakers-test PRIVATE txcore)

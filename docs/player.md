@@ -162,7 +162,9 @@ The picture of an album is an image file in its folder, `cover`, `folder`, `fron
 
 WAV, W64, AIFF, FLAC and Apple Lossless (`.m4a`) files of 16 to 24 bits, at any rate and with any number of channels that the card takes.
 Files of 32 bits or in floating point are shown but cannot be played, because they cannot be sent as 24 bits without changing values; the page says so beside them.
-DSD files (`.dsf`, `.dff`) and cue sheets are not read.
+DSD files (`.dsf`, and `.dff` that is not DST-compressed) are played into the card as DoP, which the sender recognises as DSD and sends bit for bit; the page shows them as DSD64, DSD128 and so on.
+They need the card to take the rate of their DoP, 176.4 kHz for DSD64 and twice that for each step up, and a room without correction, folding or a level; see "DSD" in [`linux-sender.md`](linux-sender.md).
+Cue sheets are not read.
 
 Tracks of the same rate and number of channels follow each other without a gap.
 Between tracks that differ, the card is closed and opened again, and the sender follows as it does for any program.

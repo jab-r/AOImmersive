@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SOUND = ('.wav', '.w64', '.aif', '.aiff', '.aifc', '.flac', '.m4a')
+SOUND = ('.wav', '.w64', '.aif', '.aiff', '.aifc', '.flac', '.m4a', '.dsf', '.dff')
 PICTURES = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}
 COVER_NAMES = ('cover', 'folder', 'front', 'album')
 SHARE = '/usr/local/share/aoimmersive/player'
@@ -279,10 +279,13 @@ class Library:
             said += ['- ravenna-play did not answer'] * (len(some) - len(said))
             for line in said[:len(some)]:
                 p = line.split()
-                if len(p) == 5 and p[0] != '-':
+                if len(p) in (5, 6) and p[0] != '-':
                     channels, rate, bits, frames, mask = int(p[0]), int(p[1]), int(p[2]), int(p[3]), int(p[4], 16)
                     out.append({'channels': channels, 'rate': rate, 'bits': bits, 'layout': layout_name(channels, mask),
                                 'seconds': round(frames / rate, 2) if frames and rate else None})
+                    # A DSD file is played as DoP, at one sixteenth of its rate: DSD64 at 176.4 or 192 kHz.
+                    if len(p) == 6 and p[5] == '1':
+                        out[-1]['dsd'] = 64 * rate // (192000 if rate % 192000 == 0 else 176400)
                 else:
                     out.append({'error': line[2:] or 'cannot be played'})
         return out

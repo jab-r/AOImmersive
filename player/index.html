@@ -226,6 +226,7 @@ function clock(s) {
 function kind(t) {
     if (!t || !t.rate) return '';
     const k = t.rate / 1000;
+    if (t.dsd) return t.layout + ' · DSD' + t.dsd;
     return t.layout + ' · ' + (Number.isInteger(k) ? k : k.toFixed(1)) + ' kHz · ' + t.bits + ' bit';
 }
 function cover(path) { return '/api/cover?path=' + encodeURIComponent(path); }

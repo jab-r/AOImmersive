@@ -54,6 +54,14 @@ def main():
     a, b = os.path.join(music, 'Artist', 'Album A'), os.path.join(music, 'Artist', 'Album B')
     os.makedirs(a)
     os.makedirs(b)
+    # A second of stereo DSD64 silence as a DSF file, in a folder of its own.
+    other = os.path.join(music, 'Other')
+    os.makedirs(other)
+    blocks = 2822400 // 8 // 4096 + 1
+    with open(os.path.join(other, 'one.dsf'), 'wb') as f:
+        f.write(struct.pack('<4sQQQ', b'DSD ', 28, 92 + blocks * 2 * 4096, 0))
+        f.write(struct.pack('<4sQIIIIIIQII', b'fmt ', 52, 1, 0, 2, 2, 2822400, 8, 2822400, 4096, 0))
+        f.write(struct.pack('<4sQ', b'data', 12 + blocks * 2 * 4096) + b'\x69' * (blocks * 2 * 4096))
     one = wav(os.path.join(a, '01 One.wav'), 12, 48000, 1.5, 1, 0x2D63F)
     two = wav(os.path.join(a, '02. Two.wav'), 12, 48000, 1.0, 2, 0x2D63F)
     wav(os.path.join(a, '10 Ten.wav'), 12, 48000, 3.0, 3, 0x2D63F)
@@ -380,6 +388,10 @@ def main():
               == (12, 48000, 24, '7.1.4', 1.5, 'Album A'), str(t))
         check('a file that cannot be played says why', 'error' in d['tracks'][3] and len(d['tracks']) == 4, str(d['tracks'][3:]))
         check('where it is', [u['name'] for u in d['up']] == ['music', 'Artist'] and d['name'] == 'Album A')
+        code, dsd = get('/api/browse?path=0/Other')
+        t = dsd['tracks'][0] if code == 200 and dsd['tracks'] else {}
+        check('a DSD file is listed as what it is', (t.get('dsd'), t.get('rate'), t.get('channels'), t.get('seconds'))
+              == (64, 176400, 2, 1.0), str(t))
         code, pic = get('/api/cover?path=0/Artist/Album%20A', raw=True)
         check('the picture of a folder', code == 200 and pic == b'\xff\xd8 a picture')
         if have_flac:
