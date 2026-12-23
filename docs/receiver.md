@@ -701,7 +701,8 @@ What is different there:
 - **CoreAudio asks for audio some milliseconds before it is heard**, so a link offset below 25 ms is not worth trying.
   The start makes up for that: what should already have been heard when CoreAudio first asks is left out of the queue.
 - **No DSD format.**
-  DoP is PCM as far as CoreAudio knows, so a Mac's receiver plays DSD only as DoP: with `--dsd dop`, or with **DSD as DoP** ticked for it on a sender's page.
+  DoP is PCM as far as CoreAudio knows, so a Mac's receiver plays DSD only as DoP: with `--dsd dop`, with **DSD as DoP** set to yes for it on a sender's page, or without either for a USB DAC that is on the receiver's list of those taken to play DoP (`receiver/src/dop_dacs.c`; see "A receiver that resamples changes its way for DSD").
+  The DAC's ids are read from what CoreAudio says of its model, which was seen on one USB DAC.
   Without that it is silent while the music is DSD and says why, on the page too; see "A receiver that resamples changes its way for DSD".
 - **DoP on a Mac goes through the system's volume, unless the DAC has its own.**
   macOS applies the output volume of a DAC that has no control of its own to the samples, and DoP with its level changed is no longer DSD to the DAC: it plays as PCM, which is noise.
