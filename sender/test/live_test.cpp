@@ -84,7 +84,10 @@ public:
         left_.store(left - (uint64_t)n);
         return n;
     }
-    void close() override {}
+    void close() override { closes++; }
+    /* The program is gone, whatever it still had to play. */
+    void stop() { on_.store(false); }
+    std::atomic<int> closes{0};
     void steer(double ppm) override { ppm_.store(ppm); }
 
 private:
@@ -212,6 +215,29 @@ int main()
             }
         }
         check(good == RATE && wrong == 0, "  which plays them all", (double)good);
+
+        /* A program that stops just as it turned to DSD leaves the source
+         * open with frames held; the next feed must let it go, or a sound
+         * card stays in that format and takes no other. */
+        {
+            pretend src5(0.0);
+            live_feed first(src5, {RATE, 2, ""});
+            taker w{first, RATE};
+            src5.play(RATE, RATE / 2);
+            w.run(0.2);
+            src5.wait_end();
+            src5.dsd(true);
+            src5.play(RATE, RATE);
+            r = feed::OK;
+            for (int i = 0; i < 1000 && r != feed::END; i++) r = w.one();
+            src5.stop();
+            const int closed = src5.closes.load();
+            check(r == feed::END && !src5.held.empty(), "a program that stops as it turns to DSD: frames are held",
+                  (double)(src5.held.size() / 6));
+            live_feed next(src5, {RATE, 2, "", true});
+            host_wait_until_ns(host_now_ns() + 200000000);
+            check(src5.closes.load() == closed + 1, "  and the next feed closes the source", (double)(src5.closes.load() - closed));
+        }
 
         /* Packets with a gap, finished as the sender does. */
         uint8_t p[8 * 3], q[8 * 3];
