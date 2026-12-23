@@ -623,6 +623,23 @@ receiver/build/ravenna-rx --room office --dac default --speakers L,R
 receiver/build/ravenna-endpoints        # the receivers on this network
 ```
 
+To keep it running, as `install-rx.sh` does on Linux (see "Run at every boot"):
+
+```sh
+mac/install-rx.sh --room desk --dac "GO link 2 Max" --speakers L,R
+mac/install-rx.sh             # a new build, with the options as they are
+mac/install-rx.sh --remove
+```
+
+It is run without `sudo` and makes a launch agent of the user who is logged in, `com.aoimmersive.ravenna-rx`: the receiver starts at login, and starts again when it has stopped, whatever stopped it, at most once in five seconds.
+A receiver that was started by hand ends for good when its DAC cannot be started, which happens when a Mac wakes before its USB DAC is ready, and a sender's page cannot start a receiver that is not running.
+The script adds `--settings`, so what a page sets is kept, in `~/Library/Application Support/AOImmersive/rx-settings`; the log is `~/Library/Logs/AOImmersive/ravenna-rx.log`, begun anew at each installation.
+It refuses while another `ravenna-rx` runs, which would hold the same DAC.
+
+**Status:** installed on one MacBook Pro (macOS 27.2), 2026-12-23, in place of a receiver that had been started by hand: it took the buffer that a page had set from the settings file, and played to a USB DAC; stopped with `kill`, it was running again within nine seconds and played on.
+Its first start after the installation found no sender, because Little Snitch held back the packets of a program at a place it had not seen (see below); started once more, `launchctl kickstart -k gui/$(id -u)/com.aoimmersive.ravenna-rx`, it found its room.
+Not tested: a login, the start after the Mac wakes, `--remove`, a Mac without Little Snitch, and what macOS asks about the local network of a program that is started this way.
+
 What is different there:
 
 - **No PTP.**
