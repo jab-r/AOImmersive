@@ -189,6 +189,7 @@ With `--dop --sync none` it is also bit for bit, but nothing is corrected, so a 
 With `--one-dac` it is bit for bit too, and the drift is put right in silence; see the next section.
 
 Without `--dop` or `--one-dac`, a receiver that resamples recognises DoP and stays silent, because resampled DoP is noise.
+It says so in what it announces, as does a `--one-dac` receiver whose DAC has no DSD format, and a sender's page shows it under the receiver.
 
 ### DSD in the packets
 

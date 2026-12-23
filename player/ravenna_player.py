@@ -630,7 +630,7 @@ class Endpoints:
             try:
                 said = json.loads(msg[len(ENDPOINT_WORD):])
                 e = {'address': address, 'port': port, 'heard': time.monotonic()}
-                for key in ('name', 'dac', 'card', 'speakers', 'groups', 'sender', 'clock', 'id', 'label', 'sync'):
+                for key in ('name', 'dac', 'card', 'speakers', 'groups', 'sender', 'clock', 'id', 'label', 'sync', 'dsd'):
                     e[key] = str(said.get(key, ''))[:400]
                 e['channels'] = min(max(int(said.get('channels', 0)), 0), 64)
                 e['given'] = said.get('given') is True
@@ -766,6 +766,9 @@ def health(e, past):
     if of_late['starts'] >= 5:
         says.append('It started again %d times %s.' % (of_late['starts'], since))
         bad = bad or of_late['starts'] >= 10
+    if e.get('receiving') and e.get('dsd') == 'silent':
+        says.append('It is silent: the music is DSD, and as this receiver is set up it cannot play DSD.')
+        bad = True
     buffer = e.get('link_offset_ms') or 0
     if e.get('receiving') and buffer and e.get('late_ms', 0) > 0.75 * buffer:
         says.append('Packets come up to %.0f ms late, of %g ms of buffer: a larger buffer would help.' % (e['late_ms'], buffer))

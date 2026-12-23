@@ -1675,6 +1675,11 @@ int main(int argc, char **argv)
         announce_state(rate_ok ? rate_hz : 0, rate_hz > 0 ? lost_frames * 1000u / (uint64_t)rate_hz : 0,
                        clock.source == RX_CLOCK_PTP ? "PTP" : clock.source == RX_CLOCK_SENDER ? "sender"
                        : clock.source == RX_CLOCK_ARRIVAL ? "arrival" : clock.source == RX_CLOCK_HOLD ? "PTP, held" : "");
+        if ((me.dsd[0] != 0) != (mute != 0)) {
+            /* A sender's page is to say why nothing is heard. */
+            snprintf(me.dsd, sizeof(me.dsd), "%s", mute ? "silent" : "");
+            announce_text(&me);
+        }
         if (mono_now_ns() - health_ns >= HEALTH_EVERY_NS) {
             health_ns = mono_now_ns();
             if (health_ns - late_since_ns >= HEALTH_LATE_NS) {

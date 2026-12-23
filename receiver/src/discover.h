@@ -68,6 +68,7 @@ struct endpoint {
     char label[32];            /* what its owner calls it, if anything; see announce_label() */
     int  given;                /* its speakers were said to it; if not, it took what there was */
     int  native_dsd;           /* it takes DSD as it is in the packets (dsd_wire.h), not only as DoP */
+    char dsd[12];              /* "silent": the stream is DSD, and as it is set up it cannot play that; else "" */
     int  has_health;           /* what follows is known */
     struct endpoint_health {
         uint64_t underruns;    /* times the DAC ran out of audio, since it started */

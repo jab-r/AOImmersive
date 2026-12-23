@@ -132,6 +132,11 @@ int main(void)
           strstr(line, "\"id\":\"00aa11bb22cc33dd\"") && strstr(line, "\"channels\":8") && strstr(line, "\"sync\":\"resample\"")
               && strstr(line, "\"label\":\"front\"") && strstr(line, "\"given\":true"));
     check("and nothing of native DSD unless it takes it", strstr(line, "native_dsd") == NULL);
+    check("and nothing of DSD while it plays", strstr(line, "\"dsd\"") == NULL);
+    snprintf(e.dsd, sizeof(e.dsd), "silent");
+    endpoint_put(line, &e);
+    check("a receiver says that it is silent for DSD", strstr(line, "\"dsd\":\"silent\"") != NULL);
+    e.dsd[0] = 0;
     e.native_dsd = 1;
     endpoint_put(line, &e);
     check("a receiver says that it takes native DSD", strstr(line, "\"native_dsd\":true") != NULL);
