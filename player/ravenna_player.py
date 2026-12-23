@@ -776,8 +776,9 @@ def health(e, past):
         says.append('Packets come up to %.0f ms late, of %g ms of buffer: a larger buffer would help.' % (e['late_ms'], buffer))
     if e.get('clock') == 'PTP, held':
         says.append('It hears the PTP clock no more and keeps the time it had.')
+    # Not while it plays DSD bit for bit: it then leaves the DAC at its own speed, and puts the drift right in silence.
     if e.get('receiving') and e.get('sync') in ('resample', 'clock') and 'err_us' in e and not e.get('locked') \
-            and abs(e['err_us']) >= 1000 and e.get('up_s', 0) >= 60:
+            and abs(e['err_us']) >= 1000 and e.get('up_s', 0) >= 60 and e.get('dsd') != 'bit':
         says.append('Its DAC is %.1f ms from where it should be, and not yet in step.' % (abs(e['err_us']) / 1000.0))
     out = {'state': 'bad' if bad else 'warn' if says else 'good', 'says': says, 'of_late': of_late}
     out.update({k: e[k] for k in ('underruns', 'restarts', 'mended_ms', 'late_ms', 'err_us', 'jitter_us', 'trim_ppm', 'locked')
