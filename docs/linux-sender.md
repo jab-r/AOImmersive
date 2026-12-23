@@ -235,7 +235,9 @@ In the streams it goes to native only where a stream starts or in the silence be
   Correction, folding and levels refuse DSD, and the log says so; folding is what happens to a speaker the room lacks, with or without a room file.
   Have the program do the correction before it makes the DSD: HQPlayer has its own room correction for that.
 - **Between programs** the streams carry DSD silence, so that the DAC stays in DSD mode.
-- **DSD files** (DSF, DFF) cannot be given to `ravenna-tx` itself.
+- **DSD files** (DSF, and DSDIFF `.dff` that is not DST-compressed) can be given to `ravenna-tx` like any sound file, from DSD64 to DSD2048.
+  They are DSD from the first packet, and the web player plays them into the card as DoP, which the sender recognises.
+  In a folder with the same track in several formats the DSD file is the last choice.
 
 ### Receivers on Wi-Fi
 

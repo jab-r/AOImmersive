@@ -32,7 +32,7 @@ std::string ext_of(const fs::path &p)
 /* The formats of single tracks, the simplest to read first; -1: not one. */
 int format_rank(const std::string &ext)
 {
-    static const char *const EXT[] = {".wav", ".aiff", ".aif", ".aifc", ".flac", ".m4a"};
+    static const char *const EXT[] = {".wav", ".aiff", ".aif", ".aifc", ".flac", ".m4a", ".dsf", ".dff"};
     for (int i = 0; i < (int)(sizeof(EXT) / sizeof(EXT[0])); i++)
         if (ext == EXT[i]) return i;
     return -1;
@@ -76,7 +76,7 @@ bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out,
         }
         auto &pick = tracks.empty() ? albums : tracks;
         if (ec || pick.empty()) {
-            err = p + ": " + (ec ? ec.message() : "no WAV, FLAC, AIFF, M4A or W64 files");
+            err = p + ": " + (ec ? ec.message() : "no WAV, FLAC, AIFF, M4A, W64, DSF or DSDIFF files");
             return false;
         }
         std::sort(pick.begin(), pick.end(), by_name);
