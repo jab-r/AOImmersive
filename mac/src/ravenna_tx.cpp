@@ -104,7 +104,7 @@ public:
             sc.audio_format.byte_order = rav::AudioFormat::ByteOrder::be;
             sc.audio_format.sample_rate = (uint32_t)s.rate_hz;
             sc.audio_format.num_channels = 1;
-            sc.packet_time = packet_time(s.rate_hz);
+            sc.packet_time = packet_time(s.rate_hz, tx_packet_frames(s.rate_hz));
             sc.payload_type = (uint8_t)s.payload_type;
             sc.ttl = (uint8_t)s.ttl;
             sc.enabled = true;
@@ -119,13 +119,28 @@ public:
         }
     }
 
-    void rate_changed(int rate_hz) override
+    void rate_changed(int rate_hz) override { stream_changed(rate_hz, tx_packet_frames(rate_hz), 0); }
+
+    /* RAVENNAKIT has no word for DSD in an announcement, and one that said
+     * L24 would have a receiver of another maker play it as noise. So streams
+     * of native DSD are not announced while they last. This project's
+     * receivers do not go by these announcements. Called from a thread of its
+     * own; RAVENNAKIT does the change in its own. */
+    void stream_changed(int rate_hz, int frames, int dsd_bytes) override
     {
+        if (!announced_.empty() && (dsd_bytes != 0) != unannounced_) {
+            unannounced_ = dsd_bytes != 0;
+            printf(unannounced_ ? "ravenna-tx: native DSD is not announced (RAVENNAKIT cannot say it); the streams are sent all the same\n"
+                                : "ravenna-tx: the streams are announced again\n");
+        }
         for (auto &[id, sc] : announced_) {
-            sc.audio_format.sample_rate = (uint32_t)rate_hz;
-            sc.packet_time = packet_time(rate_hz);
+            sc.enabled = dsd_bytes == 0;
+            if (dsd_bytes == 0) {
+                sc.audio_format.sample_rate = (uint32_t)rate_hz;
+                sc.packet_time = packet_time(rate_hz, frames);
+            }
             if (const auto r = node_->update_sender_configuration(id, sc).get(); !r)
-                fprintf(stderr, "ravenna-tx: %s: still announced at the old rate: %s\n",
+                fprintf(stderr, "ravenna-tx: %s: still announced as before: %s\n",
                         sc.session_name.c_str(), r.error().c_str());
         }
     }
@@ -155,10 +170,10 @@ private:
      * at 44.1 kHz), and less above 384 kHz, where a packet holds fewer
      * frames than that. At 705.6 kHz no packet time that RAVENNAKIT can
      * write gives the 384 frames that are sent; it announces 360. */
-    static rav::aes67::PacketTime packet_time(int rate_hz)
+    static rav::aes67::PacketTime packet_time(int rate_hz, int frames)
     {
         rav::aes67::PacketTime t = rav::aes67::PacketTime::ms_1();
-        while (t.framecount((uint32_t)rate_hz) > (uint32_t)tx_packet_frames(rate_hz) && t.fraction.denominator < 64)
+        while (t.framecount((uint32_t)rate_hz) > (uint32_t)frames && t.fraction.denominator < 64)
             t.fraction.denominator *= 2;
         return t;
     }
@@ -182,6 +197,7 @@ private:
     int domain_ = 0;
     bool announce_ = true;
     bool heard_ = false;
+    bool unannounced_ = false;
     double last_shift_ = 0.0;
     rav::ptp::Instance::Subscriber sub_;
     std::vector<std::pair<rav::Id, rav::RavennaSender::Configuration>> announced_;
