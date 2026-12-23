@@ -4,6 +4,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "rtp_out.h"
 
+#include "dsd_wire.h"
 #include "rtp.h"
 
 #include <arpa/inet.h>
@@ -55,6 +56,7 @@ int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg)
     o->channels = cfg->channels;
     o->frames = cfg->frames;
     o->payload_type = (uint8_t)cfg->payload_type;
+    o->dsd_payload_type = (uint8_t)cfg->dsd_payload_type;
 
     o->fd = open_socket(cfg, cfg->if_addr);
     if (o->fd < 0) return -1;
@@ -92,32 +94,49 @@ void rtp_out_close(struct rtp_out *o)
     errno = e;
 }
 
+/* One channel's packet, and its copy. */
+static void send_one(struct rtp_out *o, int i, uint8_t payload_type, uint32_t timestamp, const uint8_t *data,
+                     size_t len)
+{
+    struct rtp_hdr h;
+    rtp_hdr_build(&h, payload_type, o->seq, timestamp, o->ssrc[i]);
+    struct iovec iov[2] = {
+        { &h, sizeof(h) },
+        { (void *)(uintptr_t)data, len },
+    };
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    m.msg_name = &o->dst[i];
+    m.msg_namelen = sizeof(o->dst[i]);
+    m.msg_iov = iov;
+    m.msg_iovlen = 2;
+    if (sendmsg(o->fd, &m, MSG_DONTWAIT) < 0) {
+        o->send_errors++;
+        o->last_errno = errno;
+    }
+    if (o->fd2 < 0) return;
+    m.msg_name = &o->dst2[i];
+    if (sendmsg(o->fd2, &m, MSG_DONTWAIT) < 0) {
+        o->copy_errors++;
+        o->copy_errno = errno;
+    }
+}
+
 void rtp_out_send(struct rtp_out *o, uint32_t timestamp,
                   const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3])
 {
+    for (int i = 0; i < o->channels; i++)
+        send_one(o, i, o->payload_type, timestamp, payload[i], (size_t)o->frames * 3u);
+    o->seq++;
+}
+
+void rtp_out_send_dsd(struct rtp_out *o, uint32_t timestamp,
+                      const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3])
+{
+    uint8_t dsd[RTP_OUT_MAX_FRAMES * 2];
     for (int i = 0; i < o->channels; i++) {
-        struct rtp_hdr h;
-        rtp_hdr_build(&h, o->payload_type, o->seq, timestamp, o->ssrc[i]);
-        struct iovec iov[2] = {
-            { &h, sizeof(h) },
-            { (void *)(uintptr_t)payload[i], (size_t)o->frames * 3u },
-        };
-        struct msghdr m;
-        memset(&m, 0, sizeof(m));
-        m.msg_name = &o->dst[i];
-        m.msg_namelen = sizeof(o->dst[i]);
-        m.msg_iov = iov;
-        m.msg_iovlen = 2;
-        if (sendmsg(o->fd, &m, MSG_DONTWAIT) < 0) {
-            o->send_errors++;
-            o->last_errno = errno;
-        }
-        if (o->fd2 < 0) continue;
-        m.msg_name = &o->dst2[i];
-        if (sendmsg(o->fd2, &m, MSG_DONTWAIT) < 0) {
-            o->copy_errors++;
-            o->copy_errno = errno;
-        }
+        dsd_wire_from_dop(payload[i], (size_t)o->frames, 3, dsd, 1);
+        send_one(o, i, o->dsd_payload_type, timestamp, dsd, (size_t)o->frames * 2u);
     }
     o->seq++;
 }

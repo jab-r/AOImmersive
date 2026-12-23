@@ -135,6 +135,19 @@ int main(void)
     e.native_dsd = 1;
     endpoint_put(line, &e);
     check("a receiver says that it takes native DSD", strstr(line, "\"native_dsd\":true") != NULL);
+    struct endpoint got;
+    check("  which a sender reads, with its id and its room",
+          endpoint_get(line, strlen(line), &got) && got.native_dsd && strcmp(got.id, e.id) == 0
+              && strcmp(got.card, "desk") == 0 && got.sender[0] == 0);
+    e.native_dsd = 0;
+    snprintf(e.sender, sizeof(e.sender), "host:5104");
+    endpoint_put(line, &e);
+    check("  and that another does not, and whom it asks",
+          endpoint_get(line, strlen(line), &got) && !got.native_dsd && strcmp(got.sender, "host:5104") == 0);
+    check("  and nothing from what is no such line",
+          !endpoint_get("aoimmersive-set-1 {\"id\":\"x\"}", 26, &got) && !endpoint_get(line, 10, &got)
+              && !endpoint_get(ENDPOINT_WORD " {\"card\":\"desk\"}", strlen(ENDPOINT_WORD) + 16, &got));
+    e.sender[0] = 0;
     check("a receiver says its delay and that it can be set", strstr(line, "\"link_offset_ms\":500,\"settable\":true") != NULL);
     e.link_offset_ms = 0.0;
     endpoint_put(line, &e);

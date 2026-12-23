@@ -126,6 +126,11 @@ void endpoint_id(char out[20], const char *dac);
 /* The line for it. Returns its length, at most DISCOVER_MAX. */
 size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
 
+/* Of such a line, what a sender goes by: `id`, `card`, `sender` and
+ * `native_dsd`; the rest of `e` is zero. Returns 1, or 0 if it is no such
+ * line or says no id. */
+int endpoint_get(const char *msg, size_t len, struct endpoint *e);
+
 /* Say it every two seconds from a thread of its own, until announce_stop().
  * The strings are taken from `e`, and again with announce_text() when they
  * are known better; the rest is kept up with the calls below, which cost

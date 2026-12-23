@@ -17,6 +17,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "correct.hpp"
 #include "host_time.h"
 #include "dop.hpp"
+#include "dsd_wire.h"
 #include "live.hpp"
 #include "play_queue.hpp"
 #include "mix.hpp"
@@ -139,7 +140,25 @@ struct options {
     std::string iface2, group2;
     double seconds = 0.0;
     double lead_in_s = LEAD_IN_S;
+    enum { WIRE_AUTO, WIRE_DOP, WIRE_NATIVE } dsd_wire = WIRE_AUTO;
+    int dsd_payload_type = 0;    /* 0: the one after payload_type */
 };
+
+/* What the streams are at the moment, for the announcements: said by the
+ * thread that sends, and passed on by another, which may wait. */
+struct said_format {
+    std::atomic<unsigned> version{0};
+    std::atomic<int> rate_hz{0}, frames{0}, dsd_bytes{0};
+
+    void say(int rate, int n, int bytes)
+    {
+        rate_hz = rate;
+        frames = n;
+        dsd_bytes = bytes;
+        version++;
+    }
+};
+said_format g_format;
 
 void usage(FILE *f, const tx_platform &pf)
 {
@@ -169,6 +188,14 @@ void usage(FILE *f, const tx_platform &pf)
         "                     (default 239.69.1.10)\n"
         "  --port N           UDP port (default 5004)\n"
         "  --payload-type N   RTP payload type (default 98)\n"
+        "  --dsd-wire HOW     how DSD is put in the packets. dop: as DoP in L24, which\n"
+        "                     every receiver takes. native: as it is, at 352800 frames\n"
+        "                     a second, for receivers that take that. auto (default):\n"
+        "                     to each receiver with a copy of its own what it says it\n"
+        "                     takes, and native in the streams only while every\n"
+        "                     receiver heard listening to them says it takes it\n"
+        "  --dsd-payload-type N  RTP payload type of native DSD (default: the one\n"
+        "                     after --payload-type)\n"
         "  --ttl N            multicast TTL; 0 keeps packets on this machine\n"
         "                     (default 15)\n"
         "  --dscp N           DSCP of the audio packets (default 34)\n"
@@ -242,6 +269,8 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"group2", required_argument, nullptr, 'G'},
         {"seconds", required_argument, nullptr, 's'},
         {"lead-in", required_argument, nullptr, 'I'},
+        {"dsd-wire", required_argument, nullptr, 902},
+        {"dsd-payload-type", required_argument, nullptr, 903},
         {"help", no_argument, nullptr, 'h'},
     };
     const std::vector<option> extra = pf.options();
@@ -275,6 +304,13 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 900: o.level_file = optarg; break;
         case 910: o.idle_stop_s = parse_double("--idle-stop", optarg, 0.0, 86400.0); break;
         case 901: o.play_socket = optarg; break;
+        case 902:
+            if (strcmp(optarg, "auto") == 0) o.dsd_wire = options::WIRE_AUTO;
+            else if (strcmp(optarg, "dop") == 0) o.dsd_wire = options::WIRE_DOP;
+            else if (strcmp(optarg, "native") == 0) o.dsd_wire = options::WIRE_NATIVE;
+            else tx_die("--dsd-wire must be auto, dop or native");
+            break;
+        case 903: o.dsd_payload_type = (int)tx_parse_int("--dsd-payload-type", optarg, 96, 127); break;
         case 'N':
             o.card = optarg;
             if (o.card.empty() || o.card.size() >= UNICAST_NAME
@@ -297,6 +333,8 @@ options parse_args(int argc, char **argv, tx_platform &pf)
             exit(2);
         }
     }
+    if (!o.dsd_payload_type) o.dsd_payload_type = o.payload_type < 127 ? o.payload_type + 1 : 96;
+    if (o.dsd_payload_type == o.payload_type) tx_die("--dsd-payload-type must be another than --payload-type");
     o.paths.assign(argv + optind, argv + argc);
     if (o.iface.empty() || (pf.input() || !o.play_socket.empty() ? tone || !o.paths.empty() : o.paths.empty() != tone)) {
         usage(stderr, pf);
@@ -308,9 +346,11 @@ options parse_args(int argc, char **argv, tx_platform &pf)
 /* Frames in a 1 ms packet, or 0 if the rate is not supported. 44.1 kHz
  * rates use the packet size of the matching 48 kHz rate, as AES67 does.
  * From 705.6 kHz on that would not fit an Ethernet packet, so there it is
- * less than 1 ms. The highest is DSD2048 as DoP. */
-int packet_frames(int rate_hz)
+ * less than 1 ms. The highest is DSD2048 as DoP. DSD has packets that can
+ * be sent as native DSD as well (dsd_wire.h). */
+int packet_frames(int rate_hz, bool dsd = false)
 {
+    if (dsd && dsd_wire_bytes(rate_hz)) return dsd_wire_tick(rate_hz);
     for (int m = 1; m <= 128; m *= 2)
         if (rate_hz == 48000 * m || rate_hz == 44100 * m) return std::min(48 * m, RTP_OUT_MAX_FRAMES);
     return 0;
@@ -399,6 +439,19 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     static uint8_t payload[RTP_OUT_MAX_CH][RTP_OUT_MAX_FRAMES * 3];
     memset(payload, 0, sizeof(payload));
 
+    /* DSD: as it is to those who take that, as DoP to the rest. For the
+     * streams that is decided here, and goes back to DoP when a receiver
+     * turns up that does not take it; see --dsd-wire. */
+    const int dsd_bytes = src.dsd() && o.dsd_wire != options::WIRE_DOP ? dsd_wire_bytes(o.rate_hz) : 0;
+    bool native = dsd_bytes && (o.dsd_wire == options::WIRE_NATIVE || uni.listeners_native());
+    if (native) g_format.say(dsd_wire_rate(o.rate_hz), 2 * out.frames / dsd_bytes, dsd_bytes);
+    else g_format.say(o.rate_hz, out.frames, 0);
+    if (src.dsd())
+        printf("ravenna-tx: DSD%d, in the streams %s\n", 64 * dsd_wire_bytes(o.rate_hz),
+               native ? "as it is (native)"
+               : o.dsd_wire == options::WIRE_DOP ? "as DoP"
+               : "as DoP: no receiver is heard listening to them, or one that does not take it as it is");
+
     if (host_make_thread_realtime(samples_to_ns(frames, rate)) != 0)
         fprintf(stderr, "ravenna-tx: could not get real-time priority; packets may be late\n");
 
@@ -423,9 +476,10 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     if (change) printf("ravenna-tx: now at %d Hz, %d samples per packet\n", o.rate_hz, out.frames);
     else printf("ravenna-tx: PTP locked, this machine's clock %+.2f ppm against it; sending\n",
                 -clk.track.rate * 1e6);
+
     fflush(stdout);
 
-    uni.set_rate(o.rate_hz, out.frames);
+    uni.set_rate(o.rate_hz, out.frames, dsd_bytes);
     uni.set_clock(clk.track);
     src.clock_rate(clk.track.rate * 1e6);
 
@@ -468,8 +522,16 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
         const int64_t lag = (int64_t)(host_now_ns() - due);
         if (lag > LATE_NS) late++;
         if (lag > worst_ns) worst_ns = lag;
-        rtp_out_send(&out, (uint32_t)n, payload);
-        uni.send((uint32_t)n, payload);
+        if (native && o.dsd_wire == options::WIRE_AUTO && !uni.listeners_native()) {
+            native = false;
+            g_format.say(o.rate_hz, out.frames, 0);
+            printf("ravenna-tx: a receiver that listens to the streams does not take DSD as it is, or none is "
+                   "heard any more: as DoP from here\n");
+            fflush(stdout);
+        }
+        if (native) rtp_out_send_dsd(&out, dsd_wire_ts(n, dsd_bytes), payload);
+        else rtp_out_send(&out, (uint32_t)n, payload);
+        uni.send(n, payload);
         n += frames;
         if (!silent) packets++;
 
@@ -538,6 +600,8 @@ std::vector<part> split(const std::vector<track> &tracks)
     return v;
 }
 
+bool untouched(const room_config &cfg, const mix_plan &plan);
+
 bool numbered(const std::string &layout)
 {
     return !layout.empty() && layout.find_first_not_of("0123456789") == std::string::npos;
@@ -572,7 +636,8 @@ bool make_plan(const options &o, const room_config &cfg, const part &tracks,
     } else if (numbered(o.layout)) {
         from = layout_speakers(std::to_string(info.channels));    /* by position */
     }
-    const bool correct = !cfg.correction.empty();
+    /* DSD must reach the receivers as it is. */
+    const bool correct = !cfg.correction.empty() && !info.dsd;
     room_config folds = cfg;
     if (correct) {                   /* the level is set with the filters */
         folds.auto_headroom = false;
@@ -584,6 +649,11 @@ bool make_plan(const options &o, const room_config &cfg, const part &tracks,
         return false;
     }
     plan.notes.insert(plan.notes.begin(), notes.begin(), notes.end());
+    if (info.dsd && !untouched(cfg, plan)) {
+        err = where + "is DSD, which can only be sent as it is: without the room file's correction, folding "
+              "and levels";
+        return false;
+    }
     if (!correct) return true;
     filter = correct_make(cfg, tracks, plan.rows, room, plan.notes, err);
     return filter != nullptr;
@@ -613,6 +683,7 @@ struct playing {
             for (int i = 0; i < speakers; i++) rows[(size_t)i] = {{i, 1.0}};
         }
         const audio_info &info = tracks[0].info;
+        if (!input) dsd = info.dsd != 0;
         if (input) live = std::make_unique<live_feed>(*input, live_format{info.rate_hz, info.channels, "", dsd}, filter.get(), idle_stop_s);
         else play = std::make_unique<player>(tracks, loop, filter.get());
         mix = std::make_unique<mixer>(rows, file_channels, filter ? 0.0 : plan.spare_db, &g_level);
@@ -709,7 +780,7 @@ part wait_for_input(const options &o, const room_config &cfg, live_source &in,
 
 }  // namespace
 
-int tx_packet_frames(int rate_hz) { return packet_frames(rate_hz); }
+int tx_packet_frames(int rate_hz, bool dsd) { return packet_frames(rate_hz, dsd); }
 
 int tx_main(int argc, char **argv, tx_platform &pf)
 {
@@ -770,7 +841,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         if (o.tone_hz >= o.rate_hz / 2.0) tx_die("--tone is above half the sample rate");
     }
     const int channels = (int)room.size();
-    const int frames = packet_frames(o.rate_hz);
+    const int frames = packet_frames(o.rate_hz, !parts.empty() && parts[0][0].info.dsd);
 
     rtp_out_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -801,6 +872,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     cfg.channels = channels;
     cfg.frames = frames;
     cfg.payload_type = o.payload_type;
+    cfg.dsd_payload_type = o.dsd_payload_type;
     cfg.ttl = o.ttl;
     cfg.dscp = o.dscp;
     cfg.loopback = o.loopback;
@@ -815,6 +887,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     if (o.name.empty()) o.name = card.empty() ? "AOImmersive" : "AOImmersive " + card;
     unicast_server uni;
     uni.describe(card, room);
+    uni.set_dsd(o.dsd_payload_type, o.dsd_wire != options::WIRE_DOP);
     if (o.unicast_port
         && !uni.start(cfg.if_addr, o.unicast_port, cfg.first_group, channels, o.rate_hz, frames,
                       o.payload_type, o.dscp))
@@ -829,6 +902,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     session.rate_hz = o.rate_hz;
     session.port = o.port;
     session.payload_type = o.payload_type;
+    session.dsd_payload_type = o.dsd_payload_type;
     session.ttl = o.ttl;
     session.copies = cfg.copies != 0;
     session.if_addr2 = cfg.if_addr2;
@@ -842,6 +916,23 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         session.streams.push_back(st);
     }
     pf.start(session);
+    /* What send_stream() says of the streams is announced from here. */
+    std::atomic<bool> announced_all{false};
+    std::thread announcing([&] {
+        unsigned seen = g_format.version.load();
+        while (!announced_all.load()) {
+            const unsigned v = g_format.version.load();
+            if (v != seen) {
+                const int rate = g_format.rate_hz.load(), n = g_format.frames.load(), bytes = g_format.dsd_bytes.load();
+                if (v == g_format.version.load()) {
+                    seen = v;
+                    if (bytes || n != packet_frames(rate)) pf.stream_changed(rate, n, bytes);
+                    else pf.rate_changed(rate);
+                }
+            }
+            usleep(20000);
+        }
+    });
 
     for (size_t i = 0; i < session.streams.size(); i++) {
         const tx_stream &st = session.streams[i];
@@ -882,8 +973,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         }
         if (input || i > 0) {
             o.rate_hz = now->rate_hz;
-            out.frames = packet_frames(o.rate_hz);
-            pf.rate_changed(o.rate_hz);
+            out.frames = packet_frames(o.rate_hz, now->dsd);
             now->print();
         }
         source src(o, now->source(), now->mix.get(), now->file_channels, now->dsd);
@@ -921,6 +1011,8 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         const bool enough = o.seconds > 0.0 && sum.seconds >= o.seconds;
         now = g_stop.load() || enough ? nullptr : std::move(next);
     }
+    announced_all.store(true);
+    announcing.join();
     if (uni.errors())
         printf("ravenna-tx: %llu packets to --from receivers could not be sent\n", uni.errors());
     printf("ravenna-tx: done: packets=%llu late=%llu restarts=%llu underruns=%llu send_errors=%llu%s%s\n",

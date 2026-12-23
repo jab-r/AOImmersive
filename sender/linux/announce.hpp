@@ -60,6 +60,8 @@ struct sdp_stream {
     int ttl = 15;
     int rate_hz = 48000;
     int frames = 48;         /* per packet */
+    int dsd_bytes = 0;       /* native DSD with so many bytes of a channel in a frame (dsd_wire.h); 0: L24 */
+    int dsd_payload_type = 99;
     ptp_parent clock;
 };
 
@@ -98,7 +100,7 @@ public:
     bool start(const tx_session &s, int frames, int port, const std::string &ptp_socket,
                std::unique_ptr<dnssd> dns, const std::string &no_dns, std::string &err);
     void stop();
-    void rate_changed(int rate_hz, int frames);
+    void rate_changed(int rate_hz, int frames, int dsd_bytes = 0);
     int port() const { return port_; }
 
 private:

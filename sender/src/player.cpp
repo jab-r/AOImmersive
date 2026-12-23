@@ -4,6 +4,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "player.hpp"
 
+#include "dop.hpp"
+#include "dsd_wire.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -52,7 +55,7 @@ bool by_name(const std::string &a, const std::string &b)
 
 bool same_format(const audio_info &x, const audio_info &y)
 {
-    return x.rate_hz == y.rate_hz && x.channels == y.channels && x.mask == y.mask;
+    return x.rate_hz == y.rate_hz && x.channels == y.channels && x.mask == y.mask && !x.dsd == !y.dsd;
 }
 
 bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out, std::string &err)
@@ -88,6 +91,14 @@ bool find_tracks(const std::vector<std::string> &paths, std::vector<track> &out,
         if (!a) {
             err = f + ": " + e;
             return false;
+        }
+        /* A PCM file may hold DSD as DoP, and is then DSD like a DSD file. */
+        if (!t.info.dsd && dsd_wire_bytes(t.info.rate_hz)) {
+            std::vector<uint8_t> head((size_t)(4 * DOP_LOOK * t.info.channels) * 3);
+            long n = 0, got;
+            while (n < 4 * DOP_LOOK && (got = audio_read(a, head.data() + n * t.info.channels * 3, 4 * DOP_LOOK - n)) > 0)
+                n += got;
+            t.info.dsd = dop_look(head.data(), n, t.info.channels) == content::DSD;
         }
         audio_close(a);
         out.push_back(t);

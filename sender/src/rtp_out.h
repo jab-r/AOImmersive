@@ -27,6 +27,7 @@ struct rtp_out {
     int                channels;
     int                frames;        /* per packet */
     uint8_t            payload_type;
+    uint8_t            dsd_payload_type;
     struct sockaddr_in dst[RTP_OUT_MAX_CH];
     int                fd2;           /* for the copies; -1: none, or fd itself */
     struct sockaddr_in dst2[RTP_OUT_MAX_CH];
@@ -45,6 +46,7 @@ struct rtp_out_cfg {
     int            channels;
     int            frames;
     int            payload_type;
+    int            dsd_payload_type;  /* of packets with native DSD */
     int            ttl;
     int            dscp;
     int            loopback;      /* also deliver to this machine */
@@ -61,6 +63,12 @@ void rtp_out_close(struct rtp_out *o);
  * L24 for channel i. */
 void rtp_out_send(struct rtp_out *o, uint32_t timestamp,
                   const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3]);
+
+/* The same for payloads that are DoP, sent as the DSD in them (dsd_wire.h):
+ * two bytes for each frame, under the other payload type. `timestamp` is
+ * that of the native stream. */
+void rtp_out_send_dsd(struct rtp_out *o, uint32_t timestamp,
+                      const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3]);
 
 #ifdef __cplusplus
 }

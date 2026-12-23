@@ -125,7 +125,7 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "sync", e->sync);
     at = put_text(out, at, "label", e->label);
     if (e->given) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"given\":true");
-    if (e->native_dsd) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"native_dsd\":true");
+    if (e->native_dsd && at + 24 < DISCOVER_MAX) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"native_dsd\":true");
     if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
     if (e->has_health && at + 200 < DISCOVER_MAX) {
         const struct endpoint_health *h = &e->health;
@@ -238,6 +238,22 @@ int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_m
     out->identify = at && strncmp(at, "true", 4) == 0;
     return out->link_offset_ms > 0.0 || out->has_speakers || out->has_room || out->has_label || out->one_dac >= 0
            || out->identify;
+}
+
+int endpoint_get(const char *msg, size_t len, struct endpoint *e)
+{
+    const size_t word = strlen(ENDPOINT_WORD " ");
+    char text[DISCOVER_MAX + 1];
+    memset(e, 0, sizeof(*e));
+    if (len <= word || len > DISCOVER_MAX || memcmp(msg, ENDPOINT_WORD " ", word) != 0) return 0;
+    memcpy(text, msg + word, len - word);
+    text[len - word] = 0;
+    if (!text_of(text, "id", e->id, sizeof(e->id)) || !e->id[0]) return 0;
+    if (value_of(text, "card") && !text_of(text, "card", e->card, sizeof(e->card))) return 0;
+    if (value_of(text, "sender") && !text_of(text, "sender", e->sender, sizeof(e->sender))) return 0;
+    const char *at = value_of(text, "native_dsd");
+    e->native_dsd = at && strncmp(at, "true", 4) == 0;
+    return 1;
 }
 
 void endpoint_id(char out[20], const char *dac)
