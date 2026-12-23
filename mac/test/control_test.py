@@ -306,6 +306,12 @@ def main():
             m = told()
             check('given its speakers, one output silent', code == 200 and m and m.get('speakers') == 'C,LFE,-,Lss', str(m))
             told()
+            code, _ = ask('/api/receiver', {'id': '00000000000000bb', 'dop': True})
+            m = told()
+            check('said from the page that its DAC takes DSD as DoP: the receiver is told',
+                  code == 200 and m and m.get('to') == '00000000000000bb' and m.get('dop') is True, str(m))
+            told()
+            check('which is yes or no and nothing else', ask('/api/receiver', {'id': '00000000000000bb', 'dop': 'yes'})[0] == 400)
             code, _ = ask('/api/identify', {'id': '00000000000000aa'})
             m = told()
             check('asked to sound', code == 200 and m and m.get('identify') is True and m.get('to') == '00000000000000aa', str(m))

@@ -697,7 +697,13 @@ What is different there:
 - **CoreAudio asks for audio some milliseconds before it is heard**, so a link offset below 25 ms is not worth trying.
   The start makes up for that: what should already have been heard when CoreAudio first asks is left out of the queue.
 - **No DSD format.**
-  DoP is PCM as far as CoreAudio knows, so `--one-dac` plays DSD only with `--dsd dop`.
+  DoP is PCM as far as CoreAudio knows, so a Mac's receiver plays DSD only as DoP: with `--dsd dop`, or with **DSD as DoP** ticked for it on a sender's page.
+  Without that it is silent while the music is DSD and says why, on the page too; see "A receiver that resamples changes its way for DSD".
+- **DoP on a Mac goes through the system's volume.**
+  macOS applies the output volume of a DAC that has no control of its own to the samples, and DoP with its level changed is noise at full scale, not quiet music.
+  So before DSD as DoP is switched on: the DAC's volume in macOS at its maximum, no other program playing into the DAC, and the first try with the amplifier down or the headphones off.
+  A DAC that does go into DSD may take no notice of the volume and play at full level.
+  Not tried with a DAC, and the receiver's own change of its way for DSD was not run on a Mac: on 2026-12-23 it was built here and its checks passed.
 - **No `--sync clock`**, and `--rt-prio` asks for the highest priority an ordinary program gets instead of a fixed one.
 - When several programs listen on one port, macOS hands each of them every group; `ravenna-rx` leaves out what it did not ask for.
 - **A device that combines several outputs** (a Multi-Output Device of Audio MIDI Setup) plays only into those of its devices that are there.
