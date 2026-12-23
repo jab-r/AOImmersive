@@ -193,6 +193,14 @@ int dac_auto(char *out, size_t len)
     return out[0] ? 0 : -1;
 }
 
+int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product)
+{
+    (void)name;
+    (void)vendor;
+    (void)product;
+    return -1;
+}
+
 int dac_channels(const char *name)
 {
     const AudioObjectID dev = find(name, 0);

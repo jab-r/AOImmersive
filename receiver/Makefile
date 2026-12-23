@@ -7,9 +7,9 @@ PREFIX  ?= /usr/local
 BUILD    := build
 INCLUDES := -Isrc
 CORE     := src/asrc.c src/sync_servo.c src/rtp.c src/dsd_sync.c src/clock_si5345.c src/clock_imxpll.c src/join.c \
-            src/rx_clock.c src/unicast.c src/dac_pos.c src/rate_find.c src/copies.c src/discover.c src/conceal.c
+            src/rx_clock.c src/unicast.c src/dac_pos.c src/rate_find.c src/copies.c src/discover.c src/conceal.c src/dop_dacs.c
 HDRS     := src/asrc.h src/sync_servo.h src/rtp.h src/dsd_sync.h src/clock_si5345.h src/clock_imxpll.h src/join.h \
-            src/rx_clock.h src/unicast.h src/dac_pos.h src/rate_find.h src/copies.h src/discover.h src/conceal.h
+            src/rx_clock.h src/unicast.h src/dac_pos.h src/rate_find.h src/copies.h src/discover.h src/conceal.h src/dop_dacs.h
 
 # The sound card: ALSA on Linux (libasound2-dev), CoreAudio on macOS.
 ifeq ($(shell uname -s),Darwin)
@@ -69,7 +69,7 @@ $(BUILD)/rate-find-test: test/rate_find_test.c src/rate_find.c src/rate_find.h |
 	$(CC) $(CFLAGS) $(INCLUDES) test/rate_find_test.c src/rate_find.c -o $@ -lm
 
 $(BUILD)/dop-test: test/dop_test.c $(CORE) $(HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(INCLUDES) test/dop_test.c src/dsd_sync.c src/asrc.c -o $@ -lm
+	$(CC) $(CFLAGS) $(INCLUDES) test/dop_test.c src/dsd_sync.c src/asrc.c src/dop_dacs.c -o $@ -lm
 
 $(BUILD)/dop-tool: test/dop_tool.c | $(BUILD)
 	$(CC) $(CFLAGS) test/dop_tool.c -o $@

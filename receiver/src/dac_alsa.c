@@ -65,6 +65,26 @@ int dac_auto(char *out, size_t len)
     return 0;
 }
 
+int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product)
+{
+    /* "hw:CARD=Audio,DEV=0", "plughw:1,0", "iec958:CARD=Audio": the card by its id or its number. */
+    char id[64];
+    const char *at = strstr(name, "CARD=");
+    at = at ? at + 5 : strchr(name, ':') ? strchr(name, ':') + 1 : NULL;
+    if (!at) return -1;
+    snprintf(id, sizeof(id), "%s", at);
+    id[strcspn(id, ",")] = 0;
+    const int card = id[0] ? snd_card_get_index(id) : -1;
+    if (card < 0) return -1;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/asound/card%d/usbid", card);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    const int got = fscanf(f, "%x:%x", vendor, product);
+    fclose(f);
+    return got == 2 ? 0 : -1;
+}
+
 int dac_channels(const char *name)
 {
     /* Only the hardware itself has a number; a plugin takes any. */

@@ -68,7 +68,8 @@ struct endpoint {
     char label[32];            /* what its owner calls it, if anything; see announce_label() */
     int  given;                /* its speakers were said to it; if not, it took what there was */
     int  native_dsd;           /* it takes DSD as it is in the packets (dsd_wire.h), not only as DoP */
-    int  dop;                  /* it gives its DAC DSD as DoP, having been told that the DAC takes that */
+    int  dop;                  /* it gives its DAC DSD as DoP where the DAC has no DSD format of its own */
+    char dop_by[8];            /* why, or why not: "set" (it was told), "tried" or "kernel" (dop_dacs.h); else "" */
     char dsd[12];              /* of a DSD stream: "bit" (played bit for bit), "made" (made anew to keep step),
                                 * "silent" (the DAC cannot play it); else "" */
     int  has_health;           /* what follows is known */
@@ -112,7 +113,7 @@ struct set_msg {
     int    has_label;
     char   label[32];
     int    one_dac;            /* 1, 0, or -1: not said */
-    int    dop;                /* its DAC takes DSD as DoP: 1, 0, or -1: not said */
+    int    dop;                /* its DAC takes DSD as DoP: 1, 0, -2: go by what is known of the DAC; -1: not said */
     int    identify;
 };
 

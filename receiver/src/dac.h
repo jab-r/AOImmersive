@@ -28,6 +28,11 @@ int dac_probe(const char *name);
  * if there is none. */
 int dac_auto(char *out, size_t len);
 
+/* The USB vendor and product ids of the device, as it is named for
+ * dac_open(), without opening it. Returns 0, or -1 if it is not a USB device
+ * or they cannot be had. */
+int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product);
+
 /* The most channels the device plays, or 0 if it does not say: one that
  * takes whatever it is given, or that is not there. */
 int dac_channels(const char *name);

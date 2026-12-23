@@ -195,8 +195,12 @@ So when the stream turns to DSD it changes its way by itself, in the pause that 
 
 1. **What the DAC takes is decided first.**
    A DAC with a DSD format gets DSD in it.
-   One that is said to take DoP gets DoP: `--dsd dop`, or **DSD as DoP** under the receiver on a sender's page, which the receiver keeps.
-   Nothing can find that out of a DAC, and one that does not take DoP plays it as noise, so it is for whoever knows the DAC to say.
+   One that is said or known to take DoP gets DoP.
+   Said: `--dsd dop`, or **DSD as DoP** under the receiver on a sender's page, which the receiver keeps; `--dsd native` and "no" there say that it does not.
+   Known: the receiver has a list of USB DACs, by their vendor and product ids (`receiver/src/dop_dacs.c`), and goes by it when nothing was said.
+   Nothing can find out of a DAC whether it takes DoP, and one that does not plays it as noise, so each row of the list says what it rests on: "tried", with this receiver, or "kernel", which is that Linux gives the DAC a DSD format of its own, from which DoP is inferred and not known.
+   Ids of makers of chips, which are on boxes of many makers, are not in it as a whole.
+   On Linux such a DAC has its own DSD format, which goes first, so the list is mostly for a Mac.
    Any other stays silent, since DoP into a DAC that does not know it is noise; the receiver says why in its log and in what it announces, and a sender's page shows it under the receiver.
 2. **Alone with its sender's card, it plays the bits as they are**, at the DAC's own speed, with the drift put right in silence: what `--one-dac` does, for as long as the DSD lasts.
 3. **With another receiver of the card, it makes the DSD anew** to keep step with it: what `--dop` does, described above, and not the bits of the recording.
