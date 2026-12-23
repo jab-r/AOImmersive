@@ -23,6 +23,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <stddef.h>
 #include <stdint.h>
 
+#include "unicast.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -152,6 +154,45 @@ void announce_state(int rate_hz, uint64_t missing_ms, const char *clock);
 /* How it is doing. Never waits: what it cannot take at once it takes the next time. */
 void announce_health(const struct endpoint_health *h);
 void announce_stop(void);
+
+/* What a sender's streams carry, said by it to everyone a few times a second
+ * and at once when it changes, as a line of text like the others:
+ *
+ *   aoimmersive-format-1 {"card":"desk","group":"239.69.4.10","serial":7,
+ *                         "channels":2,"kind":"dop","rate":176400,"from":123456}
+ *
+ * "group" is that of its first stream and "channels" how many streams
+ * follow it, by which a receiver that knows no card finds its sender's line. "kind" is "pcm", "dop" or "dsd"; "dsd" has
+ * "dsd_bytes", the bytes of a channel in a frame (dsd_wire.h), and "rate" is
+ * then that of those frames. "from" is the RTP timestamp of the first packet
+ * of this format, once it is sent. A receiver that hears nothing of the kind
+ * looks at the samples, as it must with another maker's sender. */
+#define FORMAT_WORD       "aoimmersive-format-1 "
+#define FORMAT_EVERY_NS   250000000ull
+#define FORMAT_FRESH_NS   2000000000ull        /* older than this, a line says nothing */
+
+struct format_msg {
+    char             card[UNICAST_NAME];
+    struct in_addr   group;
+    int              channels;
+    uint32_t         serial;
+    enum stream_kind kind;
+    int              rate_hz;
+    int              dsd_bytes;
+    int              from_known;
+    uint32_t         from_ts;
+};
+
+size_t format_put(char out[DISCOVER_MAX + 1], const struct format_msg *f);
+/* Returns 1, or 0 if it is not such a message. */
+int format_get(const char *msg, size_t len, struct format_msg *f);
+
+/* A receiver that listens to streams: announce_hear() below has the thread
+ * keep the last line of the sender of this card, or of the stream to this
+ * group if `card` is empty, and announce_format() gives it while it is
+ * fresh: 1, or 0 if there is none. */
+void announce_stream(const char *card, struct in_addr group);
+int announce_format(struct format_msg *f);
 
 /* Whether it is alone with its card. announce_hear() has the same thread
  * listen, on the network of that address, to what other receivers say;

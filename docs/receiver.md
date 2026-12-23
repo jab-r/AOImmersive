@@ -217,6 +217,23 @@ A sender knows for up to three seconds of a receiver that stopped asking without
 
 `--one-dac`, `--dop` and `--sync clock` or `none` are as they were: this is only for the receiver that resamples.
 
+### The sender says what the stream is
+
+A receiver does not have to tell DSD from PCM by the samples: the sender says it.
+To a receiver that asks it for a copy it says it in its replies, with the rate; to those that listen to its streams, in a line to everyone on the network a few times a second and at once when it changes (`aoimmersive-format-1`, described in `receiver/src/discover.h`).
+It says the kind (PCM, DSD as DoP, or DSD as it is), the rate, a number that goes up at every change, and the timestamp of the first packet of the format.
+The timestamp is said and not yet used by a receiver.
+
+A receiver goes by that, opens its DAC for what is said, and says so in its log ("the sender says that the stream is DSD").
+Samples that are not what the sender says, which are of the moments around a change, are left out: silence, and not DSD played as PCM.
+What the sender said of another rate is of before a change and does not count.
+
+A sender says only what it knows.
+A DSD file is DSD, and what a program plays is watched for DoP.
+A file of PCM at a rate that DoP has (176.4 kHz and its multiples, 192 kHz and its) may hold DoP, which nobody looked for, so of that it says nothing.
+Where nothing is said, and with another maker's sender, a receiver looks at the samples as before, and its log says "the sender does not say what the stream is; the samples tell".
+At a rate that DoP does not have the stream is never taken for DSD.
+
 ### DSD in the packets
 
 A sender has DSD in its packets as DoP, or as it is ("native"): frames counted at 352.8 kHz with 1 to 32 bytes of each channel, under a payload type of its own; see "DSD" in [`linux-sender.md`](linux-sender.md).

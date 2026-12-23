@@ -102,9 +102,59 @@ void unicast_server::set_dsd(int payload_type, bool allowed)
 void unicast_server::set_rate(int rate_hz, int frames, int dsd_bytes)
 {
     const std::lock_guard<std::mutex> g(lock_);
+    if (rate_hz != rate_hz_.load() || dsd_bytes != dsd_bytes_.load()) {
+        serial_++;
+        from_known_ = false;
+    }
     frames_ = frames;
     rate_hz_ = rate_hz;
     dsd_bytes_ = dsd_bytes;
+}
+
+void unicast_server::set_content(stream_kind kind)
+{
+    const std::lock_guard<std::mutex> g(lock_);
+    if (kind == content_.load()) return;
+    content_ = kind;
+    serial_++;
+    from_known_ = false;
+}
+
+void unicast_server::set_streams_native(bool native)
+{
+    const std::lock_guard<std::mutex> g(lock_);
+    if (native == streams_native_.load()) return;
+    streams_native_ = native;
+    serial_++;
+    from_known_ = false;
+}
+
+/* To those who listen to the streams: what they carry. */
+void unicast_server::tell_format(uint64_t now_ns)
+{
+    const uint32_t serial = serial_.load();
+    const int content = content_.load();
+    if (!say_format_ || find_fd_ < 0 || rate_hz_.load() <= 0 || content == KIND_NONE) return;
+    if (serial == told_serial_ && now_ns - told_ns_ < FORMAT_EVERY_NS) return;
+    format_msg f{};
+    const int rate = rate_hz_.load(), bytes = dsd_bytes_.load();
+    const bool native = content == KIND_DOP && streams_native_.load() && bytes > 0;
+    const bool known = from_known_.load();
+    const uint64_t count = from_count_.load();
+    if (serial != serial_.load()) return;      /* it changed meanwhile: the next turn says it */
+    snprintf(f.card, sizeof(f.card), "%s", card_.name);
+    f.group = first_group_;
+    f.channels = channels_;
+    f.serial = serial;
+    f.kind = content == KIND_PCM ? KIND_PCM : native ? KIND_DSD : KIND_DOP;
+    f.rate_hz = native ? dsd_wire_rate(rate) : rate;
+    f.dsd_bytes = native ? bytes : 0;
+    f.from_known = known;
+    f.from_ts = native ? dsd_wire_ts(count, bytes) : (uint32_t)count;
+    char line[DISCOVER_MAX + 1];
+    discover_send(find_fd_, line, format_put(line, &f));
+    told_serial_ = serial;
+    told_ns_ = now_ns;
 }
 
 /* A receiver says what it is: of those that listen to this card's streams,
@@ -159,7 +209,8 @@ void unicast_server::run()
     host_make_thread_realtime(UNICAST_ASK_NS);
     while (!stop_.load()) {
         pollfd p[2] = {{fd_, POLLIN, 0}, {find_fd_, POLLIN, 0}};
-        if (poll(p, find_fd_ >= 0 ? 2 : 1, 200) > 0) {
+        tell_format(host_now_ns());
+        if (poll(p, find_fd_ >= 0 ? 2 : 1, 50) > 0) {
             uint8_t msg[std::max({UNICAST_MAX_MSG, UNICAST_MAX_CARD, DISCOVER_MAX}) + 1];
             sockaddr_in from{};
             socklen_t flen = sizeof(from);
@@ -248,6 +299,13 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
     r.others = listeners_.size() >= 2 || asking >= 2 ||
                std::any_of(listeners_.begin(), listeners_.end(), [](const listener &l) { return !l.asks; });
     r.rate_hz = (uint32_t)(r.dsd_bytes ? dsd_wire_rate(rate) : rate);
+    if (say_format_ && content_.load() != KIND_NONE) {
+        const uint64_t count = from_count_.load();
+        r.kind = content_.load() == KIND_PCM ? KIND_PCM : r.dsd_bytes ? KIND_DSD : KIND_DOP;
+        r.serial = serial_.load();
+        r.from_known = from_known_.load();
+        r.from_ts = r.dsd_bytes ? dsd_wire_ts(count, r.dsd_bytes) : (uint32_t)count;
+    }
     r.t1_ns = q.t1_ns;
     r.status = UNICAST_OK;
     ptp_track clock;
@@ -339,6 +397,10 @@ void unicast_server::send(uint64_t count, const uint8_t (*payload)[RTP_OUT_MAX_F
     if (now_ns - sound_ns_.load() > 100000000ull && sounds(payload, channels_, frames_)) sound_ns_.store(now_ns);
     const std::lock_guard<std::mutex> g(lock_);
     const int bytes = dsd_bytes_.load();
+    if (!from_known_.load()) {
+        from_count_ = count;
+        from_known_ = true;
+    }
     static uint8_t dsd[RTP_OUT_MAX_CH][RTP_OUT_MAX_FRAMES * 2];     /* of the sending thread */
     bool made = false;
     for (receiver &x : receivers_) {

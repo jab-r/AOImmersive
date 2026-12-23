@@ -775,6 +775,7 @@ struct asking {
     int                    others;       /* it knows of another receiver of the card; -1: it does not say */
     unsigned               replies;
     uint64_t               others_ns;    /* since when it says that there is another; 0: it does not */
+    enum stream_kind       kind;         /* what it says it sends; KIND_NONE: it does not say */
     int                    status;       /* last told to the user; -1: nothing */
     /* Without --group the sender is asked which groups these are. */
     int                    by_name;
@@ -921,6 +922,20 @@ static int alone_now(const struct asking *a)
     return said == 0 || heard == 0 ? 1 : heard == -2 ? -2 : 0;
 }
 
+/* What the sender says the stream at this rate is: 1 DSD, 0 PCM, or -1 if it
+ * says nothing that holds for it, and the samples have to tell. A sender
+ * that is asked says it in its replies, with the rate; one that is listened
+ * to says it to everyone, and what it said of another rate is of before a
+ * change. */
+static int stated_dsd(const struct asking *a, int rate_hz)
+{
+    struct format_msg f;
+    if (a->host) return a->replies && a->kind != KIND_NONE && a->rate_hz == rate_hz ? a->kind != KIND_PCM : -1;
+    if (!announce_format(&f)) return -1;
+    const int rate = f.kind == KIND_DSD ? dsd_wire_dop_rate(f.rate_hz, f.dsd_bytes) : f.rate_hz;
+    return rate == rate_hz ? f.kind != KIND_PCM : -1;
+}
+
 static int has_moved(struct asking *a, uint64_t now_ns)
 {
     struct unicast_card c;
@@ -993,6 +1008,7 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     a->dsd_bytes = dsd_wire_is_bytes(r.dsd_bytes) ? r.dsd_bytes : 0;
     a->wire_rate = (int)r.rate_hz;
     a->rate_hz = a->dsd_bytes ? dsd_wire_dop_rate((int)r.rate_hz, a->dsd_bytes) : (int)r.rate_hz;
+    a->kind = r.status == UNICAST_OK ? r.kind : KIND_NONE;
     a->replies++;
     if (a->others != 1) a->others_ns = 0;
     else if (!a->others_ns) a->others_ns = mono_now_ns();
@@ -1630,9 +1646,11 @@ int main(int argc, char **argv)
     int undecided = 0;         /* it waits to know whether it is alone */
     int level_wait = 0;        /* it is silent for DSD until the system leaves the samples' level alone */
     int correcting = path.asrc || path.dsd || sync_clock;
-    if (auto_dsd) {
+    if (auto_dsd || one_dac) {
+        /* Other receivers, and what the sender says of its streams. */
         struct in_addr any;
         any.s_addr = htonl(INADDR_ANY);
+        if (!from.host) announce_stream(me.card, sk.group[0]);
         announce_hear(any);
     }
     int clk_failed = 0;
@@ -1721,6 +1739,9 @@ int main(int argc, char **argv)
     int said_rate = 0;
     int refused_dsd = 0;
     int want_dsd = 0;          /* what the stream is, as far as is known */
+    int open_dsd = 0;          /* what the DAC was last opened for */
+    int said_dsd = -2;         /* what the sender said then; see stated_dsd() */
+    uint64_t unlike = 0;       /* frames left out because they were not what the sender says */
     int mute = 0;              /* it is DSD, and the DAC would make noise of it */
     uint64_t pcm_frames = 0;   /* of PCM in a row while the DAC is open for DSD */
     uint64_t zero_frames = 0;  /* of zeros, likewise */
@@ -1804,7 +1825,15 @@ int main(int argc, char **argv)
             /* At a rate that DoP does not have the stream is not DSD, whatever
              * it was at its last rate: opened so, the DAC would be given the DSD
              * idle pattern for silence, which is noise to it at such a rate. */
+            const int says = one_dac || auto_dsd ? stated_dsd(&from, rate_hz) : -1;
+            if (says >= 0) want_dsd = says;
             if (!dop_rate(rate_hz)) want_dsd = 0;
+            if (says != said_dsd && follow)
+                fprintf(stderr, "ravenna-rx: %s\n", says < 0 ? "the sender does not say what the stream is; the samples tell"
+                                                            : says ? "the sender says that the stream is DSD"
+                                                                   : "the sender says that the stream is PCM");
+            said_dsd = says;
+            open_dsd = want_dsd;
             path.dsd_out = path.bytes = 0;
             path.per = 1.0;
             mute = 0;
@@ -2207,8 +2236,12 @@ int main(int argc, char **argv)
             last_rx_ns = mono_now_ns();
             if (rate_ok && lead) rx_clock_packet(&clock, pkt_ts, at_ns);
             else if (one_dac || auto_dsd) {
+                /* Nothing is open, as when the DAC refused what was tried:
+                 * what the stream is decides what is tried next. */
+                const int says = stated_dsd(&from, rate_hz);
                 const enum dop_content c = dop_look(payload, bytes / part, channels / streams);
-                if (bytes / part >= DOP_LOOK_FRAMES) want_dsd = c == DOP_DSD;
+                if (says >= 0) want_dsd = says;
+                else if (bytes / part >= DOP_LOOK_FRAMES) want_dsd = c == DOP_DSD;
             }
             if (rate_ok && lead && rx_clock_ready(&clock)) {
                 const uint64_t t = rx_clock_at(&clock, at_ns);
@@ -2356,7 +2389,28 @@ int main(int argc, char **argv)
                 continue;
             }
         }
-        if (one_dac || auto_dsd) {
+        const int says = one_dac || auto_dsd ? stated_dsd(&from, rate_hz) : -1;
+        if (says >= 0) {
+            /* The sender says what it is: nothing is told from the samples. */
+            const int is = says && dop_rate(rate_hz);
+            if (is != open_dsd) {
+                want_dsd = is;
+                open_rate = rate_hz;
+                continue;
+            }
+            /* Samples that are not what it says are of before or after a
+             * change that it has not said yet: silence is better than DSD
+             * played as PCM, or PCM as DSD. */
+            const enum dop_content c = present ? dop_look(block, frames, channels) : DOP_UNKNOWN;
+            if ((c == DOP_DSD) != is && c != DOP_UNKNOWN) {
+                if (!unlike) fprintf(stderr, "ravenna-rx: samples that are not what the sender says the stream is; left out\n");
+                unlike += frames;
+                continue;
+            }
+            unlike = 0;
+        } else if (one_dac || auto_dsd) {
+            /* It says nothing, or nothing any more, as when its lines to
+             * everyone are lost: the samples tell, from what is open now. */
             const enum dop_content c = present ? dop_look(block, frames, channels) : DOP_UNKNOWN;
             pcm_frames = c == DOP_PCM && path.dsd_out ? pcm_frames + frames
                        : c == DOP_UNKNOWN ? pcm_frames : 0;

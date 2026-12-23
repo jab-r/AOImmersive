@@ -343,6 +343,23 @@ static void test_messages(void)
         && r2.t2_ns == r.t2_ns && r2.t3_ns == r.t3_ns && r2.epoch == 4;
     for (size_t k = 0; k < n; k++) ok &= unicast_get_reply(b, k, &r2) != 0;
     ok &= unicast_get_request(b, n, &q2) != 0;
+    /* What the stream is, at the end, where a receiver from before it does not look. */
+    ok &= r2.kind == KIND_NONE;
+    const size_t plain = n;
+    r.kind = KIND_DOP;
+    r.serial = 70000;
+    r.from_known = 1;
+    r.from_ts = 0xFFFFFFF0u;
+    n = unicast_put_reply(b, &r);
+    ok &= n == plain + 12 && unicast_get_reply(b, n, &r2) == 0 && r2.kind == KIND_DOP && r2.serial == 70000
+        && r2.from_known && r2.from_ts == 0xFFFFFFF0u && r2.rate_hz == 96000 && r2.t3_ns == r.t3_ns;
+    for (size_t k = plain; k < n; k++) ok &= unicast_get_reply(b, k, &r2) == 0 && r2.kind == KIND_NONE;
+    r.from_known = 0;
+    n = unicast_put_reply(b, &r);
+    ok &= unicast_get_reply(b, n, &r2) == 0 && r2.kind == KIND_DOP && !r2.from_known;
+    b[plain] = 9;
+    ok &= unicast_get_reply(b, n, &r2) == 0 && r2.kind == KIND_NONE;
+    r.kind = KIND_NONE;
     q.channels = UNICAST_MAX_CH;
     ok &= unicast_put_request(b, &q) <= UNICAST_MAX_MSG && unicast_get_request(b, UNICAST_MAX_MSG, &q2) == 0;
     check("unicast messages", ok);

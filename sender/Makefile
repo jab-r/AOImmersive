@@ -153,6 +153,7 @@ check-receiver: $(BUILD)/ravenna-tx $(TOOLS)
 	$(MAKE) -C ../receiver build/fake-dac.so build/dop-tool
 	test/one_dac_test.sh
 	test/auto_dsd_test.sh
+	test/format_test.sh
 
 # What aplay plays into the loopback card. Needs the card of
 # install-tx.sh and sox; stop ravenna-tx and whatever else uses the card first.
