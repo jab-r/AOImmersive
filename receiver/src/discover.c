@@ -125,6 +125,7 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "sync", e->sync);
     at = put_text(out, at, "label", e->label);
     if (e->given) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"given\":true");
+    if (e->native_dsd) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"native_dsd\":true");
     if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
     if (e->has_health && at + 200 < DISCOVER_MAX) {
         const struct endpoint_health *h = &e->health;

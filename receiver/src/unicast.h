@@ -22,6 +22,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * The audio is ordinary RTP (L24) from the same port, with all the channels
  * asked for interleaved in one stream, in the order asked.
  *
+ * DSD is sent as DoP in that L24, or as it is (dsd_wire.h) to a receiver
+ * that says it takes that. A sender from before this would read the saying
+ * as "stop", so a receiver says it only once a reply has shown that the
+ * sender knows it; and such a reply says which of the two is being sent.
+ *
  * A sender with several sound cards runs a ravenna-tx for each, at the ports
  * from UNICAST_PORT up. "Find" asks one of them for the name of its card and
  * the group of each speaker. The question is as long as the longest answer,
@@ -62,6 +67,7 @@ enum unicast_status {
 
 struct unicast_request {
     int            bye;    /* stop sending */
+    int            native; /* takes DSD as it is; only to a sender whose reply had `knows` */
     uint32_t       seq;
     uint32_t       cookie; /* from the last reply; 0 at first */
     uint64_t       t1_ns;  /* receiver's own clock */
@@ -74,7 +80,9 @@ struct unicast_reply {
     uint32_t seq;
     uint32_t cookie;
     uint32_t epoch;        /* changes when the sender's time may have jumped */
-    uint32_t rate_hz;
+    uint32_t rate_hz;      /* of the frames that this receiver is sent */
+    int      knows;        /* the sender knows `native` in a request */
+    int      dsd_bytes;    /* native DSD is sent, with so many bytes of a channel in a frame; 0: L24 */
     uint64_t t1_ns;        /* copied from the request */
     uint64_t t2_ns, t3_ns; /* PTP time */
 };

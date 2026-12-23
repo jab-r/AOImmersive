@@ -346,6 +346,29 @@ static void test_messages(void)
     q.channels = UNICAST_MAX_CH;
     ok &= unicast_put_request(b, &q) <= UNICAST_MAX_MSG && unicast_get_request(b, UNICAST_MAX_MSG, &q2) == 0;
     check("unicast messages", ok);
+
+    /* Native DSD: said in bytes that were 0, and that a sender from before
+     * this reads so: anything in a request's as "stop", a reply's not at all. */
+    q.channels = 1;
+    n = unicast_put_request(b, &q);
+    ok = b[6] == 0 && unicast_get_request(b, n, &q2) == 0 && !q2.native && !q2.bye;
+    q.native = 1;
+    n = unicast_put_request(b, &q);
+    ok &= b[6] == 2 && unicast_get_request(b, n, &q2) == 0 && q2.native && !q2.bye;
+    q.bye = 1;
+    n = unicast_put_request(b, &q);
+    ok &= unicast_get_request(b, n, &q2) == 0 && q2.native && q2.bye;
+    check("a request says that native DSD is taken", ok);
+    n = unicast_put_reply(b, &r);
+    ok = b[7] == 0 && unicast_get_reply(b, n, &r2) == 0 && !r2.knows && r2.dsd_bytes == 0;
+    r.knows = 1;
+    r.dsd_bytes = 32;
+    n = unicast_put_reply(b, &r);
+    ok &= unicast_get_reply(b, n, &r2) == 0 && r2.knows && r2.dsd_bytes == 32 && r2.status == r.status;
+    r.knows = 0;
+    n = unicast_put_reply(b, &r);
+    ok &= unicast_get_reply(b, n, &r2) == 0 && !r2.knows && r2.dsd_bytes == 0;
+    check("a reply says that the sender knows, and what it sends", ok);
 }
 
 int main(void)
