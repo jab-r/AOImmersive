@@ -59,9 +59,17 @@ def main():
     os.makedirs(other)
     blocks = 2822400 // 8 // 4096 + 1
     with open(os.path.join(other, 'one.dsf'), 'wb') as f:
-        f.write(struct.pack('<4sQQQ', b'DSD ', 28, 92 + blocks * 2 * 4096, 0))
+        # Its tag is at the end, where the header says: version 2.3, with a picture.
+        def frame(name, body):
+            return name + struct.pack('>IH', len(body), 0) + body
+        frames = (frame(b'TIT2', b'\x01' + 'Stück'.encode('utf-16')) + frame(b'TPE1', b'\x00Someone')
+                  + frame(b'TALB', b'\x03An album\x00') + frame(b'TRCK', b'\x003/12')
+                  + frame(b'APIC', b'\x00image/png\x00\x03\x00\x89PNG in a tag'))
+        size = len(frames)
+        tag = b'ID3\x03\x00\x00' + bytes([size >> 21 & 127, size >> 14 & 127, size >> 7 & 127, size & 127]) + frames
+        f.write(struct.pack('<4sQQQ', b'DSD ', 28, 92 + blocks * 2 * 4096 + len(tag), 92 + blocks * 2 * 4096))
         f.write(struct.pack('<4sQIIIIIIQII', b'fmt ', 52, 1, 0, 2, 2, 2822400, 8, 2822400, 4096, 0))
-        f.write(struct.pack('<4sQ', b'data', 12 + blocks * 2 * 4096) + b'\x69' * (blocks * 2 * 4096))
+        f.write(struct.pack('<4sQ', b'data', 12 + blocks * 2 * 4096) + b'\x69' * (blocks * 2 * 4096) + tag)
     one = wav(os.path.join(a, '01 One.wav'), 12, 48000, 1.5, 1, 0x2D63F)
     two = wav(os.path.join(a, '02. Two.wav'), 12, 48000, 1.0, 2, 0x2D63F)
     wav(os.path.join(a, '10 Ten.wav'), 12, 48000, 3.0, 3, 0x2D63F)
@@ -392,6 +400,10 @@ def main():
         t = dsd['tracks'][0] if code == 200 and dsd['tracks'] else {}
         check('a DSD file is listed as what it is', (t.get('dsd'), t.get('rate'), t.get('channels'), t.get('seconds'))
               == (64, 176400, 2, 1.0), str(t))
+        check('  with what its tag says', (t.get('title'), t.get('artist'), t.get('album'), t.get('n'))
+              == ('Stück', 'Someone', 'An album', 3), str(t))
+        code, pic = get('/api/cover?path=0/Other', raw=True)
+        check('  and the picture in it', code == 200 and pic == b'\x89PNG in a tag')
         code, pic = get('/api/cover?path=0/Artist/Album%20A', raw=True)
         check('the picture of a folder', code == 200 and pic == b'\xff\xd8 a picture')
         if have_flac:

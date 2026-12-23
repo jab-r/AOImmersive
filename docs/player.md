@@ -154,7 +154,8 @@ This is the receivers' link offset, see "A room's buffer, set from a sender's pa
   The Rooms tab shows the buffer of each receiver, and sets it for any room.
 - Equipment of other makers has its own setting and does not hear this one.
 
-Title, artist, album and track number come from the tags of FLAC and Apple Lossless files.
+Title, artist, album and track number come from the tags of FLAC and Apple Lossless files, and from the ID3 tag of a DSD file (DSF, or DSDIFF with an `ID3 ` chunk).
+A picture in such a tag is used for the folder where the folder has none of its own.
 Other files have their name for a title, a number at its start for a track number, and their folder for an album.
 The picture of an album is an image file in its folder, `cover`, `folder`, `front` or `album` before any other, or else the picture inside its first FLAC or Apple Lossless file.
 
@@ -255,7 +256,7 @@ On one machine, Ubuntu 24.04:
 
 - `make -C sender check-player`: the player on a folder of files made for the test, asked what the page asks, with the sound going into a file instead of a card.
   Two twelve-channel tracks arrive there whole, in order and without a gap, bit for bit.
-  It also covers the queue, pause, seek, a track of another rate, files and requests that must be refused, and FLAC tags and pictures if the `flac` program is there.
+  It also covers the queue, pause, seek, a track of another rate, files and requests that must be refused, a DSF file with its tag and picture, and FLAC tags and pictures if the `flac` program is there.
 - `make -C sender check`: leaving out the start of a file, which seek and pause rest on, gives the right samples for every kind of file.
 - `ravenna-play` into the real card with silent files: stereo at 48 kHz and then 96 kHz played in the time they last, and the sender followed both.
 - `make -C sender check`: the fold-down without a room file is the same as with the example room file, for every layout in every other.
