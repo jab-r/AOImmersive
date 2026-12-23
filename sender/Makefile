@@ -51,10 +51,10 @@ CORRECT := $(BUILD)/correct-none.o
 CORRECT_TEST := correct_test-none
 endif
 
-CORE  := $(addprefix $(BUILD)/,audio_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o discover.o mix.o player.o speakers.o) \
+CORE  := $(addprefix $(BUILD)/,audio_file.o dsd_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o discover.o mix.o player.o speakers.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
          $(CORRECT)
-TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test speakers-test mix-test correct-test live-test find-card-test announce-test)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test dsd-file-test speakers-test mix-test correct-test live-test find-card-test announce-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
@@ -64,7 +64,7 @@ vpath %.cpp src linux test
 all: $(BUILD)/ravenna-tx $(PLAY)
 
 # What the web player (player/) plays files with; it needs a sound card.
-FILES := $(addprefix $(BUILD)/,audio_file.o m4a.o) \
+FILES := $(addprefix $(BUILD)/,audio_file.o dsd_file.o m4a.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o)
 $(BUILD)/ravenna-play: $(BUILD)/ravenna_play.o $(FILES)
 	$(CXX) $(LDFLAGS) $^ -o $@ -lFLAC -lasound -lm
@@ -75,6 +75,7 @@ $(BUILD)/ravenna-tx: $(CORE) $(BUILD)/tx.o $(BUILD)/unicast_server.o $(BUILD)/li
 
 $(BUILD)/ptp-track-test: $(BUILD)/ptp_track_test.o $(CORE)
 $(BUILD)/audio-file-test: $(BUILD)/audio_file_test.o $(CORE)
+$(BUILD)/dsd-file-test: $(BUILD)/dsd_file_test.o $(CORE)
 $(BUILD)/speakers-test: $(BUILD)/speakers_test.o $(CORE)
 $(BUILD)/mix-test: $(BUILD)/mix_test.o $(CORE)
 $(BUILD)/correct-test: $(BUILD)/$(CORRECT_TEST).o $(CORE)
@@ -126,6 +127,7 @@ $(BUILD)/%.o: %.cpp | $(BUILD)
 check: $(TESTS) all
 	$(BUILD)/ptp-track-test
 	$(BUILD)/audio-file-test
+	$(BUILD)/dsd-file-test
 	$(BUILD)/speakers-test
 	$(BUILD)/mix-test rooms/example.conf
 	$(BUILD)/correct-test

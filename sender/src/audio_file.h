@@ -4,11 +4,16 @@ Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 /* Read WAV, W64, AIFF, FLAC and Apple Lossless (M4A) files as 24-bit samples
- * without changing a value.
+ * without changing a value, and DSD files (DSF, DSDIFF) as DoP without changing
+ * a bit.
  *
  * Accepted: 16-bit and 24-bit PCM in WAV or Sony Wave64, 16-bit to 24-bit PCM
  * in AIFF or AIFF-C, and FLAC and Apple Lossless of up to 24 bits. Floating point and 32-bit files are refused, because they cannot
- * be sent as L24 without changing sample values. */
+ * be sent as L24 without changing sample values.
+ *
+ * DSD is what dsd_file.h reads, DSD64 to DSD2048. Its frames are DoP: for each
+ * channel a marker and two bytes of DSD, the older first; the marker is 0x05
+ * for the file's first frame and 0xFA and 0x05 in turn from there. */
 
 #include <stddef.h>
 #include <stdint.h>
