@@ -1801,6 +1801,10 @@ int main(int argc, char **argv)
             rate_hz = open_rate;
             open_rate = 0;
             if (follow) fprintf(stderr, "ravenna-rx: the stream is at %d Hz\n", rate_hz);
+            /* At a rate that DoP does not have the stream is not DSD, whatever
+             * it was at its last rate: opened so, the DAC would be given the DSD
+             * idle pattern for silence, which is noise to it at such a rate. */
+            if (!dop_rate(rate_hz)) want_dsd = 0;
             path.dsd_out = path.bytes = 0;
             path.per = 1.0;
             mute = 0;
