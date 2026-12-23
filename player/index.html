@@ -497,6 +497,9 @@ function healthRow(e) {
     row('DAC ran out of audio', both(late.underruns, h.underruns, times));
     row('Began again on the timeline', both(late.restarts, h.restarts, times));
     if (late.starts) row('Started again', times(late.starts) + ' in the ' + over);
+    if (h.dsd)
+        row('DSD', h.dsd === 'bit' ? 'played bit for bit, at the DAC\'s own speed'
+                                   : 'made anew to keep step with the other receivers: not the bits of the recording');
     if (h.late_ms !== undefined)
         row('Packets come', 'up to ' + h.late_ms.toFixed(1) + ' ms after their time' + (e.link_offset_ms ? ', of ' + e.link_offset_ms + ' ms of buffer' : ''));
     if (h.err_us !== undefined) {

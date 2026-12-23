@@ -767,7 +767,8 @@ def health(e, past):
         says.append('It started again %d times %s.' % (of_late['starts'], since))
         bad = bad or of_late['starts'] >= 10
     if e.get('receiving') and e.get('dsd') == 'silent':
-        says.append('It is silent: the music is DSD, and as this receiver is set up it cannot play DSD.')
+        says.append('It is silent: the music is DSD, and its DAC has no DSD format. '
+                    'A DAC that is known to take DSD as DoP can be given it so: --dsd dop on the receiver.')
         bad = True
     buffer = e.get('link_offset_ms') or 0
     if e.get('receiving') and buffer and e.get('late_ms', 0) > 0.75 * buffer:
@@ -780,6 +781,8 @@ def health(e, past):
     out = {'state': 'bad' if bad else 'warn' if says else 'good', 'says': says, 'of_late': of_late}
     out.update({k: e[k] for k in ('underruns', 'restarts', 'mended_ms', 'late_ms', 'err_us', 'jitter_us', 'trim_ppm', 'locked')
                 if k in e})
+    if e.get('receiving') and e.get('dsd') in ('bit', 'made'):
+        out['dsd'] = e['dsd']
     return out
 
 

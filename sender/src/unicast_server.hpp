@@ -68,6 +68,7 @@ private:
     struct listener {
         std::string id;
         bool native;
+        bool asks;           /* for a copy of its own: it listens to no stream */
         uint64_t seen_ns;
     };
     static constexpr uint64_t LISTENER_GONE_NS = 10000000000ull;

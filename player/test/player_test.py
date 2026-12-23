@@ -234,7 +234,9 @@ def main():
     h = rp.health(dict(fine, err_us=4200.0, locked=False), [])
     check('a DAC that is not in step', h['says'] == ['Its DAC is 4.2 ms from where it should be, and not yet in step.'], str(h))
     h = rp.health(dict(fine, dsd='silent'), [])
-    check('a receiver that is silent because the music is DSD', h['state'] == 'bad' and 'cannot play DSD' in h['says'][0], str(h))
+    check('a receiver that is silent because the music is DSD', h['state'] == 'bad' and 'no DSD format' in h['says'][0], str(h))
+    h = rp.health(dict(fine, dsd='bit'), [])
+    check('  and one that plays DSD says how, which is no trouble', h['state'] == 'good' and h['dsd'] == 'bit', str(h))
     check('  which is not said once the music has stopped', not rp.health(dict(fine, dsd='silent', receiving=False), [])['says'])
     check('but not one that has just started, is at its own speed, or plays nothing',
           not rp.health(dict(fine, err_us=4200.0, locked=False, up_s=20), [])['says']

@@ -188,8 +188,26 @@ With `--dop --sync clock` the stream reaches the DAC bit for bit and the DAC's c
 With `--dop --sync none` it is also bit for bit, but nothing is corrected, so a free-running DAC will drift.
 With `--one-dac` it is bit for bit too, and the drift is put right in silence; see the next section.
 
-Without `--dop` or `--one-dac`, a receiver that resamples recognises DoP and stays silent, because resampled DoP is noise.
-It says so in what it announces, as does a `--one-dac` receiver whose DAC has no DSD format, and a sender's page shows it under the receiver.
+### A receiver that resamples changes its way for DSD
+
+A receiver runs with `--sync resample` unless told otherwise, and resampled DoP is noise.
+So when the stream turns to DSD it changes its way by itself, in the pause that the sender makes there, and changes back when the stream turns to PCM:
+
+1. **What the DAC takes is decided first.**
+   A DAC with a DSD format gets DSD in it.
+   One that is said to take DoP (`--dsd dop`) gets DoP.
+   Any other stays silent, since DoP into a DAC that does not know it is noise; the receiver says why in its log and in what it announces, and a sender's page shows it under the receiver.
+2. **Alone with its sender's card, it plays the bits as they are**, at the DAC's own speed, with the drift put right in silence: what `--one-dac` does, for as long as the DSD lasts.
+3. **With another receiver of the card, it makes the DSD anew** to keep step with it: what `--dop` does, described above, and not the bits of the recording.
+   That takes far more of the processor than anything else here; see "Processor load".
+
+It is alone unless something says otherwise: the sender, in its replies to a receiver that asks it for a copy or a room; another receiver that is heard announcing the same card; or a sender's page that has set it to keep step (`one_dac=0` in its settings).
+A receiver with no room (only `--group`) cannot know, and makes the DSD anew.
+One that has just started is silent for up to five seconds of DSD until it knows.
+If a second receiver comes while it plays bit for bit, it changes at the next silence of two seconds; until then the two drift apart as two `--one-dac` receivers do.
+When the second one goes, it stays as it is until the stream next changes between PCM and DSD.
+
+`--one-dac`, `--dop` and `--sync clock` or `none` are as they were: this is only for the receiver that resamples.
 
 ### DSD in the packets
 
@@ -241,6 +259,10 @@ For DSD, connect a USB DAC that the Linux kernel knows to have a DSD format; `ca
 On 2026-12-17 every bit arrived, and the drift was corrected only in the silences.
 Since 2026-12-23 it also sends DSD64, DSD128, DSD256, DSD512 and DSD64 of the 48 kHz family as it is in the packets, in the streams and to a receiver with a copy of its own, and a room with a receiver that takes that and one that does not: every bit arrived there too.
 Native DSD has not been played to a real DAC, nor been sent to or taken from another maker's equipment.
+
+`sender/test/auto_dsd_test.sh` is for the receiver that resamples, with pretend DACs, PCM then DSD64 then PCM.
+On 2026-12-23: alone with a sender it asks, alone in a room, and alone with a DAC that takes DoP, every bit of the DSD arrived and the PCM before and after was played; two receivers of a room, one of them 200 ppm fast, and one that asks beside one that listens, each made the DSD anew without the DAC running out; one with no room did the same; and a DAC without DSD stayed silent.
+Not tested: a second receiver that comes while the first plays bit for bit, a real DAC, and macOS.
 The same day an iFi USB DAC on a Celeron J3455 played DSD silence at DSD64, DSD128 and DSD256 in its own DSD format, with the receiver using 20 to 30 % of one core.
 HQPlayer Embedded 6.1 has also played music to it as DSD256, and one listener heard nothing wrong.
 DSD512 has only been tested with the pretend DAC.

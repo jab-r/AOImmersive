@@ -136,6 +136,7 @@ int main(void)
     snprintf(e.dsd, sizeof(e.dsd), "silent");
     endpoint_put(line, &e);
     check("a receiver says that it is silent for DSD", strstr(line, "\"dsd\":\"silent\"") != NULL);
+    check("one that listens to nobody cannot know whether it is alone", announce_others() == -1);
     e.dsd[0] = 0;
     e.native_dsd = 1;
     endpoint_put(line, &e);
