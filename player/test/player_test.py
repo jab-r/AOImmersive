@@ -550,6 +550,31 @@ def main():
         check('a file that has gone is reported', 'No such file' in s['error'] and s['state'] != 'playing', str(s))
         code, s = post('clear')
         check('clear', s['queue'] == [] and s['state'] == 'stopped' and s['error'] == '')
+
+        # Folders of music chosen on the page, beside the one of --music.
+        more = os.path.join(tmp, 'more')
+        os.makedirs(os.path.join(more, 'Album C'))
+        wav(os.path.join(more, 'Album C', '01 Extra.wav'), 2, 48000, 0.5, 9)
+        kept = os.path.join(tmp, 'cache', 'music')
+        top = get('/api/browse?path=')[1]
+        check('the page is told the folders of music, and that this browser may choose them',
+              top['music'] == {'can': True, 'folders': [{'folder': os.path.realpath(music), 'fixed': True, 'there': True}]},
+              str(top.get('music')))
+        check('a folder that is not there is refused', post('music', {'add': os.path.join(tmp, 'none')})[0] == 409)
+        check('and one that it has already', post('music', {'add': music})[0] == 409)
+        check('a folder is added', post('music', {'add': more})[0] == 200)
+        top = get('/api/browse?path=')[1]
+        check('and is shown beside the first', [f['name'] for f in top['folders']] == ['music', 'more']
+              and top['music']['folders'][1] == {'folder': os.path.realpath(more), 'fixed': False, 'there': True}, str(top))
+        check('with its music', [t['title'] for t in get('/api/browse?path=1/Album%20C')[1]['tracks']] == ['Extra']
+              or len(get('/api/browse?path=1/Album%20C')[1]['tracks']) == 1)
+        with open(kept) as f:
+            check('and kept for the next start', f.read() == os.path.realpath(more) + '\n')
+        check('the folder of --music is not removed from the page', post('music', {'remove': os.path.realpath(music)})[0] == 409)
+        check('the added one is', post('music', {'remove': os.path.realpath(more)})[0] == 200
+              and [f['name'] for f in get('/api/browse?path=')[1]['folders']] == ['music'])
+        with open(kept) as f:
+            check('and that is kept too', f.read() == '')
     finally:
         server.terminate()
         server.wait(5)
