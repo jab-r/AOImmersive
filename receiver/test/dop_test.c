@@ -101,10 +101,24 @@ static void wire(void)
     check(dsd_wire_ts(0x180000000ull, 4) == 0xC0000000u && dsd_wire_ts(256, 32) == 16, "and a sender's, from its count");
 }
 
+#include "../src/dop_dacs.h"
+
+static int listed(void)
+{
+    const struct dop_dac *a = dop_dac_find(0x2fc6, 0xf082), *b = dop_dac_find(0x2fc6, 0x0001),
+                         *c = dop_dac_find(0x2972, 0x1234), *d = dop_dac_find(0x20b1, 0x0002),
+                         *e = dop_dac_find(0x20b1, 0x3089), *f = dop_dac_find(0x2622, 0x0041);
+    return a && strcmp(a->by, "tried") == 0 && !b            /* one that was tried; not its chip's other boxes */
+        && c && c->product == 0 && strcmp(c->by, "kernel") == 0   /* a maker of DACs, any product */
+        && !d && e && e->product == 0x3089                   /* not a chip maker's id as a whole, but a product of it */
+        && f && f->product == 0x0041;                        /* a product's own row before its maker's */
+}
+
 int main(void)
 {
     uint8_t a[64 * 6], b[64 * 6], n[64 * 4];
 
+    check(listed(), "the DACs taken to play DoP: one tried, makers of DACs, no maker of chips as a whole");
     make(a, 64, 0xFA);
     check(dop_look(a, 64, 2) == DOP_DSD, "DoP is recognised");
     check(dop_look(a, DOP_LOOK_FRAMES - 1, 2) == DOP_UNKNOWN, "  but not from a few frames");

@@ -115,7 +115,8 @@ int main(void)
               && !SET(TO "\"one_dac\":1}", &desk));
     check("and whether its DAC takes DoP likewise",
           SET(TO "\"dop\":true}", &desk) && m.dop == 1 && m.one_dac == -1 && SET(TO "\"dop\":false}", &desk) && m.dop == 0
-              && !SET(TO "\"dop\":\"yes\"}", &desk) && SET(TO "\"one_dac\":true}", &desk) && m.dop == -1);
+              && !SET(TO "\"dop\":\"yes\"}", &desk) && SET(TO "\"one_dac\":true}", &desk) && m.dop == -1
+              && SET(TO "\"dop\":null}", &desk) && m.dop == -2);
     check("asked to sound", SET(TO "\"identify\":true}", &desk) && m.identify && !SET(TO "\"identify\":false}", &desk));
     check("none of that for a whole room",
           !SET("{\"card\":\"desk\",\"room\":\"x\"}", &desk) && !SET("{\"card\":\"desk\",\"identify\":true}", &desk)
@@ -141,6 +142,12 @@ int main(void)
     check("a receiver says that it is silent for DSD", strstr(line, "\"dsd\":\"silent\"") != NULL);
     check("one that listens to nobody cannot know whether it is alone", announce_others() == -1);
     e.dsd[0] = 0;
+    snprintf(e.dop_by, sizeof(e.dop_by), "kernel");
+    e.dop = 1;
+    endpoint_put(line, &e);
+    check("and it says why it gives its DAC DoP", strstr(line, "\"dop\":true") && strstr(line, "\"dop_by\":\"kernel\""));
+    e.dop = 0;
+    e.dop_by[0] = 0;
     e.native_dsd = 1;
     endpoint_put(line, &e);
     check("a receiver says that it takes native DSD", strstr(line, "\"native_dsd\":true") != NULL);

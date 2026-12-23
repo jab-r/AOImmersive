@@ -193,6 +193,66 @@ int dac_auto(char *out, size_t len)
     return out[0] ? 0 : -1;
 }
 
+/* CoreAudio has no property for the ids, but the model of a USB audio device
+ * is its name and the two ids in hex, as "GO link 2 Max:2FC6:F082". So: a
+ * device that is on USB, and the last two fields of its model, each of one
+ * to four hex digits. Seen on one DAC, which macOS's own class driver
+ * serves; a maker's driver may name its model otherwise, and then there are
+ * no ids to be had. */
+int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product)
+{
+    const AudioObjectID dev = find(name, 0);
+    UInt32 how = 0;
+    char model[256];
+    if (!dev || get(dev, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, sizeof(how), &how) != noErr
+        || how != kAudioDeviceTransportTypeUSB)
+        return -1;
+    text(dev, kAudioDevicePropertyModelUID, model, sizeof(model));
+    unsigned id[2];
+    char *end = model + strlen(model);
+    for (int i = 1; i >= 0; i--) {
+        char *at = end;
+        while (at > model && at[-1] != ':') at--;
+        const size_t digits = (size_t)(end - at);
+        if (at == model || digits < 1 || digits > 4 || strspn(at, "0123456789abcdefABCDEF") < digits) return -1;
+        id[i] = (unsigned)strtoul(at, NULL, 16);
+        end = at - 1;
+        *end = 0;
+    }
+    *vendor = id[0];
+    *product = id[1];
+    return 0;
+}
+
+/* A device shows macOS a volume control or it does not; where the control
+ * acts cannot be asked. Without one nothing sets a level. With one, of all
+ * its outputs or of each, the level is as given when every one of them is
+ * at full and nothing is muted: below that either the driver has scaled the
+ * samples or the DAC will, and only a trial says whether that DAC still
+ * knows DoP then. */
+int dac_level_untouched(const char *name)
+{
+    const AudioObjectID dev = find(name, 0);
+    if (!dev) return -1;
+    const int channels = out_channels(dev);
+    for (UInt32 el = 0; el <= (UInt32)channels; el++) {
+        AudioObjectPropertyAddress a = {kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, el};
+        UInt32 muted = 0, size = sizeof(muted);
+        if (AudioObjectHasProperty(dev, &a)) {
+            if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &muted) != noErr) return -1;
+            if (muted) return 0;
+        }
+        a.mSelector = kAudioDevicePropertyVolumeScalar;
+        Float32 level = 1.0f;
+        size = sizeof(level);
+        if (AudioObjectHasProperty(dev, &a)) {
+            if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &level) != noErr) return -1;
+            if (level < 1.0f) return 0;
+        }
+    }
+    return 1;
+}
+
 int dac_channels(const char *name)
 {
     const AudioObjectID dev = find(name, 0);

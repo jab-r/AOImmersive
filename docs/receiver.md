@@ -195,8 +195,14 @@ So when the stream turns to DSD it changes its way by itself, in the pause that 
 
 1. **What the DAC takes is decided first.**
    A DAC with a DSD format gets DSD in it.
-   One that is said to take DoP gets DoP: `--dsd dop`, or **DSD as DoP** under the receiver on a sender's page, which the receiver keeps.
-   Nothing can find that out of a DAC, and one that does not take DoP plays it as noise, so it is for whoever knows the DAC to say.
+   One that is said or known to take DoP gets DoP.
+   Said: `--dsd dop`, or **DSD as DoP** under the receiver on a sender's page, which the receiver keeps; `--dsd native` and "no" there say that it does not.
+   Known: the receiver has a list of USB DACs, by their vendor and product ids (`receiver/src/dop_dacs.c`), and goes by it when nothing was said.
+   Nothing can find out of a DAC whether it takes DoP, and one that does not plays it as noise, so each row of the list says what it rests on: "tried", with this receiver, or "kernel", which is that Linux gives the DAC a DSD format of its own, from which DoP is inferred and not known.
+   Ids of makers of chips, which are on boxes of many makers, are not in it as a whole.
+   On Linux such a DAC has its own DSD format, which goes first, so the list is mostly for a Mac.
+   A DAC that is on the list as inferred gets DoP only while the system leaves the level of its samples alone, which is asked each time DSD begins: a volume below full on the way makes noise of DoP, and the receiver is then silent, says why, and plays once the volume is at full.
+   A DAC that was tried gets it as it was tried.
    Any other stays silent, since DoP into a DAC that does not know it is noise; the receiver says why in its log and in what it announces, and a sender's page shows it under the receiver.
 2. **Alone with its sender's card, it plays the bits as they are**, at the DAC's own speed, with the drift put right in silence: what `--one-dac` does, for as long as the DSD lasts.
 3. **With another receiver of the card, it makes the DSD anew** to keep step with it: what `--dop` does, described above, and not the bits of the recording.
@@ -697,16 +703,22 @@ What is different there:
 - **CoreAudio asks for audio some milliseconds before it is heard**, so a link offset below 25 ms is not worth trying.
   The start makes up for that: what should already have been heard when CoreAudio first asks is left out of the queue.
 - **No DSD format.**
-  DoP is PCM as far as CoreAudio knows, so a Mac's receiver plays DSD only as DoP: with `--dsd dop`, or with **DSD as DoP** ticked for it on a sender's page.
+  DoP is PCM as far as CoreAudio knows, so a Mac's receiver plays DSD only as DoP: with `--dsd dop`, with **DSD as DoP** set to yes for it on a sender's page, or without either for a USB DAC that is on the receiver's list of those taken to play DoP (`receiver/src/dop_dacs.c`; see "A receiver that resamples changes its way for DSD").
+  The DAC's ids are read from what CoreAudio says of its model, which was seen on one USB DAC.
   Without that it is silent while the music is DSD and says why, on the page too; see "A receiver that resamples changes its way for DSD".
-- **DoP on a Mac goes through the system's volume, unless the DAC has its own.**
-  macOS applies the output volume of a DAC that has no control of its own to the samples, and DoP with its level changed is no longer DSD to the DAC: it plays as PCM, which is noise.
-  A DAC that offers macOS its own volume control gets the samples untouched and sets the level itself.
-  So before DSD as DoP is switched on for a DAC that is not known: its volume in macOS at the maximum, no other program playing into it, and the first try with the amplifier down or the headphones off.
-  A DAC in DSD may also take no notice of the volume and play at full level.
+- **The volume and DoP on a Mac.**
+  As far as is known here, macOS does not scale the samples of a USB DAC itself: a DAC that shows it no volume control gets them as they are, and the volume of one that does is carried out in the DAC.
+  Whether such a DAC still knows DoP below full volume is its own affair.
+  The GO link 2 Max does: with DSD playing, the Mac's volume changes the loudness and it stays music.
+  A maker's own driver, or a virtual device, may do otherwise.
+  So a DAC that the receiver takes to play DoP only because Linux knows it to play DSD (see the list, above) is given DoP only while it has no volume control, or has it at full and is not muted; else the receiver is silent and says so, and plays when the volume is at full or **DSD as DoP** says yes.
+  A DAC that was tried, or that was said to take DoP, gets it at any volume.
+- **Other programs break DoP.**
+  CoreAudio adds what every program plays into a device, and the receiver does not take the DAC for itself, so a sound of the system or of another program during DSD is a burst of noise.
+  A DAC that plays DSD for the receiver should not be the Mac's output for anything else.
 - **Played on a Mac:** on 2026-12-23 a DSD64 file (DSF) from the Mac's page went to an iFi GO link 2 Max through the installed receiver, which was silent with the reason in its log until **DSD as DoP** was ticked on the page, and then played "bit for bit at the DAC's own speed".
   The DAC's light showed DSD (cyan, where PCM is green) and the listener heard the music, with the Mac's volume for the DAC at about 30 percent, so this DAC sets the level itself.
-  Not tried: a DAC without a volume control of its own, DSD128 and above, a second receiver in the room, and the change back to PCM by ear.
+  Not tried: a DAC without a volume control of its own, one of the list's inferred rows, another program playing into the DAC meanwhile, DSD128 and above, and a second receiver in the room.
 - **No `--sync clock`**, and `--rt-prio` asks for the highest priority an ordinary program gets instead of a fixed one.
 - When several programs listen on one port, macOS hands each of them every group; `ravenna-rx` leaves out what it did not ask for.
 - **A device that combines several outputs** (a Multi-Output Device of Audio MIDI Setup) plays only into those of its devices that are there.

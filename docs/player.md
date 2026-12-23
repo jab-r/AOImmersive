@@ -111,10 +111,11 @@ See "A receiver that is set up from a sender's page" and "A room of several rece
 - **Room** on a receiver moves it to another room or takes it out of its room.
   A receiver that joins others is given their buffer, and all of them are set to keep step with each other.
 - **bit for bit** is there for a receiver that is alone in its room: it then plays every sample as it is, at its DAC's own speed (`--one-dac`).
-- **DSD as DoP** says that the receiver's DAC takes DSD as DoP, for a DAC that has no DSD format of its own, as on a Mac.
-  The receiver keeps it and gives the DAC DoP when the music is DSD.
-  Nothing can find this out of a DAC, and one that does not take DoP plays it as noise: tick it only for a DAC whose maker says so, and the page asks before it does.
-  Without it such a DAC stays silent for DSD, and the receiver's line says why.
+- **DSD as DoP** is whether the receiver's DAC is given DSD as DoP, for a DAC that has no DSD format of its own, as on a Mac.
+  "As the DAC is known" goes by the receiver's list of DACs and says what that gives: yes, because it was tried or because Linux's list has the DAC, or no.
+  "Yes" and "no" go before the list, and the receiver keeps them.
+  Nothing can find this out of a DAC, and one that does not take DoP plays it as noise: say yes only for a DAC whose maker says so, and the page asks before it does.
+  Without DoP such a DAC stays silent for DSD, and the receiver's line says why.
 - **Warnings** stand in red under a room of several receivers: a speaker that two of them play; a receiver that plays at its DAC's own speed, which drifts from the others; receivers with different buffers; and pairs of speakers on different boxes that do not both keep PTP time, which can be about 1 ms apart.
   The last is how a room of boxes on Wi-Fi is, and a reason to have the front speakers on one box or on a wire.
 - **Buffer** under a room sets how long its receivers hold the sound before they play it, for all of them at once: the same setting as **Buffer** beside **Plays to**, here for every room, also one that is not playing or not on this sender yet.
