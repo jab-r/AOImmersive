@@ -193,12 +193,35 @@ int dac_auto(char *out, size_t len)
     return out[0] ? 0 : -1;
 }
 
+/* CoreAudio has no property for the ids, but the model of a USB audio device
+ * is its name and the two ids in hex, as "GO link 2 Max:2FC6:F082". So: a
+ * device that is on USB, and the last two fields of its model, each of one
+ * to four hex digits. Seen on one DAC, which macOS's own class driver
+ * serves; a maker's driver may name its model otherwise, and then there are
+ * no ids to be had. */
 int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product)
 {
-    (void)name;
-    (void)vendor;
-    (void)product;
-    return -1;
+    const AudioObjectID dev = find(name, 0);
+    UInt32 how = 0;
+    char model[256];
+    if (!dev || get(dev, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, sizeof(how), &how) != noErr
+        || how != kAudioDeviceTransportTypeUSB)
+        return -1;
+    text(dev, kAudioDevicePropertyModelUID, model, sizeof(model));
+    unsigned id[2];
+    char *end = model + strlen(model);
+    for (int i = 1; i >= 0; i--) {
+        char *at = end;
+        while (at > model && at[-1] != ':') at--;
+        const size_t digits = (size_t)(end - at);
+        if (at == model || digits < 1 || digits > 4 || strspn(at, "0123456789abcdefABCDEF") < digits) return -1;
+        id[i] = (unsigned)strtoul(at, NULL, 16);
+        end = at - 1;
+        *end = 0;
+    }
+    *vendor = id[0];
+    *product = id[1];
+    return 0;
 }
 
 int dac_channels(const char *name)
