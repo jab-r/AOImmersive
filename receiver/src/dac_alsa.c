@@ -85,6 +85,13 @@ int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product)
     return got == 2 ? 0 : -1;
 }
 
+int dac_level_untouched(const char *name)
+{
+    /* The receiver opens the hardware, or plug over it, which changes no level. */
+    (void)name;
+    return 1;
+}
+
 int dac_channels(const char *name)
 {
     /* Only the hardware itself has a number; a plugin takes any. */

@@ -201,6 +201,8 @@ So when the stream turns to DSD it changes its way by itself, in the pause that 
    Nothing can find out of a DAC whether it takes DoP, and one that does not plays it as noise, so each row of the list says what it rests on: "tried", with this receiver, or "kernel", which is that Linux gives the DAC a DSD format of its own, from which DoP is inferred and not known.
    Ids of makers of chips, which are on boxes of many makers, are not in it as a whole.
    On Linux such a DAC has its own DSD format, which goes first, so the list is mostly for a Mac.
+   A DAC that is on the list as inferred gets DoP only while the system leaves the level of its samples alone, which is asked each time DSD begins: a volume below full on the way makes noise of DoP, and the receiver is then silent, says why, and plays once the volume is at full.
+   A DAC that was tried gets it as it was tried.
    Any other stays silent, since DoP into a DAC that does not know it is noise; the receiver says why in its log and in what it announces, and a sender's page shows it under the receiver.
 2. **Alone with its sender's card, it plays the bits as they are**, at the DAC's own speed, with the drift put right in silence: what `--one-dac` does, for as long as the DSD lasts.
 3. **With another receiver of the card, it makes the DSD anew** to keep step with it: what `--dop` does, described above, and not the bits of the recording.

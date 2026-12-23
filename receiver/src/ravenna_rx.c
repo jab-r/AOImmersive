@@ -1607,6 +1607,7 @@ int main(int argc, char **argv)
     int direct = one_dac;      /* at the DAC's own speed, bit for bit: for good, or for this DSD */
     int dop_now = dop;         /* what is played is DoP that is made anew */
     int undecided = 0;         /* it waits to know whether it is alone */
+    int level_wait = 0;        /* it is silent for DSD until the system leaves the samples' level alone */
     int correcting = path.asrc || path.dsd || sync_clock;
     if (auto_dsd) {
         struct in_addr any;
@@ -1763,6 +1764,7 @@ int main(int argc, char **argv)
             health.mended_ms = rate_hz > 0 ? mended_frames * 1000u / (uint64_t)rate_hz : 0;
             health.late_us = late == INT64_MIN ? -1 : late < 0 ? 0 : late > 2000000000 ? 2000000 : (int)(late / 1000);
             announce_health(&health);
+            if (level_wait && dac_level_untouched(dac) == 1) open_rate = rate_hz;
         }
         if (open_rate) {
             int refused = 0;
@@ -1787,7 +1789,7 @@ int main(int argc, char **argv)
              * --one-dac does; with others it makes them anew to stay in step
              * with them (dsd_sync.h). PCM is resampled again. */
             int alone = 0;
-            undecided = 0;
+            undecided = level_wait = 0;
             if (auto_dsd) {
                 const int heard_others = announce_others();
                 const int said = from.host && from.replies ? from.others : -1;
@@ -1806,7 +1808,12 @@ int main(int argc, char **argv)
                                        &path.little);
                     if (pcm) path.per = path.bytes / 2.0;
                 }
-                path.dsd_out = !undecided && (dsd_dop || pcm != NULL || listed);
+                /* By the list: a DAC that was tried, as it was tried; one that is only
+                 * inferred, while nothing on the way changes the level of the samples. */
+                const int by_list = listed && !dsd_dop && !pcm && !undecided;
+                const int level_ok = !by_list || strcmp(listed->by, "tried") == 0 || dac_level_untouched(dac) == 1;
+                path.dsd_out = !undecided && (dsd_dop || pcm != NULL || (listed && level_ok));
+                level_wait = !level_ok;
                 if (path.dsd_out && auto_dsd && !alone && !dsd_kept && !(dsd_kept = dsd_sync_create(channels))) {
                     fprintf(stderr, "ravenna-rx: out of memory\n");
                     rc = 1;
@@ -1816,6 +1823,10 @@ int main(int argc, char **argv)
                 if (undecided)
                     fprintf(stderr, "ravenna-rx: the stream is DSD; silent for a moment, until it is known whether "
                                     "another receiver plays %s too\n", me.card);
+                else if (mute && !level_ok)
+                    fprintf(stderr, "ravenna-rx: the stream is DSD and %s is on the list of DACs taken to play DoP, but its "
+                                    "volume in the system is not at full, which would make noise of DoP; silent. "
+                                    "Set it to full, or say yes to DSD as DoP on a sender's page\n", dac);
                 else if (mute)
                     fprintf(stderr, "ravenna-rx: the stream is DSD and %s has no DSD format for it; "
                                     "silent. If it is known to take DoP, use --dsd dop or say so on a sender's page\n", dac);

@@ -224,6 +224,12 @@ int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product)
     return 0;
 }
 
+int dac_level_untouched(const char *name)
+{
+    (void)name;
+    return -1;
+}
+
 int dac_channels(const char *name)
 {
     const AudioObjectID dev = find(name, 0);

@@ -33,6 +33,12 @@ int dac_auto(char *out, size_t len);
  * or they cannot be had. */
 int dac_usb_ids(const char *name, unsigned *vendor, unsigned *product);
 
+/* Whether samples reach the device as they are given: 1, or 0 if the system
+ * may change their level on the way (a volume that is not at full, a mute),
+ * or -1 if that cannot be asked. Asked anew each time it matters, since a
+ * volume moves. DoP whose level is changed is noise. */
+int dac_level_untouched(const char *name);
+
 /* The most channels the device plays, or 0 if it does not say: one that
  * takes whatever it is given, or that is not there. */
 int dac_channels(const char *name);
