@@ -19,6 +19,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define BYE          1     /* a request's first byte of detail */
 #define NATIVE       2
 #define KNOWS        0x80  /* a reply's second: the sender knows NATIVE, */
+#define OTHERS       0x40  /* ... of another receiver of the card, */
 #define DSD_BYTES    0x3F  /* ... and what it sends */
 
 static uint8_t *put(uint8_t *p, uint64_t v, int n)
@@ -78,7 +79,7 @@ int unicast_get_request(const uint8_t *p, size_t len, struct unicast_request *r)
 
 size_t unicast_put_reply(uint8_t out[UNICAST_MAX_MSG], const struct unicast_reply *r)
 {
-    uint8_t *p = head(out, REPLY, (int)r->status, (r->knows ? KNOWS : 0) | (r->dsd_bytes & DSD_BYTES));
+    uint8_t *p = head(out, REPLY, (int)r->status, (r->knows ? KNOWS : 0) | (r->knows && r->others ? OTHERS : 0) | (r->dsd_bytes & DSD_BYTES));
     p = put(p, r->seq, 4);
     p = put(p, r->cookie, 4);
     p = put(p, r->epoch, 4);
@@ -97,6 +98,7 @@ int unicast_get_reply(const uint8_t *p, size_t len, struct unicast_reply *r)
     r->status = (enum unicast_status)p[6];
     r->knows = (p[7] & KNOWS) != 0;
     r->dsd_bytes = r->knows ? p[7] & DSD_BYTES : 0;
+    r->others = r->knows && (p[7] & OTHERS) != 0;
     p += HEAD;
     r->seq = (uint32_t)get(&p, 4);
     r->cookie = (uint32_t)get(&p, 4);

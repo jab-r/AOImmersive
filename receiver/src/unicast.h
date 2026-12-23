@@ -83,6 +83,7 @@ struct unicast_reply {
     uint32_t rate_hz;      /* of the frames that this receiver is sent */
     int      knows;        /* the sender knows `native` in a request */
     int      dsd_bytes;    /* native DSD is sent, with so many bytes of a channel in a frame; 0: L24 */
+    int      others;       /* the sender knows of another receiver that plays this card; only with `knows` */
     uint64_t t1_ns;        /* copied from the request */
     uint64_t t2_ns, t3_ns; /* PTP time */
 };

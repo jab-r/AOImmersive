@@ -116,17 +116,22 @@ void unicast_server::hear(const uint8_t *msg, size_t len, uint64_t now_ns)
     if (len > 0 && endpoint_get(reinterpret_cast<const char *>(msg), len, &e)) {
         const auto it = std::find_if(listeners_.begin(), listeners_.end(),
                                      [&](const listener &l) { return l.id == e.id; });
-        const bool ours = card_.name[0] && strcmp(e.card, card_.name) == 0 && !e.sender[0];
-        if (ours && it != listeners_.end()) *it = {e.id, e.native_dsd != 0, now_ns};
-        else if (ours && listeners_.size() < 256) listeners_.push_back({e.id, e.native_dsd != 0, now_ns});
+        const bool ours = card_.name[0] && strcmp(e.card, card_.name) == 0;
+        const listener l = {e.id, e.native_dsd != 0, e.sender[0] != 0, now_ns};
+        if (ours && it != listeners_.end()) *it = l;
+        else if (ours && listeners_.size() < 256) listeners_.push_back(l);
         else if (!ours && it != listeners_.end()) listeners_.erase(it);
     }
-    bool all = !listeners_.empty();
+    bool all = true, any = false;
     for (size_t i = listeners_.size(); i-- > 0;) {
-        if (now_ns - listeners_[i].seen_ns > LISTENER_GONE_NS) listeners_.erase(listeners_.begin() + (long)i);
-        else all = all && listeners_[i].native;
+        if (now_ns - listeners_[i].seen_ns > LISTENER_GONE_NS) {
+            listeners_.erase(listeners_.begin() + (long)i);
+        } else if (!listeners_[i].asks) {
+            any = true;
+            all = all && listeners_[i].native;
+        }
     }
-    listeners_native_.store(all && !listeners_.empty());
+    listeners_native_.store(all && any);
 }
 
 void unicast_server::set_clock(const ptp_track &t)
@@ -225,6 +230,12 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
     const bool native = q.native && native_ok_;
     r.knows = 1;
     r.dsd_bytes = native ? bytes : 0;
+    /* Whether the one that asks is alone with this card, by which it may
+     * play at its DAC's own speed: not if two are heard to play it, two ask
+     * for it, or one listens to the streams. What is said to everyone does
+     * not always arrive, so each of the three counts. */
+    r.others = listeners_.size() >= 2 || receivers_.size() >= 2 ||
+               std::any_of(listeners_.begin(), listeners_.end(), [](const listener &l) { return !l.asks; });
     r.rate_hz = (uint32_t)(r.dsd_bytes ? dsd_wire_rate(rate) : rate);
     r.t1_ns = q.t1_ns;
     r.status = UNICAST_OK;

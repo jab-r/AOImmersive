@@ -124,8 +124,10 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     at = put_text(out, at, "id", e->id);
     at = put_text(out, at, "sync", e->sync);
     at = put_text(out, at, "label", e->label);
+    at = put_text(out, at, "dsd", e->dsd);
     if (e->given) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"given\":true");
     if (e->native_dsd && at + 24 < DISCOVER_MAX) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"native_dsd\":true");
+    if (e->dop && at + 16 < DISCOVER_MAX) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"dop\":true");
     if (e->channels > 0) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", e->channels);
     if (e->has_health && at + 200 < DISCOVER_MAX) {
         const struct endpoint_health *h = &e->health;
@@ -209,7 +211,7 @@ int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_m
         if (end == at || !(ms >= 0.25 && ms <= 1000.0)) return 0;
         out->link_offset_ms = ms;
     }
-    out->one_dac = -1;
+    out->one_dac = out->dop = -1;
     /* The rest is asked of one box alone. */
     if (!mine) return !value_of(text, "speakers") && out->link_offset_ms > 0.0;
     if (value_of(text, "speakers")) {
@@ -234,10 +236,15 @@ int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_m
         else if (strncmp(at, "false", 5) == 0) out->one_dac = 0;
         else return 0;
     }
+    if ((at = value_of(text, "dop")) != NULL) {
+        if (strncmp(at, "true", 4) == 0) out->dop = 1;
+        else if (strncmp(at, "false", 5) == 0) out->dop = 0;
+        else return 0;
+    }
     at = value_of(text, "identify");
     out->identify = at && strncmp(at, "true", 4) == 0;
     return out->link_offset_ms > 0.0 || out->has_speakers || out->has_room || out->has_label || out->one_dac >= 0
-           || out->identify;
+           || out->dop >= 0 || out->identify;
 }
 
 int endpoint_get(const char *msg, size_t len, struct endpoint *e)
@@ -315,7 +322,10 @@ static struct {
     _Atomic uint64_t limit_ns;         /* 0: not watched */
     void             (*stuck)(double);
     void             (*_Atomic set)(const struct set_msg *);
-} g = { .lock = PTHREAD_MUTEX_INITIALIZER };
+    atomic_int       hear_fd;          /* -1: it does not listen to other receivers */
+    _Atomic uint64_t hear_ns;          /* since when it does */
+    _Atomic uint64_t other_ns;         /* when one of the same card was last heard; 0: never */
+} g = { .lock = PTHREAD_MUTEX_INITIALIZER, .hear_fd = -1 };
 
 static const char *const clocks[] = { "", "PTP", "sender", "arrival", "PTP, held" };
 
@@ -370,6 +380,20 @@ static void *say(void *arg)
                 pthread_mutex_unlock(&g.lock);
                 if (ok) set(&m);
             }
+            /* Other receivers, to know whether this one is alone with its card. */
+            const int hear_fd = atomic_load(&g.hear_fd);
+            for (int k = 0; hear_fd >= 0 && k < 32; k++) {
+                char msg[DISCOVER_MAX + 1];
+                struct endpoint other;
+                const ssize_t n = recvfrom(hear_fd, msg, sizeof(msg), MSG_DONTWAIT, NULL, NULL);
+                if (n <= 0) break;
+                if (!endpoint_get(msg, (size_t)n, &other)) continue;
+                pthread_mutex_lock(&g.lock);
+                const int same = g.fixed.card[0] && strcasecmp(other.card, g.fixed.card) == 0 &&
+                                 strcmp(other.id, g.fixed.id) != 0;
+                pthread_mutex_unlock(&g.lock);
+                if (same) atomic_store(&g.other_ns, mono_ns());
+            }
             /* The loop is stuck for as long as this thread ran and saw no
              * turn of it. A nap that took far longer than it should was the
              * machine asleep, or this thread kept waiting: not counted. */
@@ -420,6 +444,27 @@ void announce_watch(double limit_s, void (*stuck)(double s))
 void announce_settable(void (*set)(const struct set_msg *m))
 {
     atomic_store(&g.set, set);
+}
+
+void announce_hear(struct in_addr on)
+{
+    if (atomic_load(&g.hear_fd) >= 0) return;
+    const int fd = discover_listen(on);
+    if (fd < 0) return;
+    atomic_store(&g.hear_ns, mono_ns());
+    atomic_store(&g.hear_fd, fd);
+}
+
+int announce_others(void)
+{
+    if (atomic_load(&g.hear_fd) < 0) return -1;
+    pthread_mutex_lock(&g.lock);
+    const int named = g.fixed.card[0] != 0;
+    pthread_mutex_unlock(&g.lock);
+    if (!named) return -1;
+    const uint64_t now = mono_ns(), other = atomic_load(&g.other_ns);
+    if (other && now - other < OTHERS_GONE_NS) return 1;
+    return now - atomic_load(&g.hear_ns) >= 2 * ENDPOINT_EVERY_NS + ENDPOINT_EVERY_NS / 2 ? 0 : -2;
 }
 
 void announce_text(const struct endpoint *e)

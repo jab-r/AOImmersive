@@ -68,6 +68,9 @@ struct endpoint {
     char label[32];            /* what its owner calls it, if anything; see announce_label() */
     int  given;                /* its speakers were said to it; if not, it took what there was */
     int  native_dsd;           /* it takes DSD as it is in the packets (dsd_wire.h), not only as DoP */
+    int  dop;                  /* it gives its DAC DSD as DoP, having been told that the DAC takes that */
+    char dsd[12];              /* of a DSD stream: "bit" (played bit for bit), "made" (made anew to keep step),
+                                * "silent" (the DAC cannot play it); else "" */
     int  has_health;           /* what follows is known */
     struct endpoint_health {
         uint64_t underruns;    /* times the DAC ran out of audio, since it started */
@@ -109,6 +112,7 @@ struct set_msg {
     int    has_label;
     char   label[32];
     int    one_dac;            /* 1, 0, or -1: not said */
+    int    dop;                /* its DAC takes DSD as DoP: 1, 0, or -1: not said */
     int    identify;
 };
 
@@ -147,6 +151,16 @@ void announce_state(int rate_hz, uint64_t missing_ms, const char *clock);
 /* How it is doing. Never waits: what it cannot take at once it takes the next time. */
 void announce_health(const struct endpoint_health *h);
 void announce_stop(void);
+
+/* Whether it is alone with its card. announce_hear() has the same thread
+ * listen, on the network of that address, to what other receivers say;
+ * announce_others() is then 1 if one that plays the same card was heard in
+ * the last OTHERS_GONE_NS, 0 if none was and it has listened for as long as
+ * two of them take to say it, -2 if it has not yet, and -1 if it cannot
+ * know: it does not listen, or has no card that it could be alone with. */
+#define OTHERS_GONE_NS    10000000000ull
+void announce_hear(struct in_addr on);
+int announce_others(void);
 
 /* The same thread watches the loop that does the work: announce_alive() is
  * called on every turn of it, and when none has come for limit_s seconds,

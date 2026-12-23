@@ -175,7 +175,7 @@ static uint64_t mono_now_ns(void)
 /* --settings FILE: what a sender's page has set is kept there and goes before
  * the same on the command line, so that it stays over a new start. The file
  * has a line for each: link_offset_ms=N, room=NAME, speakers=L,R,-, label=TEXT,
- * one_dac=1. */
+ * one_dac=1, dop=1. */
 static char **g_argv;
 static const char *g_settings;
 static struct kept {
@@ -186,11 +186,13 @@ static struct kept {
     char   room[32];
     char   label[32];
     int    one_dac;                        /* 1, 0, or -1: as the command line says */
-} g_kept = { .one_dac = -1 };              /* what the file holds */
+    int    dop;                            /* likewise: the DAC takes DSD as DoP */
+} g_kept = { .one_dac = -1, .dop = -1 };   /* what the file holds */
 static double g_offset_ms;                 /* the one in use, as asked for */
 static char g_speakers[160];               /* likewise, or "" */
 static char g_room[32];
 static int g_one_dac;
+static int g_dop;
 static int g_named;                        /* it plays speakers by their names, so they can be set */
 static volatile sig_atomic_t g_set;        /* something was set: start again with it */
 static volatile sig_atomic_t g_identify;   /* asked to say which box this is */
@@ -202,7 +204,7 @@ static void settings_read(const char *file, struct kept *k)
     FILE *f = fopen(file, "r");
     char line[256];
     memset(k, 0, sizeof(*k));
-    k->one_dac = -1;
+    k->one_dac = k->dop = -1;
     while (f && fgets(line, sizeof(line), f)) {
         double ms;
         line[strcspn(line, "\r\n")] = 0;
@@ -218,6 +220,8 @@ static void settings_read(const char *file, struct kept *k)
             snprintf(k->label, sizeof(k->label), "%s", line + 6);
         } else if (strcmp(line, "one_dac=1") == 0 || strcmp(line, "one_dac=0") == 0) {
             k->one_dac = line[8] == '1';
+        } else if (strcmp(line, "dop=1") == 0 || strcmp(line, "dop=0") == 0) {
+            k->dop = line[4] == '1';
         }
     }
     if (f) fclose(f);
@@ -234,6 +238,7 @@ static int settings_write(const struct kept *k)
     if (ok && k->has_speakers) ok = fprintf(f, "speakers=%s\n", k->speakers) > 0;
     if (ok && k->label[0]) ok = fprintf(f, "label=%s\n", k->label) > 0;
     if (ok && k->one_dac >= 0) ok = fprintf(f, "one_dac=%d\n", k->one_dac) > 0;
+    if (ok && k->dop >= 0) ok = fprintf(f, "dop=%d\n", k->dop) > 0;
     if ((f && fclose(f) != 0) || !ok || rename(tmp, g_settings) != 0) {
         fprintf(stderr, "ravenna-rx: a sender's page set something, but %s cannot be written (%s); "
                         "staying as it is\n", g_settings, strerror(errno));
@@ -254,7 +259,8 @@ static void set_kept(const struct set_msg *m)
     const int speakers = g_named && (m->has_speakers ? strcasecmp(m->speakers, g_speakers) != 0 : room && g_speakers[0]);
     const int label = m->has_label && strcmp(m->label, k.label) != 0;
     const int one = m->one_dac >= 0 && m->one_dac != g_one_dac;
-    if (!offset && !room && !speakers && !label && !one) return;
+    const int dop = m->dop >= 0 && m->dop != g_dop;
+    if (!offset && !room && !speakers && !label && !one && !dop) return;
     if (offset) k.offset_ms = m->link_offset_ms;
     if (room) {
         snprintf(k.room, sizeof(k.room), "%s", m->room);
@@ -266,6 +272,7 @@ static void set_kept(const struct set_msg *m)
     }
     if (label) snprintf(k.label, sizeof(k.label), "%s", m->label);
     if (one) k.one_dac = m->one_dac;
+    if (dop) k.dop = m->dop;
     if (settings_write(&k) != 0) return;
     if (label) {
         /* A name changes nothing that plays. */
@@ -285,8 +292,11 @@ static void set_kept(const struct set_msg *m)
     if (one)
         fprintf(stderr, "ravenna-rx: set from a sender's page to %s; kept in %s; starting again so\n",
                 k.one_dac ? "play at the DAC's own speed, bit for bit" : "keep step with other receivers", g_settings);
+    if (dop)
+        fprintf(stderr, "ravenna-rx: set from a sender's page to give the DAC DSD %s; kept in %s; starting again so\n",
+                k.dop ? "as DoP, which it is said to take" : "in its own DSD format only", g_settings);
     g_kept = k;
-    if (offset || room || speakers || one) g_set = 1;
+    if (offset || room || speakers || one || dop) g_set = 1;
 }
 
 /* Which box is this, and which of its outputs is which: a quiet tone, on each
@@ -448,7 +458,12 @@ static void usage(const char *prog)
         "                       Same on every receiver that should be in phase\n"
         "  --sync MODE          resample (default): hold phase by trimming the\n"
         "                       rate with a band-limited interpolator, for DACs\n"
-        "                       on their own crystal.\n"
+        "                       on their own crystal. DSD cannot be resampled:\n"
+        "                       when the stream turns to DSD it is played bit for\n"
+        "                       bit at the DAC's own speed, as with --one-dac, if\n"
+        "                       no other receiver plays the sender's card, and\n"
+        "                       else made anew to keep step (as --dop does); and\n"
+        "                       resampled again when it turns to PCM. See --dsd.\n"
         "                       clock: leave samples untouched and steer the\n"
         "                       DAC's master clock instead; needs --si5345 or\n"
         "                       --imx-pll.\n"
@@ -484,9 +499,10 @@ static void usage(const char *prog)
         "                       What that adds up to is put right in silence. The\n"
         "                       link offset is then %.0f ms. DSD (as DoP in the\n"
         "                       stream) is recognised and played bit for bit\n"
-        "  --dsd MODE           (--one-dac) native (default): in the DAC's own DSD\n"
-        "                       format; silence if it has none. dop: as DoP. Only\n"
-        "                       for a DAC known to take it; others play noise\n"
+        "  --dsd MODE           how the DAC is given DSD. native (default): in its\n"
+        "                       own DSD format; silence if it has none. dop: as\n"
+        "                       DoP. Only for a DAC known to take it; others play\n"
+        "                       noise\n"
         "  --dsd-payload-type N the RTP payload type that says a packet holds DSD as\n"
         "                       it is, not as DoP (default %d); such packets are\n"
         "                       made DoP on arrival, and --one-dac, --dop and --dsd\n"
@@ -583,7 +599,7 @@ static double path_offset(const struct out_path *o)
     if (o->dsd) {
         /* Two DSD frames per DoP frame; a held half frame goes out first. */
         return dsd_sync_next_out_offset(o->dsd) / 2.0
-             - (o->enc.have_half ? 0.5 : 0.0);
+             - (o->enc.have_half ? 0.5 : 0.0) - (double)o->carry;
     }
     return -(double)o->carry;
 }
@@ -651,6 +667,22 @@ static int is_quiet(const struct out_path *o, const uint8_t *pcm, size_t frames)
     return 1;
 }
 
+/* DoP that was made here, to a DAC that is open in a DSD format of its own. */
+static long write_native(struct out_path *o, const uint8_t *dop, size_t n)
+{
+    static uint8_t buf[(SYNC_CHUNK_FRAMES + 5) * MAX_CHANNELS * 3];
+    static uint8_t native[(SYNC_CHUNK_FRAMES + 5) * MAX_CHANNELS * 2];
+    const size_t row = (size_t)o->channels * 3, held = (size_t)o->carry;
+    memcpy(buf, o->carried, held * row);
+    memcpy(buf + held * row, dop, n * row);
+    size_t have = held + n;
+    o->carry = o->bytes == 4 && (have & 1);
+    have -= (size_t)o->carry;
+    memcpy(o->carried, buf + have * row, (size_t)o->carry * row);
+    return path_write(o, native, dop_to_native(buf, have, o->channels, o->bytes, o->little, native),
+                      (size_t)(o->channels * o->bytes));
+}
+
 /* Send `frames` of S24_3LE (NULL = lost audio) to the DAC through the
  * path. Returns frames written to the DAC or a negative error. */
 static long play(struct out_path *o, const uint8_t *in,
@@ -682,8 +714,8 @@ static long play(struct out_path *o, const uint8_t *in,
                 m = dsd_sync_process_gap(o->dsd, 2 * n, dsd_out,
                                          SYNC_CHUNK_FRAMES + 4);
             }
-            w = path_write(o, out, dop_pack(&o->enc, dsd_out, m, out),
-                          row);
+            const size_t made = dop_pack(&o->enc, dsd_out, m, out);
+            w = o->bytes ? write_native(o, out, made) : path_write(o, out, made, row);
         } else if (o->asrc) {
             const size_t m = asrc_process_s24_3le(o->asrc, src, n, out,
                                                   SYNC_CHUNK_FRAMES + 4);
@@ -731,6 +763,7 @@ struct asking {
     int                    dsd_bytes;    /* it sends native DSD with so many bytes in a frame (dsd_wire.h); 0: L24 */
     int                    wire_rate;    /* ... whose frames are counted at this rate */
     int                    native;       /* ask for native DSD of a sender that knows the asking */
+    int                    others;       /* it knows of another receiver of the card; -1: it does not say */
     unsigned               replies;
     int                    status;       /* last told to the user; -1: nothing */
     /* Without --group the sender is asked which groups these are. */
@@ -934,6 +967,7 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     /* Native DSD is asked for of a sender that knows the asking; what
      * comes is made DoP on arrival, so that is the rate from here on. */
     a->req.native = a->native && r.knows;
+    a->others = r.knows ? r.others : -1;
     a->dsd_bytes = dsd_wire_is_bytes(r.dsd_bytes) ? r.dsd_bytes : 0;
     a->wire_rate = (int)r.rate_hz;
     a->rate_hz = a->dsd_bytes ? dsd_wire_dop_rate((int)r.rate_hz, a->dsd_bytes) : (int)r.rate_hz;
@@ -1192,6 +1226,12 @@ int main(int argc, char **argv)
     g_dac = dac;
     g_most = most;
     g_one_dac = one_dac;
+    if (g_settings && g_kept.dop >= 0) {
+        dsd_dop = g_kept.dop;
+        fprintf(stderr, "ravenna-rx: DSD goes to the DAC %s, as set from a sender's page (%s)\n",
+                dsd_dop ? "as DoP" : "in its own DSD format only", g_settings);
+    }
+    g_dop = dsd_dop;
     snprintf(g_room, sizeof(g_room), "%s", card_name(&from));
     if (g_settings) {
         const double kept = g_kept.offset_ms;
@@ -1276,6 +1316,7 @@ int main(int argc, char **argv)
     me.channels = most;
     me.given = from.speakers != NULL;
     me.native_dsd = takes_native;
+    me.dop = dsd_dop;
     from.native = takes_native;
     snprintf(me.sync, sizeof(me.sync), "%s", sync_clock ? "clock" : sync_resample ? "resample" : "none");
     if (g_settings) announce_settable(set_kept);
@@ -1545,7 +1586,20 @@ int main(int argc, char **argv)
         fprintf(stderr, "ravenna-rx: out of memory\n");
         return 1;
     }
-    const int correcting = path.asrc || path.dsd || sync_clock;
+    /* A receiver that resamples changes its way for DSD, and back: see
+     * "the way for DSD" where the DAC is opened. What it has of each: */
+    const int auto_dsd = path.asrc != NULL;
+    struct asrc *const asrc_kept = path.asrc;
+    struct dsd_sync *dsd_kept = path.dsd;
+    int direct = one_dac;      /* at the DAC's own speed, bit for bit: for good, or for this DSD */
+    int dop_now = dop;         /* what is played is DoP that is made anew */
+    int undecided = 0;         /* it waits to know whether it is alone */
+    int correcting = path.asrc || path.dsd || sync_clock;
+    if (auto_dsd) {
+        struct in_addr any;
+        any.s_addr = htonl(INADDR_ANY);
+        announce_hear(any);
+    }
     int clk_failed = 0;
     struct sync_servo servo;
     sync_servo_init(&servo, imx_pll_s ? IMXPLL_MAX_OFFSET * 1e6 : SYNC_MAX_PPM);
@@ -1632,8 +1686,7 @@ int main(int argc, char **argv)
     int said_rate = 0;
     int refused_dsd = 0;
     int want_dsd = 0;          /* what the stream is, as far as is known */
-    int mute = 0;              /* it is DSD, and this path would make it noise */
-    int said_mute = 0;
+    int mute = 0;              /* it is DSD, and the DAC would make noise of it */
     uint64_t pcm_frames = 0;   /* of PCM in a row while the DAC is open for DSD */
     uint64_t zero_frames = 0;  /* of zeros, likewise */
     uint64_t quiet = 0;        /* frames of silence in a row */
@@ -1675,6 +1728,15 @@ int main(int argc, char **argv)
         announce_state(rate_ok ? rate_hz : 0, rate_hz > 0 ? lost_frames * 1000u / (uint64_t)rate_hz : 0,
                        clock.source == RX_CLOCK_PTP ? "PTP" : clock.source == RX_CLOCK_SENDER ? "sender"
                        : clock.source == RX_CLOCK_ARRIVAL ? "arrival" : clock.source == RX_CLOCK_HOLD ? "PTP, held" : "");
+        {
+            /* A sender's page is to say what becomes of DSD, and why nothing is heard. */
+            const char *const does = undecided ? "" : mute ? "silent" : !path.dsd_out ? ""
+                                   : direct ? "bit" : path.dsd ? "made" : "";
+            if (strcmp(me.dsd, does) != 0) {
+                snprintf(me.dsd, sizeof(me.dsd), "%s", does);
+                announce_text(&me);
+            }
+        }
         if (mono_now_ns() - health_ns >= HEALTH_EVERY_NS) {
             health_ns = mono_now_ns();
             if (health_ns - late_since_ns >= HEALTH_LATE_NS) {
@@ -1694,7 +1756,7 @@ int main(int argc, char **argv)
             if (pcm) {
                 /* With a long buffer the end of what was before is still in
                  * it, and the sender's pause is long enough to hear it out. */
-                if (one_dac && primed && aligned && !start_ns) dac_drain(pcm);
+                if (direct && primed && aligned && !start_ns) dac_drain(pcm);
                 dac_drop(pcm);
                 dac_close(pcm);
                 pcm = NULL;
@@ -1707,18 +1769,57 @@ int main(int argc, char **argv)
             mute = 0;
             pcm_frames = zero_frames = quiet = 0;
             fix = 0;
-            if (one_dac && want_dsd) {
-                if (!dsd_dop) {
+            /* The way for DSD, of a receiver that resamples: alone with its
+             * card it plays the bits as they are, at the DAC's own speed, as
+             * --one-dac does; with others it makes them anew to stay in step
+             * with them (dsd_sync.h). PCM is resampled again. */
+            int alone = 0;
+            undecided = 0;
+            if (auto_dsd) {
+                const int heard_others = announce_others();
+                const int said = from.host && from.replies ? from.others : -1;
+                if (want_dsd && said != 1 && heard_others != 1) {
+                    alone = said == 0 || heard_others == 0;
+                    undecided = !alone && heard_others == -2;
+                }
+                direct = dop_now = 0;
+                path.asrc = asrc_kept;
+                path.dsd = NULL;
+                path.direct = path.dop = 0;
+            }
+            if ((one_dac || auto_dsd) && want_dsd) {
+                if (!dsd_dop && !undecided) {
                     pcm = dac_open_dsd(dac, dac_ch, rate_hz, latency_us, &buf_frames, &path.bytes,
                                        &path.little);
                     if (pcm) path.per = path.bytes / 2.0;
                 }
-                path.dsd_out = dsd_dop || pcm != NULL;
+                path.dsd_out = !undecided && (dsd_dop || pcm != NULL);
+                if (path.dsd_out && auto_dsd && !alone && !dsd_kept && !(dsd_kept = dsd_sync_create(channels))) {
+                    fprintf(stderr, "ravenna-rx: out of memory\n");
+                    rc = 1;
+                    break;
+                }
                 mute = !path.dsd_out;
-                if (mute)
+                if (undecided)
+                    fprintf(stderr, "ravenna-rx: the stream is DSD; silent for a moment, until it is known whether "
+                                    "another receiver plays %s too\n", me.card);
+                else if (mute)
                     fprintf(stderr, "ravenna-rx: the stream is DSD and %s has no DSD format for it; "
-                                    "silent. If it is known to take DoP, use --dsd dop\n", dac);
+                                    "silent. If it is known to take DoP, use --dsd dop or say so on a sender's page\n", dac);
+                else if (auto_dsd) {
+                    path.asrc = NULL;
+                    if (alone) {
+                        direct = path.direct = 1;
+                    } else {
+                        dop_now = path.dop = 1;
+                        path.dsd = dsd_kept;
+                    }
+                    fprintf(stderr, "ravenna-rx: the stream is DSD: %s\n",
+                            alone ? "played bit for bit at the DAC's own speed, since no other receiver plays this card"
+                                  : "made anew to keep step with other receivers (not the bits of the stream)");
+                }
             }
+            correcting = path.asrc || path.dsd || sync_clock;
             if (pcm) {
                 /* Open for native DSD already. */
             } else if (follow && dop && !dop_rate(rate_hz)) {
@@ -1729,7 +1830,12 @@ int main(int argc, char **argv)
                 rc = 1;
                 break;
             }
-            if (one_dac && pcm) {
+            if (auto_dsd && !direct && link_offset_ms != asked_ms) {
+                link_offset_ms = me.link_offset_ms = asked_ms;
+                link_ns = (int64_t)(link_offset_ms * 1.0e6);
+                announce_text(&me);
+            }
+            if (direct && pcm) {
                 /* A USB DAC's driver has room for 1 MB, which is less than
                  * was asked for at high rates. Nobody else has to wait as
                  * long, so stay in the middle of what there is. */
@@ -1745,7 +1851,8 @@ int main(int argc, char **argv)
             join_destroy(join);
             join = join_create(streams, channels / streams, rate_hz, hold_ns, (uint64_t)link_ns);
             conceal_destroy(mend);
-            mend = bridge && !dop ? conceal_create(streams, channels / streams, rate_hz) : NULL;
+            mend = bridge && !dop && !(auto_dsd && want_dsd)
+                 ? conceal_create(streams, channels / streams, rate_hz) : NULL;
             if (!join) {
                 fprintf(stderr, "ravenna-rx: out of memory\n");
                 rc = 1;
@@ -1913,7 +2020,7 @@ int main(int argc, char **argv)
                                     clk_name, imx_pll_s ? pll.err : "write failed");
                         clk_failed = cr < 0;
                     }
-                    if (fabs(servo.mean_err_s) > (one_dac ? ONE_REPRIME * link_offset_ms * 1e-3 : SYNC_REPRIME_S)) {
+                    if (fabs(servo.mean_err_s) > (direct ? ONE_REPRIME * link_offset_ms * 1e-3 : SYNC_REPRIME_S)) {
                         fprintf(stderr,
                                 "ravenna-rx: phase error %+.2f ms is too far "
                                 "to slew; restarting on the timeline\n",
@@ -1936,7 +2043,7 @@ int main(int argc, char **argv)
                                     mean * 1e6, vary * 1e6, servo.offset * 1e6,
                                     servo.locked && rms < SYNC_SERVO_LOCK_ERR_S ? "locked"
                                                                                 : "acquiring");
-                        } else if (one_dac) {
+                        } else if (direct) {
                             fprintf(stderr, "ravenna-rx: the DAC is %.2f ms %s\n",
                                     fabs(mean) * 1e3, mean > 0.0 ? "behind" : "ahead");
                         } else {
@@ -2052,7 +2159,7 @@ int main(int argc, char **argv)
             announce_packet(at_ns);
             last_rx_ns = mono_now_ns();
             if (rate_ok && lead) rx_clock_packet(&clock, pkt_ts, at_ns);
-            else if (one_dac) {
+            else if (one_dac || auto_dsd) {
                 const enum dop_content c = dop_look(payload, bytes / part, channels / streams);
                 if (bytes / part >= DOP_LOOK_FRAMES) want_dsd = c == DOP_DSD;
             }
@@ -2120,7 +2227,7 @@ int main(int argc, char **argv)
                         ? ": it left its course further than a crystal can, as when the network holds PTP's packets" : "");
             /* A small difference is slewed; without a way to correct it,
              * only a fresh start puts it right. */
-            if (said_clock && !correcting && !one_dac) restart = 1;
+            if (said_clock && !correcting && !direct) restart = 1;
             said_clock = 1;
             wire_count = 0;
             clock_changes = clock.changes;
@@ -2185,29 +2292,24 @@ int main(int argc, char **argv)
         if (present != all) {
             lost_frames += frames;
             mended_frames += mended;
-            if (dop && present) join_fill_dop(block, frames, streams, present);
+            if (dop_now && present) join_fill_dop(block, frames, streams, present);
         }
-        if (one_dac || path.asrc) {
+        if (undecided && announce_others() != -2) {
+            open_rate = rate_hz;
+            continue;
+        }
+        if (one_dac || auto_dsd) {
             const enum dop_content c = present ? dop_look(block, frames, channels) : DOP_UNKNOWN;
-            if (one_dac) {
-                pcm_frames = c == DOP_PCM && path.dsd_out ? pcm_frames + frames
-                           : c == DOP_UNKNOWN ? pcm_frames : 0;
-                if (present && frames >= DOP_LOOK_FRAMES)
-                    zero_frames = c == DOP_UNKNOWN && (path.dsd_out || mute) ? zero_frames + frames : 0;
-                if ((c == DOP_DSD && !path.dsd_out && !mute) || (c == DOP_PCM && mute) ||
-                    (double)pcm_frames > ONE_PCM_S * rate_hz ||
-                    (double)zero_frames > ONE_ZERO_S * rate_hz) {
-                    want_dsd = c == DOP_DSD;
-                    open_rate = rate_hz;
-                    continue;
-                }
-            } else if (c != DOP_UNKNOWN) {
-                mute = c == DOP_DSD;
-                if (mute && !said_mute) {
-                    said_mute = 1;
-                    fprintf(stderr, "ravenna-rx: the stream is DSD, which must not be resampled as PCM; "
-                                    "silent. Use --one-dac, or --dop\n");
-                }
+            pcm_frames = c == DOP_PCM && path.dsd_out ? pcm_frames + frames
+                       : c == DOP_UNKNOWN ? pcm_frames : 0;
+            if (present && frames >= DOP_LOOK_FRAMES)
+                zero_frames = c == DOP_UNKNOWN && (path.dsd_out || mute) ? zero_frames + frames : 0;
+            if ((c == DOP_DSD && !path.dsd_out && !mute) || (c == DOP_PCM && mute) ||
+                (double)pcm_frames > ONE_PCM_S * rate_hz ||
+                (double)zero_frames > ONE_ZERO_S * rate_hz) {
+                want_dsd = c == DOP_DSD;
+                open_rate = rate_hz;
+                continue;
             }
         }
         if (streams > 1 && join_active(join) != seen &&
@@ -2280,10 +2382,17 @@ int main(int argc, char **argv)
 
         /* Where it is silent nobody hears what is left out or put in. */
         int64_t add = 0;
-        if (one_dac && primed && aligned && !start_ns) {
+        if (direct && primed && aligned && !start_ns) {
             const int silent = (!present && !mended) || mute || is_quiet(&path, block, frames);
             const int fixing = fix != 0;
             quiet = silent ? quiet + frames : 0;
+            if (auto_dsd && (double)quiet > ONE_QUIET_S * rate_hz &&
+                ((from.host && from.others == 1) || announce_others() == 1)) {
+                /* Another receiver has come to this card: from the next sound on, in step with it. */
+                fprintf(stderr, "ravenna-rx: another receiver plays this card now\n");
+                open_rate = rate_hz;
+                continue;
+            }
             if (!silent) {
                 fix = 0;
             } else if (!fix && servo.valid && mono_now_ns() >= fix_ns &&
@@ -2430,8 +2539,8 @@ int main(int argc, char **argv)
     join_destroy(join);
     conceal_destroy(mend);
     free(block);
-    asrc_destroy(path.asrc);
-    dsd_sync_destroy(path.dsd);
+    asrc_destroy(asrc_kept);
+    dsd_sync_destroy(dsd_kept);
     if (imx_pll_s) {
         if (imxpll_restore(&pll) < 0)
             fprintf(stderr, "ravenna-rx: %s: %s; left off its nominal rate\n", clk_name, pll.err);

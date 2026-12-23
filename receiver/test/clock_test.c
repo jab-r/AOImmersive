@@ -369,6 +369,16 @@ static void test_messages(void)
     n = unicast_put_reply(b, &r);
     ok &= unicast_get_reply(b, n, &r2) == 0 && !r2.knows && r2.dsd_bytes == 0;
     check("a reply says that the sender knows, and what it sends", ok);
+    r.others = 1;
+    n = unicast_put_reply(b, &r);
+    ok = unicast_get_reply(b, n, &r2) == 0 && !r2.others;
+    r.knows = 1;
+    n = unicast_put_reply(b, &r);
+    ok &= unicast_get_reply(b, n, &r2) == 0 && r2.others && r2.dsd_bytes == 32;
+    r.others = 0;
+    n = unicast_put_reply(b, &r);
+    ok &= unicast_get_reply(b, n, &r2) == 0 && !r2.others && r2.dsd_bytes == 32;
+    check("and whether it knows of another receiver of the card", ok);
 }
 
 int main(void)

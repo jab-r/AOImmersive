@@ -113,6 +113,9 @@ int main(void)
     check("how it keeps step is said as true or false",
           SET(TO "\"one_dac\":true}", &desk) && m.one_dac == 1 && SET(TO "\"one_dac\": false}", &desk) && m.one_dac == 0
               && !SET(TO "\"one_dac\":1}", &desk));
+    check("and whether its DAC takes DoP likewise",
+          SET(TO "\"dop\":true}", &desk) && m.dop == 1 && m.one_dac == -1 && SET(TO "\"dop\":false}", &desk) && m.dop == 0
+              && !SET(TO "\"dop\":\"yes\"}", &desk) && SET(TO "\"one_dac\":true}", &desk) && m.dop == -1);
     check("asked to sound", SET(TO "\"identify\":true}", &desk) && m.identify && !SET(TO "\"identify\":false}", &desk));
     check("none of that for a whole room",
           !SET("{\"card\":\"desk\",\"room\":\"x\"}", &desk) && !SET("{\"card\":\"desk\",\"identify\":true}", &desk)
@@ -132,6 +135,12 @@ int main(void)
           strstr(line, "\"id\":\"00aa11bb22cc33dd\"") && strstr(line, "\"channels\":8") && strstr(line, "\"sync\":\"resample\"")
               && strstr(line, "\"label\":\"front\"") && strstr(line, "\"given\":true"));
     check("and nothing of native DSD unless it takes it", strstr(line, "native_dsd") == NULL);
+    check("and nothing of DSD while it plays", strstr(line, "\"dsd\"") == NULL);
+    snprintf(e.dsd, sizeof(e.dsd), "silent");
+    endpoint_put(line, &e);
+    check("a receiver says that it is silent for DSD", strstr(line, "\"dsd\":\"silent\"") != NULL);
+    check("one that listens to nobody cannot know whether it is alone", announce_others() == -1);
+    e.dsd[0] = 0;
     e.native_dsd = 1;
     endpoint_put(line, &e);
     check("a receiver says that it takes native DSD", strstr(line, "\"native_dsd\":true") != NULL);

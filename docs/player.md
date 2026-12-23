@@ -111,12 +111,17 @@ See "A receiver that is set up from a sender's page" and "A room of several rece
 - **Room** on a receiver moves it to another room or takes it out of its room.
   A receiver that joins others is given their buffer, and all of them are set to keep step with each other.
 - **bit for bit** is there for a receiver that is alone in its room: it then plays every sample as it is, at its DAC's own speed (`--one-dac`).
+- **DSD as DoP** says that the receiver's DAC takes DSD as DoP, for a DAC that has no DSD format of its own, as on a Mac.
+  The receiver keeps it and gives the DAC DoP when the music is DSD.
+  Nothing can find this out of a DAC, and one that does not take DoP plays it as noise: tick it only for a DAC whose maker says so, and the page asks before it does.
+  Without it such a DAC stays silent for DSD, and the receiver's line says why.
 - **Warnings** stand in red under a room of several receivers: a speaker that two of them play; a receiver that plays at its DAC's own speed, which drifts from the others; receivers with different buffers; and pairs of speakers on different boxes that do not both keep PTP time, which can be about 1 ms apart.
   The last is how a room of boxes on Wi-Fi is, and a reason to have the front speakers on one box or on a wire.
 - **Buffer** under a room sets how long its receivers hold the sound before they play it, for all of them at once: the same setting as **Buffer** beside **Plays to**, here for every room, also one that is not playing or not on this sender yet.
   It shows "differs" when the receivers of the room do not agree, and asks before it interrupts a room that is playing.
 - **How each receiver is doing** stands under it, and a dot before its name: filled while it plays without trouble, a red ring when something is amiss, red when it is bad, and empty while it waits for the sender.
-  In words it says what went wrong in the last ten minutes: audio that did not arrive and how much of it was bridged, a DAC that ran out of audio, a receiver that lost its place on the timeline or that keeps starting again (five times or more: a few are how it takes a new build, new settings or another sender of its room), packets that come within a quarter of the buffer's end, a PTP clock that is heard no more, and a DAC that is a millisecond or more from where it should be and not in step.
+  In words it says what went wrong in the last ten minutes: audio that did not arrive and how much of it was bridged, a DAC that ran out of audio, a receiver that lost its place on the timeline or that keeps starting again (five times or more: a few are how it takes a new build, new settings or another sender of its room), packets that come within a quarter of the buffer's end, a PTP clock that is heard no more, a receiver that is silent because the music is DSD and its DAC takes none, and a DAC that is a millisecond or more from where it should be and not in step.
+  It also says what a receiver does with DSD at the moment: played bit for bit, or made anew to keep step with the room's other receivers.
   Opened, it shows the figures: each count for the last ten minutes and since the receiver started, the latest that a packet came after its time against the buffer, how far the DAC is from its time and by how much that varies, and the correction for the DAC's crystal in ppm.
   The receiver says these itself, every two seconds; the page keeps ten minutes of them while it runs, and nothing after that.
   A receiver older than this says only how much audio was missing, and no more is shown for it.
