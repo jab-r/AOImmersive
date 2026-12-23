@@ -699,11 +699,14 @@ What is different there:
 - **No DSD format.**
   DoP is PCM as far as CoreAudio knows, so a Mac's receiver plays DSD only as DoP: with `--dsd dop`, or with **DSD as DoP** ticked for it on a sender's page.
   Without that it is silent while the music is DSD and says why, on the page too; see "A receiver that resamples changes its way for DSD".
-- **DoP on a Mac goes through the system's volume.**
-  macOS applies the output volume of a DAC that has no control of its own to the samples, and DoP with its level changed is noise at full scale, not quiet music.
-  So before DSD as DoP is switched on: the DAC's volume in macOS at its maximum, no other program playing into the DAC, and the first try with the amplifier down or the headphones off.
-  A DAC that does go into DSD may take no notice of the volume and play at full level.
-  Not tried with a DAC, and the receiver's own change of its way for DSD was not run on a Mac: on 2026-12-23 it was built here and its checks passed.
+- **DoP on a Mac goes through the system's volume, unless the DAC has its own.**
+  macOS applies the output volume of a DAC that has no control of its own to the samples, and DoP with its level changed is no longer DSD to the DAC: it plays as PCM, which is noise.
+  A DAC that offers macOS its own volume control gets the samples untouched and sets the level itself.
+  So before DSD as DoP is switched on for a DAC that is not known: its volume in macOS at the maximum, no other program playing into it, and the first try with the amplifier down or the headphones off.
+  A DAC in DSD may also take no notice of the volume and play at full level.
+- **Played on a Mac:** on 2026-12-23 a DSD64 file (DSF) from the Mac's page went to an iFi GO link 2 Max through the installed receiver, which was silent with the reason in its log until **DSD as DoP** was ticked on the page, and then played "bit for bit at the DAC's own speed".
+  The DAC's light showed DSD (cyan, where PCM is green) and the listener heard the music, with the Mac's volume for the DAC at about 30 percent, so this DAC sets the level itself.
+  Not tried: a DAC without a volume control of its own, DSD128 and above, a second receiver in the room, and the change back to PCM by ear.
 - **No `--sync clock`**, and `--rt-prio` asks for the highest priority an ordinary program gets instead of a fixed one.
 - When several programs listen on one port, macOS hands each of them every group; `ravenna-rx` leaves out what it did not ask for.
 - **A device that combines several outputs** (a Multi-Output Device of Audio MIDI Setup) plays only into those of its devices that are there.
