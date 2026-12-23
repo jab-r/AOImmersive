@@ -752,10 +752,26 @@ part wait_for_input(const options &o, const room_config &cfg, live_source &in,
                     std::vector<std::string> &room, playing &p, tx_platform &clk)
 {
     std::string told;
+    uint64_t quiet_ns = 0;     /* since when no program plays, with the input still open */
     while (!g_stop.load()) {
         live_format f;
         clk.poll();
-        if (!in.playing(f, 20)) continue;
+        if (!in.playing(f, 20)) {
+            /* The input is open, with frames held, after what was played
+             * changed between PCM and DSD. If the program stopped there,
+             * nothing follows: let go, or a sound card stays in that format
+             * and the next program cannot open it in another. */
+            if (in.held.empty()) continue;
+            const uint64_t now = host_now_ns();
+            if (!quiet_ns) quiet_ns = now;
+            if (now - quiet_ns < 200000000ull) continue;
+            in.close();
+            in.held.clear();
+            printf("ravenna-tx: input: the program stopped\n");
+            fflush(stdout);
+            continue;
+        }
+        quiet_ns = 0;
         track t{"input", {}};
         t.info.rate_hz = f.rate_hz;
         t.info.channels = f.channels;
