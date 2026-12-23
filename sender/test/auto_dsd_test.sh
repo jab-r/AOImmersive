@@ -113,6 +113,59 @@ play 88200 "--room autodsdtest" "--iface $iface --room autodsdtest"
 said rx.log 'made anew' "the one that asks"
 said rx2.log 'made anew' "the one that listens"
 
+echo "One that starts again in DSD, while the sender still knows of it, is not told of itself"
+parts=iiidiii
+"$rx/dop-tool" gen "$tmp/a.wav" "$rate" "$parts"
+rm -f "$tmp"/raw.* "$tmp"/*.log
+"$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+    --card autodsdtest --lead-in 3 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 &
+txp=$!
+sleep 1
+"$rx/ravenna-rx" --dac null --from "$from:5119" --group 239.69.250.1,239.69.250.2 2> "$tmp/rx0.log" &
+pid=$!
+sleep 2
+kill -9 $pid
+FAKE_DAC_OUT="$tmp/notes" FAKE_DAC_RAW="$tmp/raw" FAKE_DAC_DSD=88200 LD_PRELOAD="$rx/fake-dac.so" \
+    "$rx/ravenna-rx" --dac x --from "$from:5119" --group 239.69.250.1,239.69.250.2 2> "$tmp/rx.log" &
+pid=$!
+wait $txp || true
+sleep 1.5
+kill $pid 2>/dev/null || true
+wait $pid || true
+pid=
+said rx.log 'played bit for bit' "bit for bit"
+if grep -q 'made anew' "$tmp/rx.log"; then echo "  and never made anew: FAIL"; bad; else echo "  and never made anew: ok"; fi
+"$rx/dop-tool" check "$(ls -S "$tmp"/raw.* | head -1)" native "$parts" "$rate" 0 || bad
+
+echo "Two in a room, and one goes: the other plays bit for bit from the next silence"
+parts=zpziiidiiiiiiiiiiiiiiiiiiidiizp
+"$rx/dop-tool" gen "$tmp/a.wav" "$rate" "$parts"
+rm -f "$tmp"/raw.* "$tmp"/*.log
+FAKE_DAC_OUT="$tmp/notes" FAKE_DAC_RAW="$tmp/raw" FAKE_DAC_DSD=88200 LD_PRELOAD="$rx/fake-dac.so" \
+    "$rx/ravenna-rx" --dac x --iface "$iface" --room autodsdtest 2> "$tmp/rx.log" &
+pid=$!
+"$rx/ravenna-rx" --dac null --iface "$iface" --room autodsdtest 2> "$tmp/rx2.log" &
+pid2=$!
+sleep 0.5
+"$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+    --card autodsdtest --lead-in 6 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 &
+txp=$!
+sleep 12
+kill $pid2
+wait $pid2 || true
+pid2=
+wait $txp || true
+sleep 1.5
+kill $pid 2>/dev/null || true
+wait $pid || true
+pid=
+said rx.log 'made anew' "made anew while there were two"
+said rx.log 'no other receiver plays this card any more' "it says that the other is gone"
+if [ "$(grep -c 'played bit for bit' "$tmp/rx.log")" -eq 1 ]; then echo "  and plays bit for bit: ok"
+else echo "  and plays bit for bit: FAIL"; bad; fi
+whole rx.log
+parts=zpziiidiiiiizzzp
+
 echo "No room: it cannot know that it is alone, and makes it anew"
 play 88200 "--iface $iface --group 239.69.250.1,239.69.250.2"
 said rx.log 'made anew' "made anew"

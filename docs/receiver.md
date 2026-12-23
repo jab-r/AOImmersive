@@ -212,7 +212,8 @@ It is alone unless something says otherwise: the sender, in its replies to a rec
 A receiver with no room (only `--group`) cannot know, and makes the DSD anew.
 One that has just started is silent for up to five seconds of DSD until it knows.
 If a second receiver comes while it plays bit for bit, it changes at the next silence of two seconds; until then the two drift apart as two `--one-dac` receivers do.
-When the second one goes, it stays as it is until the stream next changes between PCM and DSD.
+When the second one goes, it plays bit for bit again from the next silence of half a second: three seconds after its sender stops telling it of another, and ten after the other's last announcement.
+A sender knows for up to three seconds of a receiver that stopped asking without a word, as one does that is killed or starts itself again, and would tell the one that starts in its place of it; so a receiver believes "another" from its sender only once that has been said for three and a half seconds, and is silent that long at the start of DSD at most.
 
 `--one-dac`, `--dop` and `--sync clock` or `none` are as they were: this is only for the receiver that resamples.
 

@@ -234,7 +234,18 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
      * play at its DAC's own speed: not if two are heard to play it, two ask
      * for it, or one listens to the streams. What is said to everyone does
      * not always arrive, so each of the three counts. */
-    r.others = listeners_.size() >= 2 || receivers_.size() >= 2 ||
+    size_t asking = 0;
+    {
+        /* Not one that said it is going, nor one that has stopped asking and
+         * is not yet forgotten: a receiver that starts again asks from another
+         * port, and would be told of itself. */
+        const std::lock_guard<std::mutex> g(lock_);
+        for (const receiver &x : receivers_)
+            if (same(x.addr, from) || at_ns - x.seen_ns < ASKS_NS) asking++;
+        if (std::none_of(receivers_.begin(), receivers_.end(), [&](const receiver &x) { return same(x.addr, from); }))
+            asking++;
+    }
+    r.others = listeners_.size() >= 2 || asking >= 2 ||
                std::any_of(listeners_.begin(), listeners_.end(), [](const listener &l) { return !l.asks; });
     r.rate_hz = (uint32_t)(r.dsd_bytes ? dsd_wire_rate(rate) : rate);
     r.t1_ns = q.t1_ns;

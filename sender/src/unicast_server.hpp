@@ -72,6 +72,7 @@ private:
         uint64_t seen_ns;
     };
     static constexpr uint64_t LISTENER_GONE_NS = 10000000000ull;
+    static constexpr uint64_t ASKS_NS = 8 * UNICAST_ASK_NS;   /* no request for this long: it does not ask now */
 
     void run();
     void answer(const uint8_t *msg, size_t len, const sockaddr_in &from, uint64_t at_ns);
