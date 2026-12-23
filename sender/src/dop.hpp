@@ -14,22 +14,36 @@ constexpr int DOP_LOOK = 16;       /* frames that are enough to tell */
 enum class content { UNKNOWN, PCM, DSD };
 
 /* What interleaved frames are. Silence and less than DOP_LOOK frames do not
- * tell. A channel may be silent beside others with DSD. */
+ * tell. A channel may be silent beside others with DSD.
+ *
+ * DoP is known by its marker bytes: every sample that is not zero has 0x05
+ * or 0xFA on top, and they come in turn. The turn may break now and then:
+ * where one track ends and the next begins the markers start again, and a
+ * sound card that lost frames skips some. Zeros may stand before, between
+ * and after. So a channel is DSD when it has DOP_LOOK / 2 marked samples or
+ * more and the turn breaks in at most one of eight of them; it is PCM when a
+ * sample that is not zero has another byte on top, or the markers do not
+ * come in turn (a steady level can have 0x05 on top of every sample). */
 inline content dop_look(const uint8_t *p, long frames, int channels)
 {
     if (frames < DOP_LOOK) return content::UNKNOWN;
     bool dsd = false;
     for (int c = 0; c < channels; c++) {
         const uint8_t *s = p + c * 3;
-        bool zero = true, marked = s[0] == 0x05 || s[0] == 0xFA;
-        uint8_t want = s[0];
+        long marked = 0, breaks = 0;
+        uint8_t last = 0;
         for (long i = 0; i < frames; i++, s += channels * 3) {
-            zero = zero && !(s[0] | s[1] | s[2]);
-            marked = marked && s[0] == want;
-            want ^= 0xFF;
-            if (!zero && !marked) return content::PCM;
+            if (!(s[0] | s[1] | s[2])) {
+                last = 0;      /* after zeros either marker may come */
+                continue;
+            }
+            if (s[0] != 0x05 && s[0] != 0xFA) return content::PCM;
+            if (s[0] == last) breaks++;
+            last = s[0];
+            marked++;
         }
-        dsd = dsd || marked;
+        if (breaks * 8 > marked) return content::PCM;
+        dsd = dsd || marked >= DOP_LOOK / 2;
     }
     return dsd ? content::DSD : content::UNKNOWN;
 }
