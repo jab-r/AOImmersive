@@ -153,6 +153,7 @@ int main()
     here.name[sizeof(here.name) - 1] = here.dac[sizeof(here.dac) - 1] = here.card[sizeof(here.card) - 1] = 0;
     here.speakers[sizeof(here.speakers) - 1] = here.groups[sizeof(here.groups) - 1] = 0;
     here.sender[sizeof(here.sender) - 1] = here.clock[sizeof(here.clock) - 1] = 0;
+    here.id[sizeof(here.id) - 1] = here.sync[sizeof(here.sync) - 1] = here.label[sizeof(here.label) - 1] = 0;
     here.receiving = here.rate_hz = 0;
     check("the longest fits a packet", endpoint_put(line, &here) <= DISCOVER_MAX && line[strlen(line) - 1] == '}');
 

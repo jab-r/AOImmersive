@@ -184,7 +184,10 @@ std::string sdp_text(const sdp_stream &s)
     const std::string ref = "a=ts-refclk:ptp=IEEE1588-2008:" + std::string(gm) + ":" + domain + "\r\n";
     /* The RTP timestamp of a sample is its count since the PTP epoch. */
     const std::string media_clock = "a=mediaclk:direct=0\r\n";
-    const std::string pt = std::to_string(s.payload_type);
+    /* Native DSD is named by its rate, as Merging's driver names it up to
+     * DSD256, and has a payload type of its own. */
+    const std::string pt = std::to_string(s.dsd_bytes ? s.dsd_payload_type : s.payload_type);
+    const std::string coding = s.dsd_bytes ? "DSD" + std::to_string(64 * s.dsd_bytes) : "L24";
 
     snprintf(num, sizeof(num), "%llu %u", (unsigned long long)s.id, s.version);
     std::string t = "v=0\r\no=- " + std::string(num) + " IN IP4 " + ip(s.origin) + "\r\n"
@@ -195,7 +198,7 @@ std::string sdp_text(const sdp_stream &s)
         const std::string group = ip(copy ? s.group2 : s.group);
         t += "m=audio " + std::to_string(s.port) + " RTP/AVP " + pt + "\r\n"
            + "c=IN IP4 " + group + "/" + std::to_string(std::max(s.ttl, 1)) + "\r\n"
-           + "a=rtpmap:" + pt + " L24/" + std::to_string(s.rate_hz) + "/1\r\n"
+           + "a=rtpmap:" + pt + " " + coding + "/" + std::to_string(s.rate_hz) + "/1\r\n"
            + "a=source-filter: incl IN IP4 " + group + " " + ip(copy ? s.origin2 : s.origin) + "\r\n"
            + clock + "a=sync-time:0\r\n" + ref + media_clock
            + "a=recvonly\r\n"
@@ -247,6 +250,7 @@ bool announcer::start(const tx_session &s, int frames, int port, const std::stri
         st.copies = s.copies;
         st.port = s.port;
         st.payload_type = s.payload_type;
+        st.dsd_payload_type = s.dsd_payload_type;
         st.ttl = s.ttl;
         st.rate_hz = s.rate_hz;
         st.frames = frames;
@@ -311,14 +315,16 @@ void announcer::stop()
     listen_fd_ = -1;
 }
 
-void announcer::rate_changed(int rate_hz, int frames)
+void announcer::rate_changed(int rate_hz, int frames, int dsd_bytes)
 {
     {
         std::lock_guard<std::mutex> g(lock_);
-        if (streams_.empty() || (streams_[0].rate_hz == rate_hz && streams_[0].frames == frames)) return;
+        if (streams_.empty() || (streams_[0].rate_hz == rate_hz && streams_[0].frames == frames
+                                 && streams_[0].dsd_bytes == dsd_bytes)) return;
         for (sdp_stream &s : streams_) {
             s.rate_hz = rate_hz;
             s.frames = frames;
+            s.dsd_bytes = dsd_bytes;
             s.version++;
         }
     }

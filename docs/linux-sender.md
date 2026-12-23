@@ -202,10 +202,35 @@ It does the same with DSD, as DoP and in a DSD format, up to DSD1024.
 #### DSD
 
 A program can play DSD to the card, as DoP or in one of ALSA's DSD formats.
-The streams carry it as DoP, bit for bit, at any rate up to DSD2048.
+A sound file that holds DoP is DSD as well, and is treated the same.
+It is sent bit for bit, at any rate up to DSD2048, in one of two forms:
+
+- **As it is (native).**
+  The stream counts frames at 352.8 kHz whatever the DSD rate (384 kHz for DSD of the 48 kHz family), and a frame has 1 byte of each channel for DSD64, 2 for DSD128, 4 for DSD256 and so on to 32 for DSD2048.
+  The bytes are in the order of time, the oldest bit first, under a payload type of their own (`--dsd-payload-type`, 99 unless said otherwise).
+  Up to DSD256 this is meant to be what Merging's driver for Linux sends: it was read from that driver's source, and has not been tried against Merging equipment or anyone else's.
+- **As DoP**, in the 24-bit samples of an ordinary stream at one sixteenth of the DSD rate.
+  It takes half as much again on the network.
+
+`--dsd-wire` says which:
+
+| `--dsd-wire` | A receiver with a copy of its own (`--from`, Wi-Fi) | The streams |
+|---|---|---|
+| `auto` (default) | native if it says it takes it, else DoP | native while every receiver heard listening to them says it takes it; DoP if one does not, or none is heard |
+| `native` | the same | native |
+| `dop` | DoP | DoP |
+
+The sender's log says which the streams have, and when that changes.
+The sender hears the receivers of its room only with `--unicast`, which a card's service has.
+A receiver that is given the streams' addresses by hand (`--group`) is not heard as one of the room, and does not count.
+In the streams it goes to native only where a stream starts or in the silence before the music, and back to DoP at once when a receiver turns up that does not take it.
 
 - **Receivers** must be `ravenna-rx --one-dac`, or run with `--dop`; see [`receiver.md`](receiver.md).
   Others, also other makers', may play DoP as noise.
+- **Receivers from before native DSD** take every packet for PCM, which native DSD would make full-scale noise.
+  They drop a packet whose length is not a multiple of three bytes for each channel, so a packet of native DSD always has a power of two of bytes for each channel: such a receiver is silent, and not loud.
+  With `auto` it gets DoP and plays.
+- **The network** sets the limit that the format does not: a channel of DSD256 is 11 Mbit/s as it is, and one of DSD2048 is 90 Mbit/s in 22000 packets a second, so sixteen of those do not fit a gigabit link.
 - **Nothing can be changed on the way.**
   Correction, folding and levels refuse DSD, and the log says so; folding is what happens to a speaker the room lacks, with or without a room file.
   Have the program do the correction before it makes the DSD: HQPlayer has its own room correction for that.

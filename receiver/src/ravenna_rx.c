@@ -19,6 +19,10 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * With --sync none the samples are passed through untouched, for a DAC
  * whose clock is itself steered from PTP.
  *
+ * DSD comes as DoP in the L24, or as it is under a payload type of its own
+ * (dsd_wire.h). That is made DoP where the packet arrives, at DoP's rate and
+ * with DoP's timestamps, and all that follows knows DoP only.
+ *
  * With --one-dac they are too, for a DAC that has no other to stay in step
  * with: it runs at its own speed, half a second of buffer takes up the
  * difference, and that is put right whenever there is silence. DSD, as DoP
@@ -33,6 +37,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "clock_si5345.h"
 #include "dac_pos.h"
 #include "dsd_sync.h"
+#include "dsd_wire.h"
 #include "conceal.h"
 #include "copies.h"
 #include "dac.h"
@@ -71,6 +76,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define MAX_CHANNELS          64
 #define DEFAULT_PORT          5004
 #define DEFAULT_RATE_HZ       48000
+#define DEFAULT_DSD_PT        99              /* the payload type of native DSD; see dsd_wire.h */
 #define DEFAULT_CHANNELS      1
 #define DEFAULT_LINK_OFFSET_MS 5.0
 #define DEFAULT_LATENCY_US    10000
@@ -481,6 +487,14 @@ static void usage(const char *prog)
         "  --dsd MODE           (--one-dac) native (default): in the DAC's own DSD\n"
         "                       format; silence if it has none. dop: as DoP. Only\n"
         "                       for a DAC known to take it; others play noise\n"
+        "  --dsd-payload-type N the RTP payload type that says a packet holds DSD as\n"
+        "                       it is, not as DoP (default %d); such packets are\n"
+        "                       made DoP on arrival, and --one-dac, --dop and --dsd\n"
+        "                       apply as to DoP\n"
+        "  --dsd-wire dop       say that DSD is taken as DoP only, for a sender that\n"
+        "                       would send it as it is\n"
+        "  --payload-type N     take only packets of this payload type, and those\n"
+        "                       of --dsd-payload-type (default: any)\n"
         "  --iface2 IF          a second network, for the copies of the streams that\n"
         "                       a sender with --redundant makes (SMPTE ST 2022-7):\n"
         "                       what is lost on one way is taken from the other.\n"
@@ -495,7 +509,7 @@ static void usage(const char *prog)
         "  --single             do not look for copies\n"
         "  --rt-prio N          run SCHED_FIFO at priority N, 1..99 (default off)\n"
         "  --help\n",
-        ONE_LINK_OFFSET_MS, SKEW_MS);
+        ONE_LINK_OFFSET_MS, DEFAULT_DSD_PT, SKEW_MS);
 }
 
 /* Everything between a received packet and the DAC. Exactly one of these is
@@ -713,7 +727,10 @@ struct asking {
     struct unicast_request req;
     uint64_t               next_ns;      /* next request */
     uint64_t               heard_ns;     /* last reply, or last time we looked the name up */
-    int                    rate_hz;      /* the sender's; 0: not heard from */
+    int                    rate_hz;      /* the sender's; 0: not heard from. Of DSD, that of the DoP it is made */
+    int                    dsd_bytes;    /* it sends native DSD with so many bytes in a frame (dsd_wire.h); 0: L24 */
+    int                    wire_rate;    /* ... whose frames are counted at this rate */
+    int                    native;       /* ask for native DSD of a sender that knows the asking */
     unsigned               replies;
     int                    status;       /* last told to the user; -1: nothing */
     /* Without --group the sender is asked which groups these are. */
@@ -914,7 +931,12 @@ static int heard(struct asking *a, struct rx_clock *clock, const uint8_t *buf, s
     a->req.cookie = r.cookie;
     a->heard_ns = at_ns;
     a->lost = 0;
-    a->rate_hz = (int)r.rate_hz;
+    /* Native DSD is asked for of a sender that knows the asking; what
+     * comes is made DoP on arrival, so that is the rate from here on. */
+    a->req.native = a->native && r.knows;
+    a->dsd_bytes = dsd_wire_is_bytes(r.dsd_bytes) ? r.dsd_bytes : 0;
+    a->wire_rate = (int)r.rate_hz;
+    a->rate_hz = a->dsd_bytes ? dsd_wire_dop_rate((int)r.rate_hz, a->dsd_bytes) : (int)r.rate_hz;
     a->replies++;
     if ((int)r.status != a->status) {
         a->status = (int)r.status;
@@ -991,6 +1013,8 @@ int main(int argc, char **argv)
     double skew_ms = 0.0;      /* 0: not given */
     int single = 0;
     int asking = 0;            /* --asking: see NOT_HERE_NS */
+    int dsd_pt = DEFAULT_DSD_PT, only_pt = 0;
+    int takes_native = 1;
 
     static const struct option opts[] = {
         { "iface",          required_argument, 0, 'i' },
@@ -1019,6 +1043,9 @@ int main(int argc, char **argv)
         { "single",         no_argument,       0, 1017 },
         { "no-conceal",     no_argument,       0, 1019 },
         { "settings",       required_argument, 0, 1020 },
+        { "dsd-payload-type", required_argument, 0, 1021 },
+        { "payload-type",   required_argument, 0, 1022 },
+        { "dsd-wire",       required_argument, 0, 1023 },
         { "asking",         no_argument,       0, 1018 },    /* by itself: see NOT_HERE_NS */
         { "help",           no_argument,       0, 'h' },
         { 0, 0, 0, 0 }
@@ -1067,6 +1094,15 @@ int main(int argc, char **argv)
         case 1012: from.find.card = optarg; break;
         case 1013: from.speakers = optarg; break;
         case 1018: asking = 1; break;
+        case 1021: dsd_pt = atoi(optarg); break;
+        case 1022: only_pt = atoi(optarg); break;
+        case 1023:
+            if (strcmp(optarg, "dop") != 0 && strcmp(optarg, "native") != 0) {
+                fprintf(stderr, "ravenna-rx: --dsd-wire must be dop or native\n");
+                return 2;
+            }
+            takes_native = strcmp(optarg, "native") == 0;
+            break;
         case 1014: iface2 = optarg; break;
         case 1015: group2_s = optarg; break;
         case 1016: skew_ms = atof(optarg); break;
@@ -1239,6 +1275,8 @@ int main(int argc, char **argv)
     endpoint_id(me.id, dac);
     me.channels = most;
     me.given = from.speakers != NULL;
+    me.native_dsd = takes_native;
+    from.native = takes_native;
     snprintf(me.sync, sizeof(me.sync), "%s", sync_clock ? "clock" : sync_resample ? "resample" : "none");
     if (g_settings) announce_settable(set_kept);
     if (announce_start(&me) != 0) perror("ravenna-rx: cannot say that it is here (continuing)");
@@ -1329,6 +1367,10 @@ int main(int argc, char **argv)
     }
     if (port < 1 || port > 65535) {
         fprintf(stderr, "ravenna-rx: --port must be 1..65535\n");
+        return 2;
+    }
+    if (dsd_pt < 0 || dsd_pt > 127 || only_pt < 0 || only_pt > 127 || dsd_pt == only_pt) {
+        fprintf(stderr, "ravenna-rx: --payload-type and --dsd-payload-type must be 0..127, and not the same\n");
         return 2;
     }
     if (!(link_offset_ms >= 0.25 && link_offset_ms <= 1000.0)) {
@@ -1599,8 +1641,17 @@ int main(int argc, char **argv)
     uint64_t fix_ns = 0;       /* not before */
     const double asked_ms = link_offset_ms;
     unsigned replies0 = 0;     /* before the last jump */
+    /* Native DSD (dsd_wire.h). Without --from nothing says how many bytes
+     * of a channel a frame has; two packets in a row do: the bytes of the
+     * first for each channel, by the frames to the second. Three is L24
+     * after all, under that payload type. */
+    struct wire_seen { int have; uint16_t seq; uint32_t ts; size_t bytes; } *wire_last =
+        calloc((size_t)streams, sizeof(*wire_last));
+    int wire_bytes = 0;        /* 0: not known yet */
+    uint64_t wire_count = 0;   /* see dsd_wire_dop_ts() */
+    static uint8_t wire_dop[RX_BUF_BYTES / 2 * 3 + 3];
     struct rate_find *finds = calloc((size_t)streams, sizeof(*finds));
-    if (!finds) {
+    if (!finds || !wire_last) {
         fprintf(stderr, "ravenna-rx: out of memory\n");
         return 1;
     }
@@ -1711,6 +1762,7 @@ int main(int argc, char **argv)
             dac_pos_init(&pos);
             clock.rate_hz = rate_hz;
             rx_clock_stream_jumped(&clock);
+            wire_count = 0;
             memset(finds, 0, sizeof(*finds) * (size_t)streams);
             primed = aligned = restart = said_flight = 0;
             jump = 0;
@@ -1922,10 +1974,54 @@ int main(int argc, char **argv)
             uint16_t seq;
             uint32_t ssrc, pkt_ts;
             uint8_t *payload = buf + RTP_HDR_LEN;
-            const size_t bytes = (size_t)n > RTP_HDR_LEN ? (size_t)n - RTP_HDR_LEN : 0;
-            if (bytes == 0 || bytes % part != 0 ||
-                rtp_hdr_parse((const struct rtp_hdr *)buf, &pt, &seq, &pkt_ts,
-                              &ssrc) < 0) {
+            size_t bytes = (size_t)n > RTP_HDR_LEN ? (size_t)n - RTP_HDR_LEN : 0;
+            if (bytes == 0 || rtp_hdr_parse((const struct rtp_hdr *)buf, &pt, &seq, &pkt_ts, &ssrc) < 0
+                || (only_pt && pt != only_pt && pt != dsd_pt)) {
+                dropped++;
+                continue;
+            }
+            if (pt == dsd_pt) {
+                const int each = channels / streams;
+                int w = from.host ? from.dsd_bytes : wire_bytes;
+                if (!from.host && !second) {
+                    int i = 0;
+                    while (i < streams - 1 && sk.group[i].s_addr != to.s_addr) i++;
+                    struct wire_seen *const l = &wire_last[i];
+                    const uint32_t step = pkt_ts - l->ts;
+                    if (l->have && seq == (uint16_t)(l->seq + 1) && step > 0 && step < 65536
+                        && l->bytes % ((size_t)each * step) == 0) {
+                        const int found = (int)(l->bytes / (size_t)each / step);
+                        if ((found == 3 || dsd_wire_is_bytes(found)) && found != wire_bytes) {
+                            w = wire_bytes = found;
+                            wire_count = 0;
+                        }
+                    }
+                    *l = (struct wire_seen){ 1, seq, pkt_ts, bytes };
+                }
+                if (w == 0) continue;          /* not known yet, or the sender says it sends none */
+                if (w != 3) {
+                    /* With one byte in a frame the timestamp is halved, and
+                     * the time of day says which half of its range that is in. */
+                    uint64_t near = 0;
+                    if (w == 1 && wire_count == 0) {
+                        const uint64_t ns = rx_clock_ready(&clock) ? play_now_ns(&clock) : tai_now_ns();
+                        const uint64_t hz = (uint64_t)(from.host ? from.wire_rate
+                                                       : rate_ok && dsd_wire_bytes(rate_hz) ? dsd_wire_rate(rate_hz) : 352800);
+                        near = ns / 1000000000ull * hz + ns % 1000000000ull * hz / 1000000000ull;
+                    }
+                    const uint32_t ts = dsd_wire_dop_ts(pkt_ts, w, &wire_count, near);
+                    const size_t frames = bytes <= RX_BUF_BYTES ? dsd_wire_to_dop(payload, bytes, from.host ? channels : each,
+                                                                                  w, ts, wire_dop) : 0;
+                    if (frames == 0) {
+                        dropped++;
+                        continue;
+                    }
+                    payload = wire_dop;
+                    bytes = frames * 3 * (size_t)(from.host ? channels : each);
+                    pkt_ts = ts;
+                }
+            }
+            if (bytes % part != 0) {
                 dropped++;
                 continue;
             }
@@ -1993,6 +2089,7 @@ int main(int argc, char **argv)
                                         "jumped; restarting\n");
                     restart = 1;
                     rx_clock_stream_jumped(&clock);
+                    wire_count = 0;
                     if (follow) {          /* it may have another rate now */
                         rate_ok = 0;
                         replies0 = from.replies;
@@ -2025,6 +2122,7 @@ int main(int argc, char **argv)
              * only a fresh start puts it right. */
             if (said_clock && !correcting && !one_dac) restart = 1;
             said_clock = 1;
+            wire_count = 0;
             clock_changes = clock.changes;
             sync_last_ns = 0;
         }
@@ -2107,7 +2205,7 @@ int main(int argc, char **argv)
                 mute = c == DOP_DSD;
                 if (mute && !said_mute) {
                     said_mute = 1;
-                    fprintf(stderr, "ravenna-rx: the stream is DSD as DoP, which must not be resampled; "
+                    fprintf(stderr, "ravenna-rx: the stream is DSD, which must not be resampled as PCM; "
                                     "silent. Use --one-dac, or --dop\n");
                 }
             }
@@ -2328,6 +2426,7 @@ int main(int argc, char **argv)
     announce_stop();
     close(sk.fd);
     free(finds);
+    free(wire_last);
     join_destroy(join);
     conceal_destroy(mend);
     free(block);

@@ -190,6 +190,23 @@ With `--one-dac` it is bit for bit too, and the drift is put right in silence; s
 
 Without `--dop` or `--one-dac`, a receiver that resamples recognises DoP and stays silent, because resampled DoP is noise.
 
+### DSD in the packets
+
+A sender has DSD in its packets as DoP, or as it is ("native"): frames counted at 352.8 kHz with 1 to 32 bytes of each channel, under a payload type of its own; see "DSD" in [`linux-sender.md`](linux-sender.md).
+The receiver takes both.
+A packet of native DSD is made DoP where it arrives, with the same bits, and from there on everything on this page applies as it does to DoP: `--one-dac` gives the DAC its own DSD format or, with `--dsd dop`, DoP; `--dop` regenerates or passes it on.
+
+- **Which packets are native DSD** is said by their payload type: 99, or `--dsd-payload-type`.
+  With `--from` the sender says how many bytes a frame has.
+  Without it two packets in a row do: the bytes of the first for each channel, divided by the frames to the second.
+- **Asking for it.**
+  A receiver says in what it announces of itself, and with `--from` in its requests, that it takes native DSD, and a sender with `--dsd-wire auto` goes by that.
+  `--dsd-wire dop` has it say that it takes DoP only.
+- **`--payload-type N`** has it take only packets of that type and of the one for DSD.
+  Without it every other type is taken for L24, as before, since senders differ in the number they use.
+- **With one byte in a frame** (DSD64) a timestamp of the stream is twice that of the DoP, so its 32 bits leave one bit of the DoP's open.
+  The receiver settles it by the time of day, to within 1.7 hours, and counts on from there.
+
 ### One DAC, bit for bit (`--one-dac`)
 
 A single DAC, stereo or multichannel, has nobody to be in phase with.
@@ -207,10 +224,11 @@ sudo ravenna-rx --iface eth0 --dac plughw:CARD=Audio,DEV=0 --group 239.69.1.10,2
   If the DAC is then more than 1 ms off, that much silence is left out or put in.
   The log says so each time.
 - **PCM and DSD** are told apart by the DoP markers, also when one follows the other at the same rate.
+  DSD that comes as it is in the packets has been made DoP by then; see "DSD in the packets".
 - **DSD** goes to the DAC in a DSD format of its own (`DSD_U32`, `DSD_U16` or `DSD_U8`), so it cannot be mistaken for PCM.
   `plughw:` is taken as `hw:` for this, because ALSA's plugins do not know DSD.
 - **Rates:** whatever the DAC and the network take.
-  The stream's DoP needs about 8.5 Mbit/s for two channels of DSD64, and twice that for each step up.
+  The stream's DoP needs about 8.5 Mbit/s for two channels of DSD64, and twice that for each step up; DSD as it is in the packets needs two thirds of that.
   The limit in the code is DSD2048.
 
 Several DACs, for example one for each speaker of a room, drift apart this way and need `--sync resample` or `--sync clock`.
@@ -220,6 +238,8 @@ For DSD, connect a USB DAC that the Linux kernel knows to have a DSD format; `ca
 
 `make -C sender check-receiver` sends PCM, DSD64, DSD256 and DSD512 to a pretend DAC, with a clock 1000 ppm off for the first two.
 On 2026-12-17 every bit arrived, and the drift was corrected only in the silences.
+Since 2026-12-23 it also sends DSD64, DSD128, DSD256, DSD512 and DSD64 of the 48 kHz family as it is in the packets, in the streams and to a receiver with a copy of its own, and a room with a receiver that takes that and one that does not: every bit arrived there too.
+Native DSD has not been played to a real DAC, nor been sent to or taken from another maker's equipment.
 The same day an iFi USB DAC on a Celeron J3455 played DSD silence at DSD64, DSD128 and DSD256 in its own DSD format, with the receiver using 20 to 30 % of one core.
 HQPlayer Embedded 6.1 has also played music to it as DSD256, and one listener heard nothing wrong.
 DSD512 has only been tested with the pretend DAC.

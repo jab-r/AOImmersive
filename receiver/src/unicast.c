@@ -16,6 +16,10 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define REQUEST_LEN  (HEAD + 16)
 #define REPLY_LEN    (HEAD + 40)
 #define CARD_LEN     (HEAD + 4 + UNICAST_NAME)
+#define BYE          1     /* a request's first byte of detail */
+#define NATIVE       2
+#define KNOWS        0x80  /* a reply's second: the sender knows NATIVE, */
+#define DSD_BYTES    0x3F  /* ... and what it sends */
 
 static uint8_t *put(uint8_t *p, uint64_t v, int n)
 {
@@ -47,7 +51,7 @@ static int is(const uint8_t *p, size_t len, int type, size_t want)
 
 size_t unicast_put_request(uint8_t out[UNICAST_MAX_MSG], const struct unicast_request *r)
 {
-    uint8_t *p = head(out, REQUEST, r->bye != 0, r->channels);
+    uint8_t *p = head(out, REQUEST, (r->bye ? BYE : 0) | (r->native ? NATIVE : 0), r->channels);
     p = put(p, r->seq, 4);
     p = put(p, r->cookie, 4);
     p = put(p, r->t1_ns, 8);
@@ -59,7 +63,8 @@ int unicast_get_request(const uint8_t *p, size_t len, struct unicast_request *r)
 {
     if (!is(p, len, REQUEST, REQUEST_LEN)) return -1;
     memset(r, 0, sizeof(*r));
-    r->bye = p[6];
+    r->bye = (p[6] & BYE) != 0;
+    r->native = (p[6] & NATIVE) != 0;
     r->channels = p[7];
     if (r->channels < 1 || r->channels > UNICAST_MAX_CH
         || len != REQUEST_LEN + 4u * (size_t)r->channels) return -1;
@@ -73,7 +78,7 @@ int unicast_get_request(const uint8_t *p, size_t len, struct unicast_request *r)
 
 size_t unicast_put_reply(uint8_t out[UNICAST_MAX_MSG], const struct unicast_reply *r)
 {
-    uint8_t *p = head(out, REPLY, (int)r->status, 0);
+    uint8_t *p = head(out, REPLY, (int)r->status, (r->knows ? KNOWS : 0) | (r->dsd_bytes & DSD_BYTES));
     p = put(p, r->seq, 4);
     p = put(p, r->cookie, 4);
     p = put(p, r->epoch, 4);
@@ -90,6 +95,8 @@ int unicast_get_reply(const uint8_t *p, size_t len, struct unicast_reply *r)
     memset(r, 0, sizeof(*r));
     if (p[6] > UNICAST_FULL) return -1;
     r->status = (enum unicast_status)p[6];
+    r->knows = (p[7] & KNOWS) != 0;
+    r->dsd_bytes = r->knows ? p[7] & DSD_BYTES : 0;
     p += HEAD;
     r->seq = (uint32_t)get(&p, 4);
     r->cookie = (uint32_t)get(&p, 4);

@@ -23,6 +23,7 @@ struct audio_info {
     int      bits;
     uint32_t mask;      /* WAVEFORMATEXTENSIBLE speaker mask, 0 if unknown */
     uint64_t frames;    /* 0 if the file does not say (FLAC) */
+    int      dsd;       /* the samples are DoP made of a DSD file: rate_hz is 1/16 of its rate, bits 24 */
 };
 
 struct audio_file;

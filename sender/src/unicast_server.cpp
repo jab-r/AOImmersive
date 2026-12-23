@@ -5,6 +5,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "unicast_server.hpp"
 
 #include "discover.h"
+#include "dsd_wire.h"
 #include "host_time.h"
 #include "rtp.h"
 
@@ -92,11 +93,40 @@ void unicast_server::stop()
     fd_ = find_fd_ = -1;
 }
 
-void unicast_server::set_rate(int rate_hz, int frames)
+void unicast_server::set_dsd(int payload_type, bool allowed)
+{
+    dsd_payload_type_ = (uint8_t)payload_type;
+    native_ok_ = allowed;
+}
+
+void unicast_server::set_rate(int rate_hz, int frames, int dsd_bytes)
 {
     const std::lock_guard<std::mutex> g(lock_);
     frames_ = frames;
     rate_hz_ = rate_hz;
+    dsd_bytes_ = dsd_bytes;
+}
+
+/* A receiver says what it is: of those that listen to this card's streams,
+ * whether they take native DSD. One that asks for a copy of its own says in
+ * its requests what it takes. */
+void unicast_server::hear(const uint8_t *msg, size_t len, uint64_t now_ns)
+{
+    endpoint e;
+    if (len > 0 && endpoint_get(reinterpret_cast<const char *>(msg), len, &e)) {
+        const auto it = std::find_if(listeners_.begin(), listeners_.end(),
+                                     [&](const listener &l) { return l.id == e.id; });
+        const bool ours = card_.name[0] && strcmp(e.card, card_.name) == 0 && !e.sender[0];
+        if (ours && it != listeners_.end()) *it = {e.id, e.native_dsd != 0, now_ns};
+        else if (ours && listeners_.size() < 256) listeners_.push_back({e.id, e.native_dsd != 0, now_ns});
+        else if (!ours && it != listeners_.end()) listeners_.erase(it);
+    }
+    bool all = !listeners_.empty();
+    for (size_t i = listeners_.size(); i-- > 0;) {
+        if (now_ns - listeners_[i].seen_ns > LISTENER_GONE_NS) listeners_.erase(listeners_.begin() + (long)i);
+        else all = all && listeners_[i].native;
+    }
+    listeners_native_.store(all && !listeners_.empty());
 }
 
 void unicast_server::set_clock(const ptp_track &t)
@@ -141,11 +171,12 @@ void unicast_server::run()
                 /* Asked of everyone: only "find" is answered, from the port of the
                  * card, and only on the network that the streams are sent on. */
                 uint32_t seq;
-                if (n > 0 && from.sin_family == AF_INET && unicast_get_find(msg, (size_t)n, &seq) == 0
-                    && discover_same_net(if_addr_, from.sin_addr))
-                    answer(msg, (size_t)n, from, host_now_ns());
+                const bool here = n > 0 && from.sin_family == AF_INET && discover_same_net(if_addr_, from.sin_addr);
+                if (here && unicast_get_find(msg, (size_t)n, &seq) == 0) answer(msg, (size_t)n, from, host_now_ns());
+                else if (here) hear(msg, (size_t)n, host_now_ns());
             }
         }
+        hear(nullptr, 0, host_now_ns());
         forget_silent(host_now_ns());
         /* For whoever watches the sender: the same that those who look for the room are told. */
         const bool idle = host_now_ns() - sound_ns_.load() > UNICAST_IDLE_NS;
@@ -189,7 +220,12 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
     unicast_reply r{};
     r.seq = q.seq;
     r.cookie = cookie_for(from);
-    r.rate_hz = (uint32_t)rate_hz_.load();
+    /* DSD goes as it is to a receiver that says it takes that. */
+    const int rate = rate_hz_.load(), bytes = dsd_bytes_.load();
+    const bool native = q.native && native_ok_;
+    r.knows = 1;
+    r.dsd_bytes = native ? bytes : 0;
+    r.rate_hz = (uint32_t)(r.dsd_bytes ? dsd_wire_rate(rate) : rate);
     r.t1_ns = q.t1_ns;
     r.status = UNICAST_OK;
     ptp_track clock;
@@ -210,7 +246,7 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
     if (q.cookie == r.cookie && (q.bye || r.status == UNICAST_OK)) {
         bool is_new = false;
         {
-            receiver fresh{from, want, at_ns, 0, 0, {}};
+            receiver fresh{from, want, at_ns, 0, 0, {}, native};
             if (getentropy(&fresh.ssrc, sizeof(fresh.ssrc)) != 0) return;
             const std::lock_guard<std::mutex> g(lock_);
             const auto it = std::find_if(receivers_.begin(), receivers_.end(),
@@ -221,6 +257,7 @@ void unicast_server::answer(const uint8_t *msg, size_t len, const sockaddr_in &f
             }
             if (it != receivers_.end()) {
                 it->seen_ns = at_ns;
+                it->native = native;
                 it->channels.swap(want);
             } else if (receivers_.size() < MAX_RECEIVERS) {
                 receivers_.push_back(std::move(fresh));
@@ -264,23 +301,56 @@ static bool sounds(const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3], int channel
     return false;
 }
 
-void unicast_server::send(uint32_t timestamp, const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3])
+/* These receivers allow for delay, so late is better than never. */
+void unicast_server::deliver(receiver &x, const uint8_t *pkt, size_t len)
+{
+    if (!x.held.empty() || !put(x.addr, pkt, len)) {
+        if (x.held.size() < MAX_HELD) x.held.emplace_back(pkt, pkt + len);
+        else errors_.fetch_add(1);
+    }
+}
+
+void unicast_server::send(uint64_t count, const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3])
 {
     /* Those who look for the room are told whether anything plays to it. */
     const uint64_t now_ns = host_now_ns();
     if (now_ns - sound_ns_.load() > 100000000ull && sounds(payload, channels_, frames_)) sound_ns_.store(now_ns);
     const std::lock_guard<std::mutex> g(lock_);
+    const int bytes = dsd_bytes_.load();
+    static uint8_t dsd[RTP_OUT_MAX_CH][RTP_OUT_MAX_FRAMES * 2];     /* of the sending thread */
+    bool made = false;
     for (receiver &x : receivers_) {
-        /* These receivers allow for delay, so late is better than never. */
         while (!x.held.empty() && put(x.addr, x.held.front().data(), x.held.front().size()))
             x.held.pop_front();
         const int ch = (int)x.channels.size();
+        uint8_t pkt[RTP_HDR_LEN + std::max(UNICAST_MAX_PAYLOAD, UNICAST_MAX_CH * DSD_WIRE_MAX_BYTES)];
+        if (bytes && x.native) {
+            /* The DSD in the DoP, a power of two of bytes for each channel
+             * in a packet, and whole frames; see dsd_wire.h. */
+            if (!made)
+                for (int c = 0; c < channels_; c++) dsd_wire_from_dop(payload[c], (size_t)frames_, 3, dsd[c], 1);
+            made = true;
+            const int all = 2 * frames_;
+            int per = all;
+            while (per > bytes && per * ch > UNICAST_MAX_PAYLOAD) per /= 2;
+            for (int at = 0; at < all; at += per) {
+                rtp_hdr_build(reinterpret_cast<rtp_hdr *>(pkt), dsd_payload_type_, x.seq++,
+                              dsd_wire_ts(count, bytes) + (uint32_t)(at / bytes), x.ssrc);
+                uint8_t *p = pkt + RTP_HDR_LEN;
+                for (int i = at; i < at + per; i += bytes)
+                    for (const int c : x.channels) {
+                        memcpy(p, dsd[c] + i, (size_t)bytes);
+                        p += bytes;
+                    }
+                deliver(x, pkt, (size_t)(p - pkt));
+            }
+            continue;
+        }
         const int most = std::max(1, UNICAST_MAX_PAYLOAD / (ch * 3));
         for (int at = 0; at < frames_;) {
             const int n = std::min(most, frames_ - at);
-            uint8_t pkt[RTP_HDR_LEN + UNICAST_MAX_PAYLOAD];
             rtp_hdr_build(reinterpret_cast<rtp_hdr *>(pkt), payload_type_, x.seq++,
-                          timestamp + (uint32_t)at, x.ssrc);
+                          (uint32_t)count + (uint32_t)at, x.ssrc);
             uint8_t *p = pkt + RTP_HDR_LEN;
             for (int i = at; i < at + n; i++) {
                 for (const int c : x.channels) {
@@ -290,10 +360,7 @@ void unicast_server::send(uint32_t timestamp, const uint8_t (*payload)[RTP_OUT_M
                     *p++ = s[2];
                 }
             }
-            if (!x.held.empty() || !put(x.addr, pkt, (size_t)(p - pkt))) {
-                if (x.held.size() < MAX_HELD) x.held.emplace_back(pkt, p);
-                else errors_.fetch_add(1);
-            }
+            deliver(x, pkt, (size_t)(p - pkt));
             at += n;
         }
     }

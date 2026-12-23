@@ -33,13 +33,25 @@ public:
                int frames, int payload_type, int dscp);
     void stop();
 
-    /* Between two send() calls: what follows has another rate. */
-    void set_rate(int rate_hz, int frames);
+    /* Before start(): the payload type of native DSD (dsd_wire.h), and
+     * whether a receiver that asks for it gets it. */
+    void set_dsd(int payload_type, bool allowed);
+
+    /* Between two send() calls: what follows has another rate. With
+     * `dsd_bytes` it is DoP, of DSD with so many bytes of a channel in a
+     * frame of the native stream. */
+    void set_rate(int rate_hz, int frames, int dsd_bytes = 0);
 
     /* From the sending thread: the clock, whenever it has changed, and one
-     * packet time of audio, as for rtp_out_send(). */
+     * packet time of audio, as for rtp_out_send(). `count` is that of its
+     * first sample since the PTP epoch, of which the timestamp is made. */
     void set_clock(const ptp_track &t);
-    void send(uint32_t timestamp, const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3]);
+    void send(uint64_t count, const uint8_t (*payload)[RTP_OUT_MAX_FRAMES * 3]);
+
+    /* Whether those who listen to the streams of this card, as far as they
+     * are heard saying what they are (discover.h), all take native DSD:
+     * false if none is heard. From any thread. */
+    bool listeners_native() const { return listeners_native_.load(); }
 
     unsigned long long errors() const { return errors_.load(); }
 
@@ -51,13 +63,22 @@ private:
         uint32_t ssrc;
         uint16_t seq;
         std::deque<std::vector<uint8_t>> held;  /* the system would not take them yet */
+        bool native = false;                    /* it takes DSD as it is */
     };
+    struct listener {
+        std::string id;
+        bool native;
+        uint64_t seen_ns;
+    };
+    static constexpr uint64_t LISTENER_GONE_NS = 10000000000ull;
 
     void run();
     void answer(const uint8_t *msg, size_t len, const sockaddr_in &from, uint64_t at_ns);
     uint32_t cookie_for(const sockaddr_in &a) const;
     bool put(const sockaddr_in &to, const uint8_t *pkt, size_t len);
     void forget_silent(uint64_t now_ns);
+    void hear(const uint8_t *msg, size_t len, uint64_t now_ns);
+    void deliver(receiver &x, const uint8_t *pkt, size_t len);
 
     int fd_ = -1;
     int find_fd_ = -1;       /* hears what is asked of everyone (discover.h) */
@@ -66,6 +87,11 @@ private:
     int channels_ = 0, frames_ = 0;
     std::atomic<int> rate_hz_{0};
     uint8_t payload_type_ = 0;
+    uint8_t dsd_payload_type_ = 0;
+    bool native_ok_ = false;
+    std::atomic<int> dsd_bytes_{0};
+    std::vector<listener> listeners_;        /* of the answering thread */
+    std::atomic<bool> listeners_native_{false};
     uint64_t secret_ = 0;
     uint32_t epoch0_ = 0;
     unicast_card card_{};

@@ -67,6 +67,7 @@ struct endpoint {
     char sync[12];             /* how it keeps step: "resample", "clock" or "none" */
     char label[32];            /* what its owner calls it, if anything; see announce_label() */
     int  given;                /* its speakers were said to it; if not, it took what there was */
+    int  native_dsd;           /* it takes DSD as it is in the packets (dsd_wire.h), not only as DoP */
     int  has_health;           /* what follows is known */
     struct endpoint_health {
         uint64_t underruns;    /* times the DAC ran out of audio, since it started */
@@ -124,6 +125,11 @@ void endpoint_id(char out[20], const char *dac);
 
 /* The line for it. Returns its length, at most DISCOVER_MAX. */
 size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e);
+
+/* Of such a line, what a sender goes by: `id`, `card`, `sender` and
+ * `native_dsd`; the rest of `e` is zero. Returns 1, or 0 if it is no such
+ * line or says no id. */
+int endpoint_get(const char *msg, size_t len, struct endpoint *e);
 
 /* Say it every two seconds from a thread of its own, until announce_stop().
  * The strings are taken from `e`, and again with announce_text() when they

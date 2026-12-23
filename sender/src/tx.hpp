@@ -29,6 +29,7 @@ struct tx_session {
     int rate_hz;
     int port;
     int payload_type;
+    int dsd_payload_type;              /* of packets with native DSD (dsd_wire.h) */
     int ttl;
     bool copies = false;               /* every packet is sent twice (SMPTE ST 2022-7) */
     in_addr if_addr2{};                /* where the copies are sent from */
@@ -63,6 +64,17 @@ public:
     /* The streams are about to go on at another rate. */
     virtual void rate_changed(int rate_hz) { (void)rate_hz; }
 
+    /* The same, with all that an announcement says: the frames in a packet,
+     * and for native DSD (dsd_wire.h) the bytes of a channel in a frame,
+     * else 0. `rate_hz` is then the rate its frames are counted at. May be
+     * called from another thread than the rest, while the streams are sent. */
+    virtual void stream_changed(int rate_hz, int frames, int dsd_bytes)
+    {
+        (void)frames;
+        (void)dsd_bytes;
+        rate_changed(rate_hz);
+    }
+
     /* Called from the sending thread at least once per packet; must not
      * block. Feeds `track` when there is a new reading, and then sets
      * last_reading_ns. Returns true if the mapping jumped. */
@@ -78,7 +90,8 @@ public:
 [[noreturn]] void tx_die(const std::string &msg);
 long tx_parse_int(const char *opt, const char *s, long lo, long hi);
 
-/* Frames in a packet at this rate, or 0 if the rate is not supported. */
-int tx_packet_frames(int rate_hz);
+/* Frames in a packet at this rate, or 0 if the rate is not supported. With
+ * `dsd` they are DoP that may be sent as native DSD. */
+int tx_packet_frames(int rate_hz, bool dsd = false);
 
 int tx_main(int argc, char **argv, tx_platform &platform);

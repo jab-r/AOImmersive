@@ -165,6 +165,10 @@ public:
     }
 
     void rate_changed(int rate_hz) override { announcer_.rate_changed(rate_hz, tx_packet_frames(rate_hz)); }
+    void stream_changed(int rate_hz, int frames, int dsd_bytes) override
+    {
+        announcer_.rate_changed(rate_hz, frames, dsd_bytes);
+    }
 
     bool poll() override
     {
