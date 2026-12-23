@@ -186,6 +186,17 @@ bool live_feed::take(const live_format &f)
     return ours;
 }
 
+/* What was kept of a source across a change between PCM and DSD is of no use
+ * once the program has stopped or plays something else. */
+void live_feed::let_go()
+{
+    if (src_.held.empty()) return;
+    src_.close();
+    src_.held.clear();
+    printf("ravenna-tx: input: the program stopped\n");
+    fflush(stdout);
+}
+
 void live_feed::run()
 {
     host_make_thread_realtime(5000000);
@@ -193,6 +204,10 @@ void live_feed::run()
     while (!stop_.load()) {
         live_format f;
         if (!src_.playing(f, WAIT_MS)) {
+            /* The program stopped just as it changed between PCM and DSD: the
+             * source was kept open for what came next, and nothing does. Left
+             * open, a sound card would take no other format from the next program. */
+            let_go();
             if (idle_s_ > 0.0 && (double)(host_now_ns() - since_ns) > idle_s_ * 1e9) {
                 idle_.store(true, std::memory_order_release);
                 other_.store(true, std::memory_order_release);
@@ -200,6 +215,7 @@ void live_feed::run()
             }
             continue;
         }
+        if (f.rate_hz != f_.rate_hz || f.channels != f_.channels || src_.kind() != kind_) let_go();
         if (f.rate_hz != f_.rate_hz || f.channels != f_.channels || src_.kind() != kind_ || !take(f)) {
             other_.store(true, std::memory_order_release);
             return;

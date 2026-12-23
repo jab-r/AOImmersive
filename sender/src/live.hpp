@@ -94,6 +94,7 @@ public:
 
 private:
     void run();
+    void let_go();
     bool take(const live_format &f);
     void put(const uint8_t *rows, uint64_t frames);
     void steer();
