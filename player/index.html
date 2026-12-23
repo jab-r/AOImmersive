@@ -517,9 +517,10 @@ function healthRow(e) {
     if (h.err_us !== undefined) {
         const off = Math.abs(h.err_us) >= 1000 ? (h.err_us / 1000).toFixed(2) + ' ms' : Math.round(h.err_us) + ' µs';
         const vary = Math.abs(h.jitter_us) >= 1000 ? (h.jitter_us / 1000).toFixed(2) + ' ms' : Math.round(h.jitter_us) + ' µs';
-        row(e.sync === 'none' ? 'DAC against the sender (not held)' : 'DAC against its time',
-            off + ', varying by ' + vary + (e.sync === 'none' ? '' : h.locked ? ', in step' : ', coming into step'));
-        if (e.sync !== 'none') row('Correction for its crystal', (h.trim_ppm > 0 ? '+' : '') + h.trim_ppm.toFixed(2) + ' ppm');
+        const free = e.sync === 'none' || h.dsd === 'bit';
+        row(free ? 'DAC against the sender (not held)' : 'DAC against its time',
+            off + ', varying by ' + vary + (free ? (h.dsd === 'bit' ? ', put right in silence' : '') : h.locked ? ', in step' : ', coming into step'));
+        if (!free) row('Correction for its crystal', (h.trim_ppm > 0 ? '+' : '') + h.trim_ppm.toFixed(2) + ' ppm');
     }
     if (!h.says.length && !rows.length) return null;
     const key = e.id || e.address + e.dac;
