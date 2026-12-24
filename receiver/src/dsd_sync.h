@@ -90,7 +90,16 @@ size_t dop_pack(struct dop_enc *e, const uint8_t *dsd, size_t dsd_frames,
 void   dop_idle(struct dop_enc *e, size_t frames, uint8_t *pcm);
 
 /* What S24_3LE frames are. Silence, and fewer than DOP_LOOK_FRAMES frames,
- * do not tell. A channel may be silent beside others with DSD. */
+ * do not tell. A channel may be silent beside others with DSD.
+ *
+ * DoP is known by its marker bytes: every sample that is not zero has 0x05
+ * or 0xFA on top, and they come in turn. The turn may break now and then,
+ * as where one track ends and the next begins and the markers start again,
+ * and zeros may stand before, between and after. A channel is DSD with
+ * DOP_LOOK_FRAMES / 2 marked samples or more and a break in at most one of
+ * eight; PCM when a sample that is not zero has another byte on top, or the
+ * markers do not come in turn. The sender's dop_look() (sender/src/dop.hpp)
+ * goes by the same rule. */
 #define DOP_LOOK_FRAMES 16
 enum dop_content { DOP_UNKNOWN, DOP_PCM, DOP_DSD };
 enum dop_content dop_look(const uint8_t *pcm, size_t frames, int channels);

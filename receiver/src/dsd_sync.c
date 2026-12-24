@@ -450,15 +450,20 @@ enum dop_content dop_look(const uint8_t *pcm, size_t frames, int channels)
     int dsd = 0;
     for (int c = 0; c < channels; c++) {
         const uint8_t *p = pcm + c * 3;
-        uint8_t want = p[2];
-        int zero = 1, marked = want == 0x05 || want == 0xFA;
+        size_t marked = 0, breaks = 0;
+        uint8_t last = 0;
         for (size_t i = 0; i < frames; i++, p += channels * 3) {
-            zero = zero && !(p[0] | p[1] | p[2]);
-            marked = marked && p[2] == want;
-            want ^= 0xFF;
-            if (!zero && !marked) return DOP_PCM;
+            if (!(p[0] | p[1] | p[2])) {
+                last = 0;      /* after zeros either marker may come */
+                continue;
+            }
+            if (p[2] != 0x05 && p[2] != 0xFA) return DOP_PCM;
+            if (p[2] == last) breaks++;
+            last = p[2];
+            marked++;
         }
-        dsd |= marked;
+        if (breaks * 8 > marked) return DOP_PCM;
+        dsd |= marked >= DOP_LOOK_FRAMES / 2;
     }
     return dsd ? DOP_DSD : DOP_UNKNOWN;
 }
