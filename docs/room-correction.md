@@ -117,9 +117,48 @@ For another place, add a line such as `intended Ltf: -40 40` to the positions.
   Such a channel stays on its own speaker, and the tool says so.
 - **One seat.** The place is right at the seat the positions were taken from. Elsewhere a shared sound moves towards the nearer speaker.
 - **A shared sound is not a speaker.** It is less sharp than one, and beside the seat, where each ear hears one speaker more than the other, it is less steady than in front.
-- **Positions are yours to measure.** Nothing here finds them from a microphone yet.
 
-`make -C sender check-remap` runs the tool against rooms whose answers are known.
+### Finding the positions with a microphone
+
+`tools/speaker_positions.py` works the positions out from how long each speaker's sound takes to reach a microphone at several places, and writes the file above.
+It does not measure: the numbers come from a measurement program such as [REW](https://www.roomeqwizard.com/), typed into a file.
+
+**Status: computed, not tried with a microphone.**
+It finds the speakers of rooms that the test makes up, from numbers with a few millimetres of error added.
+Whether real measurements are that good is not known; the microphone notes of Convolver mention reports of unsteady timing with USB microphones.
+
+```
+# where the microphone was, in metres from the seat: to the right, forward, up
+microphone seat:    0     0     0
+microphone right:   0.40  0     0
+microphone left:   -0.40  0     0
+microphone forward: 0     0.40  0
+microphone back:    0    -0.40  0
+microphone up:      0     0     0.40
+
+# for each speaker, the delay in ms at each of those places, in that order
+L:    0.00  -0.42   0.45  -1.01   1.05   0.03
+R:   -0.47   0.21  ...
+```
+
+```sh
+tools/speaker_positions.py --room room.conf measured.txt --out positions.txt
+```
+
+- **The numbers** are the delay that REW shows for a measurement made with a timing reference, in its Info panel. `unit: m` takes the distance it shows beside it instead.
+- **`timing: speaker`**, the default, is for REW's acoustic timing reference: every delay is counted from the sound of one reference speaker, at each microphone place anew.
+  `timing: loopback` is for a wire as the reference, where all numbers have one unknown delay in common, and `timing: exact` for true times or distances, such as from a tape or a laser.
+- **The microphone places must not all be at one height**, or a speaker above cannot be told from one below.
+  Four places are the least; six or more leave numbers to spare, so that a wrong one shows, and the tool then names it.
+- **The temperature** matters: 10 degrees change the speed of sound enough to move a speaker by a few degrees. Say `temperature: 24` if it is not 20.
+- **Distances** come out right against each other, which is what the delays need. As they stand they all share an error of some tenths of a metre; one distance from the seat by tape, `known L: 3.10`, settles them.
+- **A `-`** stands for a number that was not measured.
+
+It prints each speaker's direction and distance and how sure they are.
+With places 40 cm apart that are known to half a centimetre, expect a direction to be sure within one or two degrees: enough to tell which speakers are off by ten, and not enough to trust a correction of three.
+Places further apart make it surer in proportion.
+
+`make -C sender check-remap` runs both tools against rooms whose answers are known.
 
 ## What it does to the samples
 

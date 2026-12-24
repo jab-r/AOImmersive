@@ -173,10 +173,11 @@ check-network:
 check-dac:
 	../tools/test/dac_check_test.py
 
-# The tool that shares channels among speakers that are out of place, against
-# rooms whose answers are known. With Convolver, what it writes is also played
-# through that.
+# The tools that find where the speakers are and share channels among those
+# that are out of place, against rooms whose answers are known. With
+# Convolver, what is written is also played through that.
 check-remap:
+	../tools/test/speaker_positions_test.py
 ifneq ($(strip $(CONVOLVER)),)
 	$(MAKE) -C $(CONVOLVER) BUILD=$(FIR_DIR)
 	CONVOLVE=$(FIR_DIR)/convolve ../tools/test/speaker_remap_test.py
