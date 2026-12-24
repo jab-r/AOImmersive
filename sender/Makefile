@@ -60,7 +60,7 @@ TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 vpath %.c   src linux test $(RX)
 vpath %.cpp src linux test
 
-.PHONY: all check check-stream check-receiver check-input check-phase check-player check-network check-dac install clean FORCE
+.PHONY: all check check-stream check-receiver check-input check-phase check-player check-network check-dac check-remap install clean FORCE
 all: $(BUILD)/ravenna-tx $(PLAY)
 
 # What the web player (player/) plays files with; it needs a sound card.
@@ -172,6 +172,17 @@ check-network:
 # The tool that measures recordings of DACs, against recordings made here.
 check-dac:
 	../tools/test/dac_check_test.py
+
+# The tool that shares channels among speakers that are out of place, against
+# rooms whose answers are known. With Convolver, what it writes is also played
+# through that.
+check-remap:
+ifneq ($(strip $(CONVOLVER)),)
+	$(MAKE) -C $(CONVOLVER) BUILD=$(FIR_DIR)
+	CONVOLVE=$(FIR_DIR)/convolve ../tools/test/speaker_remap_test.py
+else
+	../tools/test/speaker_remap_test.py
+endif
 
 # Several receivers against each other, one behind a pretend Wi-Fi link. As root.
 check-phase: $(BUILD)/ravenna-tx

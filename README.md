@@ -46,6 +46,7 @@ Homes have switches without PTP, and Wi-Fi, and this project is meant to work th
 - **Short losses are bridged**, so that they do not click, and the page says how much was lost and how late packets come.
 - **`tools/network_check.py`** measures on any machine what a network does: PTP accuracy, packet timing and what it drops.
 - **`tools/dac_check.py`** measures what comes of it at the DACs, from a recording of their outputs: whether one DAC's output stays steady, and whether two stay together, whether the packets leave anything in an output at their own rate, and whether a sound that is placed between left and right is there at the outputs, at every pitch.
+- **`tools/speaker_remap.py`** makes a room correction for speakers that are not where the layout wants them: each channel is shared among the speakers around its place. It has not been heard in a room.
 
 A millisecond is what 34 cm of distance to a speaker makes, so speakers that form a stereo image belong on the same box or on a wire.
 See "When the hardware falls short" in [`docs/receiver.md`](docs/receiver.md).
@@ -88,6 +89,8 @@ tools/         network_check.py: PTP accuracy, packet timing and what a network
                drops, measured on any machine (see docs/network-check.md)
                dac_check.py: the outputs of one DAC or two, measured from a
                recording (see docs/dac-check.md)
+               speaker_remap.py: a correction for speakers that are out of
+               place (see docs/room-correction.md)
 docs/          driver setup, receiver, mono receiver reference, talker alternative
 hardware/      per-tier bills of materials, wiring and device-tree notes
 third_party/   submodules: aes67-linux-daemon (brings the kernel module with it),
