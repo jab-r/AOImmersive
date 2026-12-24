@@ -71,6 +71,14 @@ $(BUILD)/rate-find-test: test/rate_find_test.c src/rate_find.c src/rate_find.h |
 $(BUILD)/dop-test: test/dop_test.c $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dop_test.c src/dsd_sync.c src/asrc.c src/dop_dacs.c -o $@ -lm
 
+# What the CoreAudio back end gives a DAC when its queue is empty. Its I/O
+# function is called with no device: macOS only, no sound.
+ifeq ($(shell uname -s),Darwin)
+DAC_TEST := $(BUILD)/dac-idle-test
+$(BUILD)/dac-idle-test: test/dac_idle_test.c src/dac_coreaudio.c src/dac.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/dac_idle_test.c -o $@ $(DAC_LIBS) -lm
+endif
+
 $(BUILD)/dop-tool: test/dop_tool.c | $(BUILD)
 	$(CC) $(CFLAGS) test/dop_tool.c -o $@
 
@@ -93,7 +101,7 @@ $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
 check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/copies-test $(BUILD)/clock-test $(BUILD)/conceal-test $(BUILD)/watch-test \
-       $(BUILD)/dac-pos-test $(BUILD)/rate-find-test $(BUILD)/imxpll-test $(BUILD)/dop-test
+       $(BUILD)/dac-pos-test $(BUILD)/rate-find-test $(BUILD)/imxpll-test $(BUILD)/dop-test $(DAC_TEST)
 	$(BUILD)/rtp-ts-test
 	$(BUILD)/join-test
 	$(BUILD)/copies-test
@@ -103,6 +111,7 @@ check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si53
 	$(BUILD)/dac-pos-test
 	$(BUILD)/rate-find-test
 	$(BUILD)/dop-test
+	$(DAC_TEST)
 	$(BUILD)/si5345-test
 	$(BUILD)/imxpll-test
 	$(BUILD)/sync-bench
