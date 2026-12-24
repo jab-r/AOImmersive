@@ -76,6 +76,10 @@ constexpr int64_t RESYNC_NS = 500000000;
 constexpr double PTP_LOST_S = 5.0;
 constexpr uint64_t PAUSE_NS = 500000000ull;     /* for receivers to play out, before a change of format */
 constexpr double LEAD_IN_S = 2.0;       /* for them to find the rate, and for the DAC to settle */
+/* After DSD a receiver gives its DAC quiet PCM before it closes it, which a
+ * DAC that played DoP needs to let go of DSD (leave_dop() in ravenna_rx.c).
+ * The next program waits for that as well, or its beginning would be lost. */
+constexpr double AFTER_DSD_S = DSD_LEAVE_MS * 1e-3;
 constexpr double IDLE_STOP_S = 30.0;    /* an input nobody plays to: silence for this long, then nothing */
 constexpr int PLATFORM_OPT = 1000;
 
@@ -442,6 +446,7 @@ struct totals {
     unsigned long long packets = 0, late = 0, restarts = 0, underruns = 0;
     double seconds = 0.0;      /* of audio sent */
     uint64_t ended_ns = 0;     /* host time; 0: nothing sent yet */
+    bool dsd = false;          /* what ended then was DSD */
 };
 
 /* Send one source to its end. After another one, that is a change of format. */
@@ -454,7 +459,7 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     const uint64_t max_packets = o.seconds > 0.0
         ? (uint64_t)std::ceil(std::max(0.0, o.seconds - sum.seconds) * o.rate_hz / (double)frames) : 0;
     if (o.seconds > 0.0 && max_packets == 0) return;
-    const double lead_in_s = change ? std::max(o.lead_in_s, LEAD_IN_S) : o.lead_in_s;
+    const double lead_in_s = change ? std::max(o.lead_in_s, LEAD_IN_S + (sum.dsd ? AFTER_DSD_S : 0.0)) : o.lead_in_s;
     uint64_t lead_in = (uint64_t)std::ceil(lead_in_s * o.rate_hz / (double)frames);
     static uint8_t payload[RTP_OUT_MAX_CH][RTP_OUT_MAX_FRAMES * 3];
     memset(payload, 0, sizeof(payload));
@@ -596,6 +601,7 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     sum.underruns += underruns;
     sum.seconds += (double)(packets * frames) / o.rate_hz;
     sum.ended_ns = host_now_ns();
+    sum.dsd = src.dsd();
 }
 
 std::string address(in_addr a)

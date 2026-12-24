@@ -31,6 +31,12 @@ extern "C" {
 
 #define DSD_WIRE_MAX_BYTES  32      /* DSD2048 */
 
+/* What leaving DSD costs. A DAC that was given DoP is given this much quiet
+ * PCM before it is closed (leave_dop() in ravenna_rx.c), and a sender leaves
+ * as much more time after DSD before the next program, so that nothing of
+ * it is lost to that. */
+#define DSD_LEAVE_MS        2500
+
 /* Bytes of a channel in a frame for DSD that is DoP at this rate, or 0 if
  * no DoP has that rate. */
 static inline int dsd_wire_bytes(int dop_rate_hz)

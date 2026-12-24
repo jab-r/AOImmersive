@@ -234,6 +234,67 @@ A file of PCM at a rate that DoP has (176.4 kHz and its multiples, 192 kHz and i
 Where nothing is said, and with another maker's sender, a receiver looks at the samples as before, and its log says "the sender does not say what the stream is; the samples tell".
 At a rate that DoP does not have the stream is never taken for DSD.
 
+### Leaving DSD
+
+A DAC that plays DoP knows DSD by the markers in the samples, and how it gets out of DSD when they stop is up to the DAC.
+One that was tried, an iFi GO link 2 Max on a Mac, does not let go when it is stopped in DoP, nor when it is given digital zero: opened again for PCM at another rate it hissed for some seconds, whatever it was given then, zeros too.
+What takes it out of DSD is PCM that is not digital zero, at the rate it has, straight behind DSD.
+With digital zero between the two it hissed all the same.
+
+So the receiver does two things for a DAC that it gives DoP.
+
+While nothing comes to play, as in the sender's pause before another format, it does not let the DAC run dry: whenever less than 20 ms is queued, or less than half the link offset where that is shorter, it puts in as much of the silence of DSD, with the markers carrying on.
+What it puts in counts as the stream's: if the same stream goes on, as much of it is left out, and the time holds.
+After 3 seconds of that it takes the stream as ended.
+
+Before the DAC is closed, and when the stream has ended, it plays 2.5 seconds of quiet PCM behind what is queued: samples of −1, 0 and +1 of 24 bits, three in four of them 0, which is what the resampler's rounding makes of silence, 144 dB below full scale.
+It does so before it opens the DAC at another rate or for PCM, before it goes to another sender, and when it stops.
+A DAC that has run dry all the same is first given a quarter of a second of the silence of DSD again, and the 2.5 seconds behind that.
+The log says which it was.
+A DAC with a DSD format of its own is not given DoP, and is closed as before.
+
+Where a stream starts anew within DSD, as after a jump of its timestamps or a DAC that did run dry, the queue is emptied and started again in time.
+On macOS the output fills an empty or stopped queue with the silence of DSD while the last frames the DAC got were DoP, so the DAC gets that meanwhile.
+On Linux it gets nothing meanwhile, which is not covered.
+
+The sender leaves as much more time after DSD.
+The next program begins 5 seconds after DSD has ended, where it is 2.5 seconds after PCM, so that nothing of it is lost while the DAC is brought out of DSD.
+With a sender that does not, an older one or another maker's, the beginning of what follows DSD is lost for those 2.5 seconds.
+It waits after DSD whatever DACs its receivers have, which is 2.5 seconds of silence more than a room needs whose DACs all have a DSD format.
+
+All of this was found by ear on that one DAC, 2026-12-23.
+
+First with a program that played to it alone, without sender or receiver: five seconds of DoP silence at 176.4 kHz, then what the table says, then the device stopped, set to 48 kHz and given digital zero.
+
+| Before the device was stopped | Heard at 48 kHz |
+|---|---|
+| nothing | hiss, 4 times of 4 |
+| digital zero for 0.5 s, and for 2 s | hiss |
+| −1, 0 and +1 for 0.5 s, and for 1 s | hiss |
+| −1, 0 and +1 for 2 s, and for 7 s | no hiss, once each |
+| no DoP before it at all: PCM at 176.4 kHz, then 48 kHz | no hiss |
+
+In most of those rounds the device took about 3 seconds for its change of rate, since a stopped receiver still held it; in the round with 7 seconds and in the last one it took about 1.2, as it does in the receiver.
+
+Then, still with that program, as in real playing, four times: quiet PCM at 48 kHz, the device stopped and set to 176.4 kHz, DoP silence for 0.76 seconds, which is what the sender's two seconds leave once the DAC has changed its rate, six seconds of a DSD64 file from its start, the 2.5 seconds straight behind the music, the device stopped and set to 48 kHz, quiet noise, a chord.
+No hiss in any of the four, neither where the DSD began nor where the PCM after it began; each change of rate took 1.12 to 1.14 seconds.
+So the DAC needs no more DSD silence before the music than it gets.
+With the program the 2.5 seconds were followed by clean PCM 9 times of 9, behind music and behind DoP silence.
+
+Then in real playing, music from the player through a receiver on that Mac, with PCM clicked while DSD played:
+
+| Between the last DSD and the 2.5 seconds | Heard |
+|---|---|
+| digital zero for 0.2 to 0.3 s: the queue had run dry in the sender's pause | hiss, 3 changes of 3 |
+| the silence of DSD | no hiss: the first 2 changes, and none in the listening after, from a Linux and from a Mac sender |
+
+Not explained: in an early run of five rounds with the program one hiss was heard in one of the two rounds with the least DoP silence before the music, 0.2 and 0.76 seconds, and both were clean when played again; and in real playing one short hiss was heard once where DSD began.
+
+That is one DAC, one listener and one evening: 2.5 seconds is what was clean, not what is known to be the least, and nobody knows yet how other DACs behave.
+The receiver that was heard was a trial that did both things in the Mac's output code.
+The receiver as it is here, which does them one level above for Linux as well, has not been heard yet, and neither has the fill of the Mac's output as it is here, which is tested without a device (`make check`, dac-idle-test).
+What it gives a DAC was checked on Linux against a pretend one: the silence of DSD follows the music through the sender's pause, the 2.5 seconds follow the last frame of DoP without a gap, none of them carries a marker, and the program after the DSD is whole.
+
 ### DSD in the packets
 
 A sender has DSD in its packets as DoP, or as it is ("native"): frames counted at 352.8 kHz with 1 to 32 bytes of each channel, under a payload type of its own; see "DSD" in [`linux-sender.md`](linux-sender.md).

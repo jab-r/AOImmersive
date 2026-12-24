@@ -11,7 +11,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *   dop-tool check RAW pcm|dop|native PARTS RATE MAX_LOST
  *       every frame of the noise in PARTS of that kind must be in RAW once
  *       and in order, with only silence in between. MAX_LOST is how many may
- *       be missing at the very start. */
+ *       be missing at the very start. A recording of DoP must end with the
+ *       quiet PCM that takes a DAC out of DSD (leave_dop() in ravenna_rx.c),
+ *       and have none of it before. */
+
+#include "../src/dsd_wire.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -70,6 +74,7 @@ static int check(const char *path, const char *kind, const char *parts, uint32_t
     const int native = strcmp(kind, "native") == 0, pcm = strcmp(kind, "pcm") == 0;
     FILE *f = fopen(path, "rb");
     uint32_t want = 0, next = 0, begun = 0, quiet = 0, wrong = 0, markers = 0, gaps = 0;
+    uint32_t leave = 0, loud = 0, late = 0;    /* frames of that PCM, those of them that are not zero, DoP after it */
     uint8_t b[8], last = 0;
     if (!f) { perror(path); return 2; }
     for (const char *s = parts; *s; s++) want += *s == (pcm ? 'p' : 'd') ? 2 * rate : 0;
@@ -83,6 +88,18 @@ static int check(const char *path, const char *kind, const char *parts, uint32_t
             v[1] = (uint32_t)q[4] << 8 | q[5];
         } else {
             if (fread(b, 6, 1, f) != 1) break;
+            if (!pcm) {
+                int32_t s[2];
+                for (int c = 0; c < 2; c++)
+                    s[c] = (int32_t)((uint32_t)b[c * 3] << 8 | (uint32_t)b[c * 3 + 1] << 16 |
+                                     (uint32_t)b[c * 3 + 2] << 24) >> 8;
+                if (s[0] >= -1 && s[0] <= 1 && s[1] >= -1 && s[1] <= 1) {
+                    leave++;
+                    loud += s[0] != 0 || s[1] != 0;
+                    continue;
+                }
+                late += leave != 0;
+            }
             for (int c = 0; c < 2; c++)
                 v[c] = (uint32_t)b[c * 3] | (uint32_t)b[c * 3 + 1] << 8 | (pcm ? (uint32_t)b[c * 3 + 2] << 16 : 0);
             if (!pcm) {
@@ -102,9 +119,15 @@ static int check(const char *path, const char *kind, const char *parts, uint32_t
         next++;
     }
     fclose(f);
-    const int ok = begun && next == want && !wrong && !markers && !gaps;
+    const int dop = !native && !pcm;
+    const uint32_t out = (uint32_t)((uint64_t)rate * DSD_LEAVE_MS / 1000);
+    const int left = !dop || (leave == out && loud > leave / 4 && !late);
+    const int ok = begun && next == want && !wrong && !markers && !gaps && left;
+    char end[120] = "";
+    if (dop)
+        snprintf(end, sizeof(end), ", %u of %u frames of quiet PCM at the end and %u of DoP after them", leave, out, late);
     printf("  %s: %u of %u frames, the first %u missing, %u samples wrong, %u gaps in the music, "
-           "%u markers wrong: %s\n", kind, next, want, begun ? begun - 1 : want, wrong, gaps, markers,
+           "%u markers wrong%s: %s\n", kind, next, want, begun ? begun - 1 : want, wrong, gaps, markers, end,
            ok ? "ok" : "FAIL");
     return !ok;
 }

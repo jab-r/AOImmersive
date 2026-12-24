@@ -127,6 +127,10 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define RATE_FIND_NS          200000000ull    /* before playing; the sender starts with silence */
 #define RATE_CHECK_NS         2000000000ull   /* while playing */
 #define POLL_MAX_NS           200000000ll
+/* A DAC that plays DoP, while nothing comes to play: see "Leaving DSD" in docs/receiver.md. */
+#define HOLD_LOW_NS           20000000ll      /* queued less than this, or half the link offset: DSD's silence is put in, as much */
+#define HOLD_MAX_S            3.0             /* after this much of it the stream has ended */
+#define LEAVE_IDLE_MS         250             /* of DSD's silence before the quiet PCM, for a DAC that had run dry */
 #define SKEW_MS               10.0            /* ST 2022-7 class A: copies up to this far apart */
 #define BLOCK_FRAMES          1024
 
@@ -550,6 +554,7 @@ struct out_path {
     int              direct;   /* --one-dac */
     int              dsd_out;  /* ...and the DAC is open for DSD */
     int              bytes;    /* ...of its native format, per channel and frame; 0: DoP */
+    int              gave_dop; /* DoP went to the DAC, and nothing was done since to take it out of DSD */
     int              little;
     double           per;      /* frames of the stream in one of the DAC's */
     int              carry;    /* a frame that waits for its pair */
@@ -563,6 +568,7 @@ struct out_path {
 static long path_write(struct out_path *o, const uint8_t *p, size_t frames, size_t row)
 {
     static uint8_t out[BLOCK_FRAMES * MAX_CHANNELS * 4];
+    if (frames && !o->bytes && (o->dop || o->dsd_out) && (p[2] == 0x05 || p[2] == 0xFA)) o->gave_dop = 1;
     if (!o->wide) return dac_write(o->pcm, p, frames, row);
     const size_t one = row / (size_t)o->channels, to = one * (size_t)o->wide;
     long total = 0;
@@ -1036,6 +1042,71 @@ static void keep_asking(struct asking *a, struct rx_socket *sk, uint64_t now_ns)
         a->heard_ns = mono_now_ns();
     }
     if (sk->from) ask(a, sk, now_ns);
+}
+
+/* Before a DAC that was given DoP is closed.
+ *
+ * Such a DAC knows DSD by the markers, and one at least does not let go of
+ * it when they stop: closed in DoP, or after digital zero, it hissed for
+ * seconds once it was opened again for PCM, whatever it was given then. What
+ * takes it out of DSD is PCM that is not digital zero, at the rate it has;
+ * a second of that was too little for that DAC and two were enough
+ * (docs/receiver.md). So that is played here, behind what is still queued:
+ * -1, 0 and +1 of 24 bits, three in four of them 0, as the resampler's
+ * rounding gives for silence. The sender is asked meanwhile, or it would
+ * forget this receiver; `a` is NULL where nothing is asked any more. */
+static void leave_dop(struct out_path *o, int rate_hz, struct asking *a, const struct rx_socket *sk)
+{
+    static uint8_t buf[BLOCK_FRAMES * MAX_CHANNELS * 3];
+    static uint32_t rng = 0x2545F491u;
+    if (!o->pcm || !o->gave_dop) return;
+    o->gave_dop = 0;
+    const size_t row = (size_t)o->channels * 3;
+    const uint64_t until_ns = mono_now_ns() + 2ull * DSD_LEAVE_MS * 1000000ull + 3000000000ull;
+    long avail, delay;
+    int running = dac_position(o->pcm, &avail, &delay) == 0, errors = 0;
+    fprintf(stderr, "ravenna-rx: the DAC played DSD as DoP: %.1f s of quiet PCM %s, for it to let go of DSD\n",
+            DSD_LEAVE_MS * 1e-3, running ? "behind it" : "behind a moment of DSD's silence, since it had run dry");
+    /* One that ran dry, or had not begun, is given DSD first again: the
+     * quiet PCM does its work only straight behind DSD. */
+    long idle = running ? 0 : (long)((int64_t)rate_hz * LEAVE_IDLE_MS / 1000);
+    if (!running) {
+        dac_drop(o->pcm);
+        dac_prepare(o->pcm);
+    }
+    for (long left = idle + (long)((int64_t)rate_hz * DSD_LEAVE_MS / 1000); left > 0 && mono_now_ns() < until_ns; ) {
+        long n = left < BLOCK_FRAMES ? left : BLOCK_FRAMES;
+        if (idle > 0 && n > idle) n = idle;
+        if (!running && dac_avail(o->pcm) < n) {
+            dac_start(o->pcm, 0);
+            running = 1;
+        }
+        uint8_t *p = buf;
+        if (idle > 0) {
+            dop_idle(&o->enc, (size_t)n, buf);
+        } else for (long i = 0; i < n * o->channels; i++, p += 3) {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            const int32_t d = (int32_t)(rng >> 16) - (int32_t)(rng & 0xFFFFu);
+            p[0] = d >= 32768 ? 0x01 : d < -32768 ? 0xFF : 0x00;
+            p[1] = p[2] = d < -32768 ? 0xFF : 0x00;
+        }
+        const long w = path_write(o, buf, (size_t)n, row);
+        if (w < 0) {
+            if (w != -EPIPE || ++errors > 3) break;
+            dac_prepare(o->pcm);
+            running = 0;
+            continue;
+        }
+        left -= w;
+        if (idle > 0) idle -= w;
+        const uint64_t now_ns = mono_now_ns();
+        if (a && sk->from && now_ns >= a->next_ns) ask(a, sk, now_ns);
+    }
+    if (!running) dac_start(o->pcm, 0);
+    dac_drain(o->pcm);
+    o->gave_dop = 0;       /* the silence above set it again */
 }
 
 /* A receiver of many streams may not be allowed to listen for all their
@@ -1671,6 +1742,7 @@ int main(int argc, char **argv)
     int settle_n = 0;
     uint64_t settle_ns = 0;
     int64_t jump = 0;                      /* frames to leave out, or less than 0: silence to put in */
+    uint64_t held = 0;                     /* frames of DSD's silence put in since anything was played */
 
     char rate_s[16] = "auto";
     if (!follow || from.host) snprintf(rate_s, sizeof(rate_s), "%d", rate_hz);
@@ -1813,8 +1885,10 @@ int main(int argc, char **argv)
             int refused = 0;
             if (pcm) {
                 /* With a long buffer the end of what was before is still in
-                 * it, and the sender's pause is long enough to hear it out. */
-                if (direct && primed && aligned && !start_ns) dac_drain(pcm);
+                 * it, and the sender's pause is long enough to hear it out.
+                 * A DAC that played DoP is taken out of DSD behind that. */
+                if (path.gave_dop) leave_dop(&path, rate_hz, from.host ? &from : NULL, &sk);
+                else if (direct && primed && aligned && !start_ns) dac_drain(pcm);
                 dac_drop(pcm);
                 dac_close(pcm);
                 pcm = NULL;
@@ -1834,7 +1908,8 @@ int main(int argc, char **argv)
                                                                    : "the sender says that the stream is PCM");
             said_dsd = says;
             open_dsd = want_dsd;
-            path.dsd_out = path.bytes = 0;
+            path.dsd_out = path.bytes = path.gave_dop = 0;
+            held = 0;
             path.per = 1.0;
             mute = 0;
             pcm_frames = zero_frames = quiet = alone_frames = 0;
@@ -1968,6 +2043,44 @@ int main(int argc, char **argv)
 
         int64_t wait_ns = join_wait_ns(join, mono_now_ns());
         if (wait_ns < 0 || wait_ns > POLL_MAX_NS) wait_ns = POLL_MAX_NS;
+        if (pcm && path.gave_dop && primed && !start_ns) {
+            /* A DAC that plays DoP is not left to run dry, as it would in
+             * the sender's pause before another format: digital zero, or a
+             * stream that stops, leaves it in DSD, and the quiet PCM that
+             * takes it out does so only straight behind DSD (leave_dop()).
+             * So it is given DSD's silence while nothing comes, with the
+             * markers carrying on. That counts as the stream's: if the same
+             * stream goes on, as much of it is left out. */
+            const int64_t low_ns = link_ns / 2 < HOLD_LOW_NS ? link_ns / 2 : HOLD_LOW_NS;
+            long avail = 0, dly = 0;
+            if (wait_ns > 0 && mono_now_ns() - wrote_ns >= (uint64_t)low_ns / 2 &&
+                dac_position(pcm, &avail, &dly) == 0 &&
+                (double)(buf_frames - avail) < (double)low_ns * 1e-9 * rate_hz) {
+                const size_t n = ((size_t)((double)low_ns * 1e-9 * rate_hz) + 2) & ~(size_t)1;
+                if (!held)
+                    fprintf(stderr, "ravenna-rx: nothing to play: the DAC is given the silence of DSD meanwhile, "
+                                    "which keeps it in DSD\n");
+                if (play(&path, NULL, n) >= 0) {
+                    held += n;
+                    jump += (int64_t)n;
+                }
+                if ((double)held > HOLD_MAX_S * rate_hz) {
+                    /* The stream has ended: out of DSD, as before a stop. */
+                    leave_dop(&path, rate_hz, from.host ? &from : NULL, &sk);
+                    if (mend) conceal_reset(mend);
+                    dac_drop(pcm);
+                    dac_prepare(pcm);
+                    primed = 0;
+                    path_reset(&path);
+                    sync_servo_restart(&servo);
+                    dac_pos_restart(&pos);
+                    jump = fix = 0;
+                    held = 0;
+                    restart = 0;
+                }
+            }
+            if (wait_ns > low_ns / 4) wait_ns = low_ns / 4;
+        }
         if (from.host || wired_room) {
             struct asking *const a = from.host ? &from : &look;
             const uint64_t now = mono_now_ns();
@@ -2583,6 +2696,7 @@ int main(int argc, char **argv)
 
         next_ts = ts + (uint32_t)frames;
         wrote_ns = mono_now_ns();
+        held = 0;
 
         if (!primed && w > 0) {
             /* Hold the first audio in the prepared buffer until the instant
@@ -2645,6 +2759,8 @@ int main(int argc, char **argv)
                 (unsigned long long)late_copies, (unsigned long long)cp.strangers);
 
     if (pcm) {
+        /* What opens it next may be PCM: another sender's stream, or the sound that tells which box this is. */
+        leave_dop(&path, rate_hz, NULL, &sk);
         dac_drop(pcm);
         dac_close(pcm);
     }

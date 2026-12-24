@@ -5,8 +5,10 @@
 # by that and not by the samples: a file of PCM at 48000 Hz, a DSD file and
 # the PCM again, to a receiver that asks the sender and to one that listens
 # to the streams. The DAC must get PCM, every bit of the DSD, and PCM, and
-# at 48000 Hz never the idle pattern of DSD, which is noise there. Against a
-# sender that says nothing the samples must still tell.
+# at 48000 Hz never the idle pattern of DSD, which is noise there. A DAC that
+# takes DoP must be given the silence of DSD through the sender's pause and
+# then quiet PCM, which takes it out of DSD.
+# Against a sender that says nothing the samples must still tell.
 #
 # The clock is this machine's own and the packets have TTL 0. No sound card is
 # needed and nothing is heard. Linux only.
@@ -84,7 +86,7 @@ check() {
 import glob, os, sys
 tmp, how = sys.argv[1], sys.argv[2]
 left = open(os.path.join(tmp, 'left'), 'rb').read()
-found, idle_at_48k, pcm = False, 0, 0
+found, idle_at_48k, pcm, leave, kept = False, 0, 0, None, 0
 def idle(d, frames):
     # Silence of DSD as DoP: 0x69 twice under a marker, in both channels, for
     # eight frames in a row: the tone passes through one such value by chance.
@@ -102,6 +104,19 @@ for name in glob.glob(os.path.join(tmp, 'raw.*')):
         if dop > frames // 2:
             stream = bytes(b for i in range(0, frames * 6, 6) for b in (d[i + 1], d[i]))
             found = found or left[100000:164000] in stream
+            # Behind the last DoP, what takes a DAC out of DSD: 2.5 s of -1, 0 and +1, not all of them 0.
+            end = frames
+            while end and d[end * 6 - 4] not in (0x05, 0xFA):
+                end -= 1
+            tail = [int.from_bytes(d[i:i + 3], 'little', signed=True) for i in range(end * 6, frames * 6, 3)]
+            leave = (frames - end == 441000 and all(-1 <= v <= 1 for v in tail)
+                     and sum(1 for v in tail if v) > len(tail) // 8)
+            # Before it, through the sender's pause, the silence of DSD: the DAC is not left to run dry.
+            run = end
+            while run and d[run * 6 - 6:run * 6 - 4] == b'\x69\x69' and d[run * 6 - 3:run * 6 - 1] == b'\x69\x69':
+                run -= 1
+            kept = end - run
+            leave = leave and kept > 176400 // 10
             continue
         idle_at_48k += idle(d, frames)
         pcm += frames
@@ -113,9 +128,12 @@ for name in glob.glob(os.path.join(tmp, 'raw.*')):
         frames = len(d) // 6
         idle_at_48k += idle(d, frames)
         pcm += frames
-ok = found and idle_at_48k == 0 and pcm > 48000 * 4
-print('  the DSD bit for bit %s, %d frames of PCM, of them %d with the idle pattern of DSD: %s'
-      % ('found' if found else 'NOT found', pcm, idle_at_48k, 'ok' if ok else 'FAIL'))
+ok = found and idle_at_48k == 0 and pcm > 48000 * 4 and leave is not False
+print('  the DSD bit for bit %s%s, %d frames of PCM, of them %d with the idle pattern of DSD: %s'
+      % ('found' if found else 'NOT found',
+         '' if leave is None else ', then its silence for %.2f s and quiet PCM for 2.5 s' % (kept / 176400) if leave
+         else ', NOT followed by its silence and 2.5 s of quiet PCM (%.2f s of silence)' % (kept / 176400),
+         pcm, idle_at_48k, 'ok' if ok else 'FAIL'))
 sys.exit(0 if ok else 1)
 PY
     then :; else bad; fi
@@ -130,6 +148,7 @@ play 0 "--dsd dop --from $from:5119 --group 239.69.250.1,239.69.250.2"
 said 'the sender says that the stream is PCM' "it is told PCM"
 said 'the sender says that the stream is DSD' "and DSD"
 once 'the stream is DSD: played bit for bit' 1 "it opens its DAC for DSD once"
+once 'quiet PCM behind it,' 1 "its DAC did not run dry before it was taken out of DSD"
 check dop
 
 echo "The same with a DAC that has a DSD format"

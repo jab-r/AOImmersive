@@ -79,7 +79,7 @@ $(BUILD)/dac-idle-test: test/dac_idle_test.c src/dac_coreaudio.c src/dac.h | $(B
 	$(CC) $(CFLAGS) $(INCLUDES) test/dac_idle_test.c -o $@ $(DAC_LIBS) -lm
 endif
 
-$(BUILD)/dop-tool: test/dop_tool.c | $(BUILD)
+$(BUILD)/dop-tool: test/dop_tool.c src/dsd_wire.h | $(BUILD)
 	$(CC) $(CFLAGS) test/dop_tool.c -o $@
 
 $(BUILD)/phase-tool: test/phase_tool.c | $(BUILD)
