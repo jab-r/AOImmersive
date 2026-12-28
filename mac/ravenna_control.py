@@ -90,6 +90,7 @@ GROUPS_FROM = 100
 PORTS_FROM = 5103
 NUMBERS = 20
 MAX_FOLDERS = 32
+MUSIC_LOOK_S = 2.0                       # how often it is seen which folders of music are there
 ENDPOINT_GONE_S = 60.0
 AGAIN_S = 3.0                            # before a sender that ended is started again
 ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
@@ -541,6 +542,53 @@ def rooms(cards, endpoints, ours=()):
     return {'rooms': out, 'others': others, 'new': new}
 
 
+class Library(P.Library):
+    """The player's library, for folders that come and go. A Mac's music is often on a share, which is mounted
+    after the page has started as likely as before it, and is gone for a while now and then. So every folder
+    that was chosen has its place among the roots whether it is there or not, which keeps the paths of what is
+    queued; one that is not there is not shown, and is shown by itself once it is."""
+
+    def __init__(self, folders, play, cache):
+        super().__init__(folders, play, cache)
+        self.there = [os.path.isdir(r) for r in self.roots]
+        self.stale = False       # the list that is searched is of other folders than are there now
+
+    def folders(self, folders):
+        """The folders chosen are these from now on."""
+        roots = [os.path.realpath(f) for f in folders]
+        there = [os.path.isdir(r) for r in roots]
+        with self.lock:
+            self.roots, self.there = roots, there
+            self.names = [os.path.basename(r.rstrip('/')) or r for r in roots]
+
+    def browse(self, path):
+        if path != '':
+            return super().browse(path)
+        with self.lock:
+            shown = [{'name': n, 'path': str(i)} for i, n in enumerate(self.names) if self.there[i]]
+        return {'path': '', 'name': '', 'up': [], 'folders': shown, 'tracks': []}
+
+    def look(self):
+        """See which of the folders are there now. Where that has changed, the list that is searched is made anew."""
+        with self.lock:
+            roots = list(self.roots)
+        there = [os.path.isdir(r) for r in roots]       # outside the lock: a share that does not answer takes long
+        with self.lock:
+            if roots == self.roots and there != self.there:
+                self.there = there
+                self.stale = True
+            again = self.stale and not self.indexing
+            if again:
+                self.stale = False
+        if again:
+            threading.Thread(target=self.scan, daemon=True).start()
+
+    def watch(self):
+        while True:
+            time.sleep(MUSIC_LOOK_S)
+            self.look()
+
+
 class Handler(P.Handler):
     """The player's page and requests, and those of this Mac beside them, at /mac."""
     server_version = 'ravenna-control'
@@ -558,9 +606,7 @@ class Handler(P.Handler):
         with made.lock:
             made.settings['music'] = folders
             made.keep()
-        with library.lock:
-            library.roots = [os.path.realpath(f) for f in folders if os.path.isdir(f)]
-            library.names = [os.path.basename(r.rstrip('/')) or r for r in library.roots]
+        library.folders(folders)
         library.forget()
         threading.Thread(target=library.scan, daemon=True).start()
 
@@ -764,14 +810,15 @@ def main():
     P.LEVEL_DIR = folder
     P.HELPER = os.environ.get('RAVENNA_ROOM_HELPER', DRIVER)     # there: rooms can be made
 
-    # No folder is taken for granted: those of --music and of the page, which are kept.
+    # No folder is taken for granted: those of --music and of the page, which are kept. One that is not there
+    # now, as on a share that is not mounted yet, is among them all the same (Library).
     with made.lock:
         for m in a.music:
             if os.path.realpath(m) not in made.settings['music']:
                 made.settings['music'].append(os.path.realpath(m))
         made.keep()
-        music = [m for m in made.settings['music'] if os.path.isdir(m)]
-    library = P.Library(music, play, os.path.join(folder, 'player.json'))
+        music = list(made.settings['music'])
+    library = Library(music, play, os.path.join(folder, 'player.json'))
     cards = made.cards()
     player = P.Player(play, None, cards[0]['name'] if cards else '', os.path.join(folder, 'card'))
     levels = P.Levels(os.path.join(folder, 'levels'))
@@ -793,6 +840,7 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, leave)
     threading.Thread(target=library.scan, daemon=True).start()
+    threading.Thread(target=library.watch, daemon=True).start()
     print('ravenna-control: http://%s:%d' % ('localhost' if a.bind == '127.0.0.1' else a.bind or host,
                                              server.server_address[1]), flush=True)
     try:

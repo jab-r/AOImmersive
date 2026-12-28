@@ -159,6 +159,8 @@ Nothing is restarted for the change and PTP stays locked; receivers follow a cha
   Its source is chosen there as well.
   A room is removed here, and its sound device with it.
 - **Folders of music**: added and removed by their path, in a browser on the Mac itself only, since any folder the Mac can read can be named.
+  A folder that is not there, as on a share that is not mounted yet or has gone away, stays chosen and keeps its place; it is left out of **Music** meanwhile and is shown again within a few seconds of being back, without the page being started again.
+  `control_test.py` has both, a folder that is missing when the page starts and one that goes and comes back; with a real share it was seen once that the page showed no music when the share was mounted after it had started, which is what this is for, and the cure was not tried with a real share.
 - **Network**: the interface and the PTP domain, for all rooms.
   The addresses are not asked for: room N has its streams from 239.69.(100+N).10, apart from those of a Linux sender's rooms, and answers receivers at port 5103+N.
 - **Volume of this Mac's sound devices**, since the volume keys reach only the one that the Mac plays to, and a receiver on the same Mac plays through another.
