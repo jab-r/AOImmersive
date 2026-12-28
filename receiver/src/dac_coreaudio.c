@@ -7,7 +7,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * CoreAudio asks for audio, a few milliseconds at a time, where ALSA is
  * handed it. So the queue is ours: dac_write() fills it and CoreAudio's
  * thread empties it, playing silence until dac_start() and after the queue
- * has run dry. What CoreAudio asks for is heard some milliseconds later, so
+ * has run dry: zeros, or the silence of DSD where DoP was played last, see
+ * note_given(). What CoreAudio asks for is heard some milliseconds later, so
  * the first request after dac_start() leaves out as much of the queue as
  * should have been heard by then. With every request CoreAudio says when that audio reaches the
  * hardware, which is what the delay is worked out from; between requests it
@@ -36,6 +37,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define PERIOD_PART    8           /* ...and of the queue */
 #define RATE_WAIT_MS   5000
 #define STALE_NS       1000000000ll
+#define DOP_RUN        16          /* frames with DoP markers in turn: the DAC is in DSD */
 
 const char *const dac_help = "CoreAudio output device, by its name or UID, or\n"
                              "                       \"default\"";
@@ -57,6 +59,8 @@ struct dac {
     int                 running, xrun;
     uint64_t            start_host;   /* when the queue was to start; 0: playing since */
     uint64_t            end_host;     /* when the hardware takes frame `rd` */
+    uint8_t             marker;       /* the DoP marker of the last frame the device got; 0: none */
+    int                 marked;       /* frames with markers in turn up to it, DOP_RUN at most */
 };
 
 static OSStatus get(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope,
@@ -329,6 +333,32 @@ static long out_latency(AudioObjectID dev)
     return frames;
 }
 
+/* A DAC that plays DoP must not get digital zero. To a DAC in DSD mode zeros
+ * are neither DSD nor a way out of it: the iFi GO link 2 Max, given zeros
+ * where this queue had run dry in the sender's pause and then taken to PCM,
+ * hissed, also behind the PCM words that take it out of DSD cleanly
+ * otherwise (docs/receiver.md, "Leaving DSD"). So while the last frames the
+ * device got were DoP, an empty or stopped queue gives the silence of DSD
+ * with the markers carrying on, until frames are queued again: more DSD, or
+ * the PCM that leads out of it.
+ *
+ * DoP is known as dop_look() knows it, by 0x05 and 0xFA in turn on top of
+ * the samples; here in every channel of DOP_RUN frames in a row, which music
+ * does not do. `frame` is one that goes to the device now. */
+static void note_given(struct dac *d, const uint8_t *frame)
+{
+    const uint8_t m = frame[2];
+    int dop = m == 0x05 || m == 0xFA;
+    for (int c = 1; dop && c < d->channels; c++) dop = frame[c * 3 + 2] == m;
+    if (!dop) {
+        d->marker = 0;
+        d->marked = 0;
+        return;
+    }
+    d->marked = d->marker == (uint8_t)(m ^ 0xFF) ? d->marked + (d->marked < DOP_RUN) : 1;
+    d->marker = m;
+}
+
 static OSStatus on_io(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
                       const AudioTimeStamp *in_time, AudioBufferList *out, const AudioTimeStamp *out_time,
                       void *ctx)
@@ -359,6 +389,11 @@ static OSStatus on_io(AudioObjectID dev, const AudioTimeStamp *now, const AudioB
             d->xrun = 1;
         }
     }
+    /* Of many frames the last DOP_RUN say as much as all of them. */
+    for (size_t k = take < DOP_RUN ? take : DOP_RUN; k; k--)
+        note_given(d, d->ring + (size_t)((d->rd + take - k) % (uint64_t)d->cap) * d->row);
+    const size_t idle = d->marked == DOP_RUN ? n - take : 0;
+    const uint8_t last = d->marker;
     int base = 0;
     for (UInt32 b = 0; b < out->mNumberBuffers; b++) {
         const int chs = (int)out->mBuffers[b].mNumberChannels;
@@ -373,8 +408,19 @@ static OSStatus on_io(AudioObjectID dev, const AudioTimeStamp *now, const AudioB
                 o[f * (size_t)chs + (size_t)c] = (float)v * (1.0f / 8388608.0f);
                 if (++at_frame == (size_t)d->cap) at_frame = 0;
             }
+            for (size_t f = 0; f < idle; f++) {
+                const uint8_t m = (f & 1) ? last : (uint8_t)(last ^ 0xFF);
+                const int32_t v = (int32_t)((uint32_t)m << 24 | 0x696900u) >> 8;
+                o[(take + f) * (size_t)chs + (size_t)c] = (float)v * (1.0f / 8388608.0f);
+            }
         }
         base += chs;
+    }
+    if (idle & 1) {
+        d->marker = (uint8_t)(last ^ 0xFF);
+    } else if (!idle && take < n) {
+        d->marker = 0;      /* zeros went out: DoP begins from nothing again */
+        d->marked = 0;
     }
     d->rd += take;
     d->end_host = at + (uint64_t)((double)n * 1e9 / d->rate / d->ns_per_tick);

@@ -181,10 +181,11 @@ HQPlayer Embedded 5.13 on Ubuntu 24.04 has played a 96 kHz track this way, upsam
 
 - **Rate:** the streams take the rate of the program, 44.1 kHz to 3072 kHz, and nothing is resampled.
   At a change, also between PCM and DSD, they pause as between files, and what the program plays then is heard 2.5 seconds late but complete.
+  After DSD the pause is 5 seconds, since a DAC that played DoP has to be brought out of DSD first; see "Leaving DSD" in [receiver.md](receiver.md).
 - **Clock:** a program plays at the speed of the sound card, and `ravenna-tx` keeps the card at the speed of PTP.
   So the program follows the speakers, and no sample is dropped or repeated.
 - **Delay:** about 0.2 seconds.
-  The pause at a change of rate adds to it, but the sound card then runs 15 % slower until the delay is back to normal, which takes about 15 seconds.
+  The pause at a change of rate adds to it, but the sound card then runs 15 % slower until the delay is back to normal, which takes about 15 seconds, and twice that after DSD.
   The streams keep their speed, so this cannot be heard; only the time that the program displays runs slower.
 - **Between programs** the streams go on with silence, so that receivers stay in sync, for 30 seconds.
   Then the sender stops sending until a program plays again, and says so: "no program has played for 30 s: sending nothing until one does".
@@ -211,6 +212,9 @@ It is sent bit for bit, at any rate up to DSD2048, in one of two forms:
   Up to DSD256 this is meant to be what Merging's driver for Linux sends: it was read from that driver's source, and has not been tried against Merging equipment or anyone else's.
 - **As DoP**, in the 24-bit samples of an ordinary stream at one sixteenth of the DSD rate.
   It takes half as much again on the network.
+
+The sender says what its streams carry (PCM, DSD as DoP, or DSD as it is), so that the project's receivers need not tell it from the samples: in its replies to receivers that ask it, and in a line to everyone a few times a second; see "The sender says what the stream is" in [`receiver.md`](receiver.md).
+It needs `--unicast` for both, and says nothing of a PCM file at a rate that DoP has, which may hold DoP.
 
 `--dsd-wire` says which:
 

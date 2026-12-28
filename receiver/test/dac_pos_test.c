@@ -82,6 +82,30 @@ int main(void)
     dac_pos_restart(&p);
     check("a restart forgets what was in flight", dac_pos_queued(&p, 300, 200) == 300.0);
 
+    /* A DAC that plays at its own speed, as for DSD bit for bit: an error
+     * that nothing puts right, for a minute. What was learned before of the
+     * DAC's rate is still there for the PCM that follows. */
+    struct sync_servo s;
+    sync_servo_init(&s, 1000.0);
+    for (int i = 0; i < 600; i++) {
+        sync_servo_add(&s, 20e-6);
+        sync_servo_update(&s, 0.1);
+    }
+    const double learned = s.integ;
+    for (int i = 0; i < 600; i++) {
+        sync_servo_add(&s, -600e-6);
+        sync_servo_watch(&s, 0.1);
+    }
+    check("watched only, the servo sees the error", s.valid && fabs(s.mean_err_s + 600e-6) < 1e-9);
+    check("and keeps the rate it had learned", s.integ == learned && fabs(learned) < 100e-6);
+    sync_servo_restart(&s);
+    check("which is where the next stream begins", s.offset == learned);
+    for (int i = 0; i < 600; i++) {
+        sync_servo_add(&s, -600e-6);
+        sync_servo_update(&s, 0.1);
+    }
+    check("fed to the loop, the same error would have taken it to the limit", fabs(s.integ + 1000e-6) < 1e-9);
+
     printf("dac-pos-test: %s\n", fails ? "FAIL" : "ALL PASS");
     return fails != 0;
 }

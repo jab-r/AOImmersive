@@ -145,6 +145,22 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
     return at;
 }
 
+size_t format_put(char out[DISCOVER_MAX + 1], const struct format_msg *f)
+{
+    static const char *const kinds[] = { "", "pcm", "dop", "dsd" };
+    const uint32_t g = ntohl(f->group.s_addr);
+    size_t at = (size_t)snprintf(out, DISCOVER_MAX, "%s{\"serial\":%u,\"kind\":\"%s\",\"rate\":%d,\"group\":\"%u.%u.%u.%u\"",
+                                 FORMAT_WORD, (unsigned)f->serial, kinds[f->kind], f->rate_hz,
+                                 g >> 24, g >> 16 & 255, g >> 8 & 255, g & 255);
+    at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"channels\":%d", f->channels);
+    if (f->kind == KIND_DSD) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"dsd_bytes\":%d", f->dsd_bytes);
+    if (f->from_known) at += (size_t)snprintf(out + at, DISCOVER_MAX - at, ",\"from\":%u", (unsigned)f->from_ts);
+    at = put_text(out, at, "card", f->card);
+    out[at++] = '}';
+    out[at] = 0;
+    return at;
+}
+
 /* The value of "key" in a flat JSON object, after its colon and any spaces. */
 static const char *value_of(const char *text, const char *key)
 {
@@ -249,6 +265,39 @@ int set_get(const char *msg, size_t len, const struct endpoint *me, struct set_m
            || out->dop != -1 || out->identify;
 }
 
+int format_get(const char *msg, size_t len, struct format_msg *f)
+{
+    const size_t word = strlen(FORMAT_WORD);
+    char text[DISCOVER_MAX + 1], kind[8], group[20];
+    unsigned a, b, c, d;
+    memset(f, 0, sizeof(*f));
+    if (len <= word || len > DISCOVER_MAX || memcmp(msg, FORMAT_WORD, word) != 0) return 0;
+    memcpy(text, msg + word, len - word);
+    text[len - word] = 0;
+    const char *serial = value_of(text, "serial"), *rate = value_of(text, "rate");
+    if (!serial || !rate || !text_of(text, "kind", kind, sizeof(kind))) return 0;
+    f->kind = strcmp(kind, "pcm") == 0 ? KIND_PCM : strcmp(kind, "dop") == 0 ? KIND_DOP
+            : strcmp(kind, "dsd") == 0 ? KIND_DSD : KIND_NONE;
+    f->serial = (uint32_t)strtoul(serial, NULL, 10);
+    f->rate_hz = atoi(rate);
+    if (f->kind == KIND_NONE || f->rate_hz <= 0) return 0;
+    if (!text_of(text, "group", group, sizeof(group)) || sscanf(group, "%u.%u.%u.%u", &a, &b, &c, &d) != 4
+        || a > 255 || b > 255 || c > 255 || d > 255) return 0;
+    f->group.s_addr = htonl(a << 24 | b << 16 | c << 8 | d);
+    const char *at = value_of(text, "channels");
+    f->channels = at ? atoi(at) : 1;
+    if (f->channels < 1 || f->channels > UNICAST_MAX_CH) return 0;
+    at = value_of(text, "dsd_bytes");
+    f->dsd_bytes = at ? atoi(at) : 0;
+    if ((f->kind == KIND_DSD) != (f->dsd_bytes > 0) || f->dsd_bytes > 32) return 0;
+    if ((at = value_of(text, "from")) != NULL) {
+        f->from_known = 1;
+        f->from_ts = (uint32_t)strtoul(at, NULL, 10);
+    }
+    if (value_of(text, "card") && !text_of(text, "card", f->card, sizeof(f->card))) return 0;
+    return 1;
+}
+
 int endpoint_get(const char *msg, size_t len, struct endpoint *e)
 {
     const size_t word = strlen(ENDPOINT_WORD " ");
@@ -327,6 +376,10 @@ static struct {
     atomic_int       hear_fd;          /* -1: it does not listen to other receivers */
     _Atomic uint64_t hear_ns;          /* since when it does */
     _Atomic uint64_t other_ns;         /* when one of the same card was last heard; 0: never */
+    char             stream_card[UNICAST_NAME];    /* under the lock: whose FORMAT_WORD lines are kept, */
+    struct in_addr   stream_group;                 /* ... or those of the stream to this group */
+    struct format_msg format;                      /* the last of them, */
+    uint64_t         format_ns;                    /* ... and when it came; 0: none */
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER, .hear_fd = -1 };
 
 static const char *const clocks[] = { "", "PTP", "sender", "arrival", "PTP, held" };
@@ -389,6 +442,18 @@ static void *say(void *arg)
                 struct endpoint other;
                 const ssize_t n = recvfrom(hear_fd, msg, sizeof(msg), MSG_DONTWAIT, NULL, NULL);
                 if (n <= 0) break;
+                struct format_msg f;
+                if (format_get(msg, (size_t)n, &f)) {
+                    pthread_mutex_lock(&g.lock);
+                    const uint32_t off = ntohl(g.stream_group.s_addr) - ntohl(f.group.s_addr);
+                    if (g.stream_card[0] ? strcasecmp(f.card, g.stream_card) == 0
+                                         : g.stream_group.s_addr && off < (uint32_t)f.channels) {
+                        g.format = f;
+                        g.format_ns = mono_ns();
+                    }
+                    pthread_mutex_unlock(&g.lock);
+                    continue;
+                }
                 if (!endpoint_get(msg, (size_t)n, &other)) continue;
                 pthread_mutex_lock(&g.lock);
                 const int same = g.fixed.card[0] && strcasecmp(other.card, g.fixed.card) == 0 &&
@@ -455,6 +520,24 @@ void announce_hear(struct in_addr on)
     if (fd < 0) return;
     atomic_store(&g.hear_ns, mono_ns());
     atomic_store(&g.hear_fd, fd);
+}
+
+void announce_stream(const char *card, struct in_addr group)
+{
+    pthread_mutex_lock(&g.lock);
+    snprintf(g.stream_card, sizeof(g.stream_card), "%s", card ? card : "");
+    g.stream_group = group;
+    g.format_ns = 0;
+    pthread_mutex_unlock(&g.lock);
+}
+
+int announce_format(struct format_msg *f)
+{
+    pthread_mutex_lock(&g.lock);
+    const int fresh = g.format_ns && mono_ns() - g.format_ns < FORMAT_FRESH_NS;
+    if (fresh) *f = g.format;
+    pthread_mutex_unlock(&g.lock);
+    return fresh;
 }
 
 int announce_others(void)

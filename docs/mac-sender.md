@@ -49,6 +49,7 @@ If a folder has the same track in several formats, it plays once, from the first
 Several files, or a folder in name order, play without gaps while they share one sample rate and channel layout.
 Where either changes, the streams pause for 2.5 seconds and go on at the new rate; nothing is resampled.
 Half a second of that lets receivers play out, and two seconds of silence let them find the new rate and let their DACs settle.
+After DSD it is two and a half seconds more: a DAC that played DoP is brought out of DSD in that time, as "Leaving DSD" in [receiver.md](receiver.md) says.
 All files are checked before the first one plays, so a missing room correction for one of the rates shows at once.
 Receivers must follow the rate, as `ravenna-rx` does; others have to be set by hand.
 

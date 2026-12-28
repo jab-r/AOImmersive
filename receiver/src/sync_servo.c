@@ -40,6 +40,15 @@ void sync_servo_add(struct sync_servo *s, double err_s)
     s->n++;
 }
 
+void sync_servo_watch(struct sync_servo *s, double dt_s)
+{
+    if (s->n == 0 || !(dt_s > 0.0)) return;
+    s->mean_err_s = s->acc / (double)s->n;
+    s->acc = 0.0;
+    s->n = 0;
+    s->valid = 1;
+}
+
 double sync_servo_update(struct sync_servo *s, double dt_s)
 {
     if (s->n == 0 || !(dt_s > 0.0)) return 1.0 + s->offset;

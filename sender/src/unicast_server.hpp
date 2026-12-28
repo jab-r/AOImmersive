@@ -42,6 +42,17 @@ public:
      * frame of the native stream. */
     void set_rate(int rate_hz, int frames, int dsd_bytes = 0);
 
+    /* The format is said to receivers, so that none has to tell it from the
+     * samples (unicast.h, discover.h): with set_rate(), what follows, and
+     * whenever it changes, whether the streams carry DSD as it is. KIND_DOP
+     * is DSD here, however it is sent; KIND_NONE is said of what the sender
+     * does not know itself, such as a PCM file at a rate that DoP has, which
+     * may hold DoP. say_format(false), before start(), says nothing, as a
+     * sender from before this. */
+    void set_content(stream_kind kind);
+    void set_streams_native(bool native);
+    void say_format(bool say) { say_format_ = say; }
+
     /* From the sending thread: the clock, whenever it has changed, and one
      * packet time of audio, as for rtp_out_send(). `count` is that of its
      * first sample since the PTP epoch, of which the timestamp is made. */
@@ -81,6 +92,7 @@ private:
     void forget_silent(uint64_t now_ns);
     void hear(const uint8_t *msg, size_t len, uint64_t now_ns);
     void deliver(receiver &x, const uint8_t *pkt, size_t len);
+    void tell_format(uint64_t now_ns);
 
     int fd_ = -1;
     int find_fd_ = -1;       /* hears what is asked of everyone (discover.h) */
@@ -92,6 +104,14 @@ private:
     uint8_t dsd_payload_type_ = 0;
     bool native_ok_ = false;
     std::atomic<int> dsd_bytes_{0};
+    bool say_format_ = true;
+    std::atomic<int> content_{KIND_NONE};        /* what is sent: KIND_DOP is DSD, */
+    std::atomic<bool> streams_native_{false};    /* ... in the streams as it is */
+    std::atomic<uint32_t> serial_{1};            /* of the format */
+    std::atomic<bool> from_known_{false};        /* its first packet has gone out, */
+    std::atomic<uint64_t> from_count_{0};        /* ... with this count */
+    uint32_t told_serial_ = 0;                   /* of the answering thread: what it last said to everyone, */
+    uint64_t told_ns_ = 0;                       /* ... and when */
     std::vector<listener> listeners_;        /* of the answering thread */
     std::atomic<bool> listeners_native_{false};
     uint64_t secret_ = 0;

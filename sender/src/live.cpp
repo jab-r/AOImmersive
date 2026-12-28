@@ -19,6 +19,7 @@ constexpr double BUFFER_BYTES = 128e6;
 constexpr double START_S = 0.2;        /* buffered before a program is heard, and kept */
 constexpr long CHUNK = 1024;
 constexpr int WAIT_MS = 100;
+constexpr int UNLIKE_MS = 20;      /* of the other kind, PCM or DSD, before it is taken for a change */
 constexpr double PPM_PER_MS = 20.0;    /* puts the buffer right with a time constant of 50 s */
 constexpr double STEER_MAX_PPM = 500.0;
 constexpr double SLOW_PPM = -150000.0; /* to use up what is too much */
@@ -130,6 +131,7 @@ bool live_feed::take(const live_format &f)
         src_.held.clear();
     }
     bool ours = true;
+    std::vector<uint8_t> unlike;    /* pieces that look like the other kind; see below */
     const uint64_t lost = lost_.load();
     const size_t block = filter_ ? filter_->block() : 0;
     size_t held = 0;
@@ -150,10 +152,24 @@ bool live_feed::take(const live_format &f)
             if (stop_.load()) break;
             if ((got = src_.read(to, room)) <= 0) break;
             const content c = dop_look(to, got, f_.channels);
-            if (c != content::UNKNOWN && (c == content::DSD) != f_.dsd) {
-                src_.held.assign(to, to + (size_t)got * in_row_);
+            const bool other = c != content::UNKNOWN && (c == content::DSD) != f_.dsd;
+            if (other) {
+                /* One piece that looks like the other kind is not a change:
+                 * where a program stopped and another began, DoP follows
+                 * silence within a piece, or its markers miss a turn, and
+                 * that reads as PCM. It is a change when it stays so for
+                 * UNLIKE_MS; until then the pieces are kept, for whichever
+                 * feed they turn out to be for. */
+                unlike.insert(unlike.end(), to, to + (size_t)got * in_row_);
+                if (!filter_ && unlike.size() / in_row_ < (size_t)f_.rate_hz * UNLIKE_MS / 1000) continue;
+                src_.held.swap(unlike);
+                unlike.clear();
                 ours = false;
                 break;
+            }
+            if (!unlike.empty()) {       /* it was nothing: on they go, before this piece */
+                put(unlike.data(), unlike.size() / in_row_);
+                unlike.clear();
             }
         }
         if (!filter_) put(in_.data(), (uint64_t)got);

@@ -77,7 +77,12 @@ public:
         t_ += (double)n * 1e9 / (rate_ * (1.0 + (error_ + ppm_.load()) * 1e-6));
         host_wait_until_ns((uint64_t)t_);
         for (long i = 0; i < n; i++) {
-            const uint32_t mark = ++count_ & 1 ? 0x050000 : 0xFA0000;
+            if (zeros_.load() > 0) {
+                memset(out + i * 6, 0, 6);
+                if (zeros_.fetch_sub(1) == 1) flip_ ^= 1;
+                continue;
+            }
+            const uint32_t mark = (++count_ ^ flip_) & 1 ? 0x050000 : 0xFA0000;
             put24(out + i * 6, dsd_.load() ? mark | (count_ & 0xffff) : count_);
             put24(out + i * 6 + 3, dsd_.load() ? mark | (~count_ & 0xffff) : ~count_ & 0xffffff);
         }
@@ -85,6 +90,9 @@ public:
         return n;
     }
     void close() override { closes++; }
+    /* The next frames are silence, and after them the markers miss a turn:
+     * as where one program stops and another begins in DSD. */
+    void splice(int zeros) { zeros_.store(zeros); }
     /* The program is gone, whatever it still had to play. */
     void stop() { on_.store(false); }
     std::atomic<int> closes{0};
@@ -96,7 +104,8 @@ private:
     int rate_ = 0;
     std::atomic<uint64_t> left_{0};
     std::atomic<bool> on_{false}, dsd_{false};
-    uint32_t count_ = 0;
+    uint32_t count_ = 0, flip_ = 0;
+    std::atomic<int> zeros_{0};
 };
 
 /* Takes packets in real time, as the sending thread does. */
@@ -215,6 +224,30 @@ int main()
             }
         }
         check(good == RATE && wrong == 0, "  which plays them all", (double)good);
+
+        /* DSD in which silence is followed by DSD within a piece, with the
+         * markers a turn out: one program stopped and another began. That is
+         * no change to PCM, and nothing of it is lost. */
+        {
+            pretend src6(0.0);
+            src6.dsd(true);
+            live_feed d(src6, {RATE, 2, "", true});
+            src6.play(RATE, RATE * 2);
+            uint8_t b[48 * 6];
+            uint64_t marked = 0, at = host_now_ns();
+            feed::result worst = feed::OK;
+            for (int i = 0; i < 2600; i++) {
+                host_wait_until_ns(at += 1000000);
+                if (i == 600) src6.splice(100);
+                if (i == 1200) src6.splice(7);
+                const feed::result got = d.read(b, 48);
+                if (got == feed::END) worst = got;
+                if (got != feed::OK) continue;
+                for (int k = 0; k < 48; k++) marked += get24(b + k * 6) >> 16 == 0x05 || get24(b + k * 6) >> 16 == 0xFA;
+            }
+            check(worst != feed::END && !d.other(), "DSD after a moment of silence, its markers a turn out: no change", d.other());
+            check(marked == (uint64_t)RATE * 2 - 107, "  and every frame of it comes out", (double)marked);
+        }
 
         /* A program that stops just as it turned to DSD leaves the source
          * open with frames held; the next feed must let it go, or a sound

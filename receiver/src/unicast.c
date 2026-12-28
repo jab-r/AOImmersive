@@ -15,6 +15,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #define CARD     4
 #define REQUEST_LEN  (HEAD + 16)
 #define REPLY_LEN    (HEAD + 40)
+#define FORMAT_LEN   12    /* after a reply: kind, flags, two spare bytes, serial, first timestamp */
+#define FROM_KNOWN   1
 #define CARD_LEN     (HEAD + 4 + UNICAST_NAME)
 #define BYE          1     /* a request's first byte of detail */
 #define NATIVE       2
@@ -87,6 +89,13 @@ size_t unicast_put_reply(uint8_t out[UNICAST_MAX_MSG], const struct unicast_repl
     p = put(p, r->t1_ns, 8);
     p = put(p, r->t2_ns, 8);
     p = put(p, r->t3_ns, 8);
+    if (r->kind != KIND_NONE) {
+        p = put(p, (uint64_t)r->kind, 1);
+        p = put(p, r->from_known ? FROM_KNOWN : 0, 1);
+        p = put(p, 0, 2);
+        p = put(p, r->serial, 4);
+        p = put(p, r->from_known ? r->from_ts : 0, 4);
+    }
     return (size_t)(p - out);
 }
 
@@ -107,6 +116,13 @@ int unicast_get_reply(const uint8_t *p, size_t len, struct unicast_reply *r)
     r->t1_ns = get(&p, 8);
     r->t2_ns = get(&p, 8);
     r->t3_ns = get(&p, 8);
+    if (len >= REPLY_LEN + FORMAT_LEN && p[0] >= KIND_PCM && p[0] <= KIND_DSD) {
+        r->kind = (enum stream_kind)p[0];
+        r->from_known = (p[1] & FROM_KNOWN) != 0;
+        p += 4;
+        r->serial = (uint32_t)get(&p, 4);
+        r->from_ts = (uint32_t)get(&p, 4);
+    }
     return 0;
 }
 

@@ -185,6 +185,36 @@ int main(void)
     memset(e.name, 'n', sizeof(e.name) - 1);
     memset(e.dac, 'd', sizeof(e.dac) - 1);
     memset(e.sender, 's', sizeof(e.sender) - 1);
+    {
+        /* What a sender says of its streams. */
+        struct format_msg f = { .card = "desk", .channels = 2, .serial = 7, .kind = KIND_DOP, .rate_hz = 176400,
+                                .from_known = 1, .from_ts = 4000000000u }, g;
+        f.group.s_addr = htonl(0xEF45040Au);
+        char said[DISCOVER_MAX + 1];
+        size_t n = format_put(said, &f);
+        check("a sender's line on its format is read back", format_get(said, n, &g) && g.kind == KIND_DOP
+              && g.serial == 7 && g.rate_hz == 176400 && g.channels == 2 && g.group.s_addr == f.group.s_addr
+              && g.from_known && g.from_ts == 4000000000u && strcmp(g.card, "desk") == 0 && g.dsd_bytes == 0);
+        check("  as a line of text", strstr(said, "aoimmersive-format-1 {") == said && strstr(said, "\"kind\":\"dop\"")
+              && strstr(said, "\"group\":\"239.69.4.10\""));
+        f.kind = KIND_DSD;
+        f.rate_hz = 352800;
+        f.dsd_bytes = 1;
+        f.from_known = 0;
+        f.card[0] = 0;
+        n = format_put(said, &f);
+        check("  native DSD with its bytes, and no card", format_get(said, n, &g) && g.kind == KIND_DSD
+              && g.dsd_bytes == 1 && !g.from_known && g.card[0] == 0);
+        const char *bad[] = { "aoimmersive-format-1 {\"serial\":1,\"kind\":\"mp3\",\"rate\":48000,\"group\":\"239.1.1.1\"}",
+                              "aoimmersive-format-1 {\"serial\":1,\"kind\":\"pcm\",\"rate\":0,\"group\":\"239.1.1.1\"}",
+                              "aoimmersive-format-1 {\"serial\":1,\"kind\":\"pcm\",\"rate\":48000}",
+                              "aoimmersive-format-1 {\"serial\":1,\"kind\":\"dsd\",\"rate\":352800,\"group\":\"239.1.1.1\"}",
+                              "aoimmersive-format-1 {\"serial\":1,\"kind\":\"pcm\",\"rate\":48000,\"group\":\"239.1.1.999\"}",
+                              "aoimmersive-endpoint-1 {\"serial\":1,\"kind\":\"pcm\",\"rate\":48000,\"group\":\"239.1.1.1\"}" };
+        int refused = 1;
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) refused &= !format_get(bad[i], strlen(bad[i]), &g);
+        check("  and a line that cannot be is not taken", refused);
+    }
     check("the longest line there can be is within what a message holds", endpoint_put(line, &e) <= DISCOVER_MAX
               && strstr(line, "\"locked\":true}"));
 

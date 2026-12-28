@@ -126,7 +126,20 @@ int main(void)
     for (int i = 0; i < 64; i++) memset(b + i * 6 + 3, 0, 3);
     check(dop_look(b, 64, 2) == DOP_DSD, "  also beside a silent channel");
     b[40 * 6 + 2] ^= 0xFF;
-    check(dop_look(b, 64, 2) == DOP_PCM, "one wrong marker: PCM");
+    check(dop_look(b, 64, 2) == DOP_DSD, "  and with one marker out of turn");
+    b[40 * 6 + 2] = 0x12;
+    check(dop_look(b, 64, 2) == DOP_PCM, "a sample with another byte on top: PCM");
+    make(b, 64, 0xFA);
+    make(b + 31 * 6, 33, 0xFA);        /* frame 30 has 0xFA on top as well */
+    check(dop_look(b, 64, 2) == DOP_DSD, "markers that start again at a change of track: still DSD");
+    memset(b + 31 * 6, 0, 5 * 6);
+    check(dop_look(b, 64, 2) == DOP_DSD, "  also with zeros between");
+    memset(b, 0, 40 * 6);
+    check(dop_look(b, 64, 2) == DOP_DSD, "DoP after zeros in one piece is DSD");
+    memset(b, 0, 60 * 6);
+    check(dop_look(b, 64, 2) == DOP_UNKNOWN, "  a few samples of it do not tell yet");
+    for (int i = 0; i < 64 * 2; i++) b[i * 3] = (uint8_t)i, b[i * 3 + 1] = 0x40, b[i * 3 + 2] = 0x05;
+    check(dop_look(b, 64, 2) == DOP_PCM, "0x05 on top of every sample, not in turn: PCM");
     memset(b, 0, sizeof(b));
     check(dop_look(b, 64, 2) == DOP_UNKNOWN, "zeros do not tell");
     b[63 * 6] = 1;

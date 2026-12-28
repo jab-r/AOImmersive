@@ -76,6 +76,10 @@ constexpr int64_t RESYNC_NS = 500000000;
 constexpr double PTP_LOST_S = 5.0;
 constexpr uint64_t PAUSE_NS = 500000000ull;     /* for receivers to play out, before a change of format */
 constexpr double LEAD_IN_S = 2.0;       /* for them to find the rate, and for the DAC to settle */
+/* After DSD a receiver gives its DAC quiet PCM before it closes it, which a
+ * DAC that played DoP needs to let go of DSD (leave_dop() in ravenna_rx.c).
+ * The next program waits for that as well, or its beginning would be lost. */
+constexpr double AFTER_DSD_S = DSD_LEAVE_MS * 1e-3;
 constexpr double IDLE_STOP_S = 30.0;    /* an input nobody plays to: silence for this long, then nothing */
 constexpr int PLATFORM_OPT = 1000;
 
@@ -147,6 +151,7 @@ struct options {
     double seconds = 0.0;
     double lead_in_s = LEAD_IN_S;
     enum { WIRE_AUTO, WIRE_DOP, WIRE_NATIVE } dsd_wire = WIRE_AUTO;
+    bool no_format = false;
     int dsd_payload_type = 0;    /* 0: the one after payload_type */
 };
 
@@ -277,6 +282,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"seconds", required_argument, nullptr, 's'},
         {"lead-in", required_argument, nullptr, 'I'},
         {"dsd-wire", required_argument, nullptr, 902},
+        {"no-format", no_argument, nullptr, 920},     /* say nothing of the format, as a sender from before it did */
         {"dsd-payload-type", required_argument, nullptr, 903},
         {"help", no_argument, nullptr, 'h'},
     };
@@ -309,6 +315,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
         case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
         case 900: o.level_file = optarg; break;
+        case 920: o.no_format = true; break;
         case 910: o.idle_stop_s = parse_double("--idle-stop", optarg, 0.0, 86400.0); break;
         case 901: o.play_socket = optarg; break;
         case 902:
@@ -392,6 +399,16 @@ public:
     /* Whether packets are to be finished with dop_finish(). */
     bool dsd() const { return dsd_; }
 
+    /* What it is known to be, to say to receivers. A file of PCM at a rate
+     * that DoP has may hold DoP, which nobody looked for; what a program
+     * plays is watched for that, and ends when it changes. */
+    bool watched = false;
+    stream_kind kind(int rate_hz) const
+    {
+        const bool dop_rate = rate_hz >= 176400 && (rate_hz % 176400 == 0 || rate_hz % 192000 == 0);
+        return dsd_ ? KIND_DOP : !p_ || watched || !dop_rate ? KIND_PCM : KIND_NONE;
+    }
+
     feed::result fill(int channels, int frames, uint8_t (*out)[RTP_OUT_MAX_FRAMES * 3])
     {
         if (p_) {
@@ -429,6 +446,7 @@ struct totals {
     unsigned long long packets = 0, late = 0, restarts = 0, underruns = 0;
     double seconds = 0.0;      /* of audio sent */
     uint64_t ended_ns = 0;     /* host time; 0: nothing sent yet */
+    bool dsd = false;          /* what ended then was DSD */
 };
 
 /* Send one source to its end. After another one, that is a change of format. */
@@ -441,7 +459,7 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     const uint64_t max_packets = o.seconds > 0.0
         ? (uint64_t)std::ceil(std::max(0.0, o.seconds - sum.seconds) * o.rate_hz / (double)frames) : 0;
     if (o.seconds > 0.0 && max_packets == 0) return;
-    const double lead_in_s = change ? std::max(o.lead_in_s, LEAD_IN_S) : o.lead_in_s;
+    const double lead_in_s = change ? std::max(o.lead_in_s, LEAD_IN_S + (sum.dsd ? AFTER_DSD_S : 0.0)) : o.lead_in_s;
     uint64_t lead_in = (uint64_t)std::ceil(lead_in_s * o.rate_hz / (double)frames);
     static uint8_t payload[RTP_OUT_MAX_CH][RTP_OUT_MAX_FRAMES * 3];
     memset(payload, 0, sizeof(payload));
@@ -487,6 +505,8 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     fflush(stdout);
 
     uni.set_rate(o.rate_hz, out.frames, dsd_bytes);
+    uni.set_content(src.kind(o.rate_hz));
+    uni.set_streams_native(native);
     uni.set_clock(clk.track);
     src.clock_rate(clk.track.rate * 1e6);
 
@@ -538,12 +558,14 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
         if (!native && silent && dsd_bytes && o.dsd_wire == options::WIRE_AUTO && uni.listeners_native()) {
             /* Before the music, there is nothing to hear of the change. */
             native = true;
+            uni.set_streams_native(true);
             g_format.say(dsd_wire_rate(o.rate_hz), 2 * out.frames / dsd_bytes, dsd_bytes);
             printf("ravenna-tx: every receiver heard listening to the streams takes DSD as it is (native): so from here\n");
             fflush(stdout);
         }
         if (native && o.dsd_wire == options::WIRE_AUTO && !uni.listeners_native()) {
             native = false;
+            uni.set_streams_native(false);
             g_format.say(o.rate_hz, out.frames, 0);
             printf("ravenna-tx: a receiver that listens to the streams does not take DSD as it is, or none is "
                    "heard any more: as DoP from here\n");
@@ -579,6 +601,7 @@ void send_stream(const options &o, rtp_out &out, unicast_server &uni, source &sr
     sum.underruns += underruns;
     sum.seconds += (double)(packets * frames) / o.rate_hz;
     sum.ended_ns = host_now_ns();
+    sum.dsd = src.dsd();
 }
 
 std::string address(in_addr a)
@@ -752,10 +775,26 @@ part wait_for_input(const options &o, const room_config &cfg, live_source &in,
                     std::vector<std::string> &room, playing &p, tx_platform &clk)
 {
     std::string told;
+    uint64_t quiet_ns = 0;     /* since when no program plays, with the input still open */
     while (!g_stop.load()) {
         live_format f;
         clk.poll();
-        if (!in.playing(f, 20)) continue;
+        if (!in.playing(f, 20)) {
+            /* The input is open, with frames held, after what was played
+             * changed between PCM and DSD. If the program stopped there,
+             * nothing follows: let go, or a sound card stays in that format
+             * and the next program cannot open it in another. */
+            if (in.held.empty()) continue;
+            const uint64_t now = host_now_ns();
+            if (!quiet_ns) quiet_ns = now;
+            if (now - quiet_ns < 200000000ull) continue;
+            in.close();
+            in.held.clear();
+            printf("ravenna-tx: input: the program stopped\n");
+            fflush(stdout);
+            continue;
+        }
+        quiet_ns = 0;
         track t{"input", {}};
         t.info.rate_hz = f.rate_hz;
         t.info.channels = f.channels;
@@ -908,6 +947,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     unicast_server uni;
     uni.describe(card, room);
     uni.set_dsd(o.dsd_payload_type, o.dsd_wire != options::WIRE_DOP);
+    uni.say_format(!o.no_format);
     if (o.unicast_port
         && !uni.start(cfg.if_addr, o.unicast_port, cfg.first_group, channels, o.rate_hz, frames,
                       o.payload_type, o.dscp))
@@ -997,6 +1037,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
             now->print();
         }
         source src(o, now->source(), now->mix.get(), now->file_channels, now->dsd);
+        src.watched = now->live != nullptr;
         std::atomic<bool> ended{false};
         std::thread sender([&] {
             send_stream(o, out, uni, src, pf, sum);

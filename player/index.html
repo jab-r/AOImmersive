@@ -232,6 +232,8 @@ function kind(t) {
     if (t.dsd) return t.layout + ' · DSD' + t.dsd;
     return t.layout + ' · ' + (Number.isInteger(k) ? k : k.toFixed(1)) + ' kHz · ' + t.bits + ' bit';
 }
+/* The second click of a double click is not another wish to play. */
+function once(what) { return e => { if (!e || e.detail < 2) what(); }; }
 function cover(path) { return '/api/cover?path=' + encodeURIComponent(path); }
 function picture(path, cls) {
     const img = el('img', { src: cover(path), alt: '', loading: 'lazy', class: cls || '' });
@@ -271,7 +273,7 @@ function trackRow(t, list) {
     const play = () => ask('add', list ? { paths: [list], how: 'now', start: t.path } : { paths: [t.path], how: 'now' });
     return el('li', { class: bad ? 'bad' : (playing() && playing().path === t.path ? 'now' : ''), 'data-path': t.path },
         el('span', { class: 'n' }, t.n != null ? String(t.n) : ''),
-        el('button', { class: 'what', disabled: bad, onclick: play, title: bad ? t.error : 'Play from here' },
+        el('button', { class: 'what', disabled: bad, onclick: once(play), title: bad ? t.error : 'Play from here' },
             el('b', {}, t.title),
             el('small', {}, bad ? t.error : [t.artist, list ? null : t.album].filter(Boolean).join(' · '))),
         el('span', { class: 'time' }, bad ? '' : clock(t.seconds)),
@@ -325,7 +327,7 @@ async function showMusic() {
                 el('p', {}, [artists.length === 1 ? artists[0] : null, kinds.length === 1 ? kinds[0] : 'mixed formats',
                              good.length + (good.length === 1 ? ' track' : ' tracks'), total ? clock(total) : null]
                              .filter(Boolean).join(' · ')),
-                el('button', { class: 'pill main', onclick: () => ask('add', { paths: [d.path], how: 'now' }) }, 'Play'),
+                el('button', { class: 'pill main', onclick: once(() => ask('add', { paths: [d.path], how: 'now' })) }, 'Play'),
                 el('button', { class: 'pill', onclick: () => ask('add', { paths: [d.path], how: 'next' }) }, 'Play next'),
                 el('button', { class: 'pill', onclick: () => ask('add', { paths: [d.path], how: 'end' }) }, 'Add to queue'))));
     }
@@ -380,7 +382,7 @@ function showQueue() {
     }
     const rows = queue.map((t, i) => el('li', { class: t.id === state.current ? 'now' : '' },
         el('span', { class: 'n' }, String(i + 1)),
-        el('button', { class: 'what', onclick: () => ask('play', { id: t.id }), title: 'Play' },
+        el('button', { class: 'what', onclick: once(() => ask('play', { id: t.id })), title: 'Play' },
             el('b', {}, t.title), el('small', {}, [t.artist, t.album, kind(t)].filter(Boolean).join(' · '))),
         el('span', { class: 'time' }, clock(t.seconds)),
         el('button', { class: 'do', 'aria-label': 'Move ' + t.title + ' up', title: 'Move up', disabled: i === 0,

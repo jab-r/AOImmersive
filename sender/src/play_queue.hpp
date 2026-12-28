@@ -83,6 +83,7 @@ private:
     int n_ = -1;                     /* which file of this player */
     uint64_t done_ = 0;              /* frames of it that were given */
     bool files_ = false;             /* what open() opened */
+    bool taken_ = false;             /* another player has come since open() */
     bool only_ = false;              /* nothing but files is sent */
     std::chrono::steady_clock::time_point looked_{};
     std::chrono::steady_clock::time_point said_;

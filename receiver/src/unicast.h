@@ -75,6 +75,12 @@ struct unicast_request {
     struct in_addr group[UNICAST_MAX_CH];    /* names the channels */
 };
 
+/* What a stream carries, said by its sender so that no receiver has to tell
+ * it from the samples: in the replies below, and to those who listen to the
+ * streams in FORMAT_WORD messages (discover.h). DoP is DSD in L24 samples;
+ * KIND_DSD is DSD as it is (dsd_wire.h). */
+enum stream_kind { KIND_NONE, KIND_PCM, KIND_DOP, KIND_DSD };
+
 struct unicast_reply {
     enum unicast_status status;
     uint32_t seq;
@@ -86,6 +92,12 @@ struct unicast_reply {
     int      others;       /* the sender knows of another receiver that plays this card; only with `knows` */
     uint64_t t1_ns;        /* copied from the request */
     uint64_t t2_ns, t3_ns; /* PTP time */
+    /* What this receiver is sent, at the end of the message, where a receiver
+     * from before it does not look; KIND_NONE from a sender from before it. */
+    enum stream_kind kind;
+    uint32_t serial;       /* goes up whenever the kind or the rate changes */
+    int      from_known;   /* the first packet of this format has been sent, */
+    uint32_t from_ts;      /* ... with this RTP timestamp */
 };
 
 struct unicast_card {
