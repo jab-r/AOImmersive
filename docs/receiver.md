@@ -223,16 +223,28 @@ A receiver does not have to tell DSD from PCM by the samples: the sender says it
 To a receiver that asks it for a copy it says it in its replies, with the rate; to those that listen to its streams, in a line to everyone on the network a few times a second and at once when it changes (`aoimmersive-format-1`, described in `receiver/src/discover.h`).
 It says the kind (PCM, DSD as DoP, or DSD as it is), the rate, a number that goes up at every change, and the timestamp of the first packet of the format.
 The timestamp is said and not yet used by a receiver.
+The line goes out as a broadcast and to a multicast group, as what receivers say of themselves does.
 
 A receiver goes by that, opens its DAC for what is said, and says so in its log ("the sender says that the stream is DSD").
-Samples that are not what the sender says, which are of the moments around a change, are left out: silence, and not DSD played as PCM.
+Samples that are not what the sender says, which are of the moments around a change, are left out: silence in their place, frame for frame, and not DSD played as PCM.
 What the sender said of another rate is of before a change and does not count.
+Nor does anything that was said while a receiver that listens finds the rate of a stream anew, as after a jump of its timestamps: that is of the rate before, so the samples tell until the DAC is opened, and what is said of the new rate counts from there.
 
 A sender says only what it knows.
 A DSD file is DSD, and what a program plays is watched for DoP.
-A file of PCM at a rate that DoP has (176.4 kHz and its multiples, 192 kHz and its) may hold DoP, which nobody looked for, so of that it says nothing.
-Where nothing is said, and with another maker's sender, a receiver looks at the samples as before, and its log says "the sender does not say what the stream is; the samples tell".
+A file of PCM at a rate that DoP has (176.4 kHz and its multiples, 192 kHz and its) may hold DoP, which nobody looked for: of that its replies say nothing, and its line says that it does not know (`"kind":"unknown"`).
+That takes back at once what it said before; a line that merely stopped would be believed for two seconds more, and after DSD at the same rate the beginning of such a file was lost to that.
+Where nothing is said or known, and with another maker's sender, a receiver looks at the samples as before, and its log says "the sender does not say what the stream is; the samples tell".
 At a rate that DoP does not have the stream is never taken for DSD.
+
+A sender says its line only while its packets go out, or are about to, and for a second after the last, which is longer than its pause before another format.
+For one second more it says that it does not know, and then nothing: one that has stopped does not go on speaking of what it last played.
+A room may be at a second sender, so a receiver that listens keeps only the line of the sender whose streams it listens to, by the group that the line names, and of its room.
+Like a message that sets a receiver, a line counts only from a network that the receiver is on, since a receiver is silent for what the line says the stream is not.
+Anyone on that network can send one, as anyone there can send to the streams' groups.
+
+Checked on Linux, on one machine with pretend DACs: a receiver in a room plays DSD bit for bit while lines with its card's name and other groups say PCM (`sender/test/format_test.sh`), and a sender's line says that it does not know a second after its last packet and stops after two (`find-card-test`, in the sender's `make check`).
+Not tried: a line from beyond the receiver's networks, which needs a second network, and any of this on macOS.
 
 ### Leaving DSD
 
@@ -243,12 +255,15 @@ With digital zero between the two it hissed all the same.
 
 So the receiver does two things for a DAC that it gives DoP.
 
-While nothing comes to play, as in the sender's pause before another format, it does not let the DAC run dry: whenever less than 20 ms is queued, or less than half the link offset where that is shorter, it puts in as much of the silence of DSD, with the markers carrying on.
+While nothing comes to play, as in the sender's pause before another format, it does not let the DAC run dry: whenever less than 10 ms is queued, or less than a quarter of the link offset where that is shorter, though not less than 1.5 ms up to half the offset, it puts in as much of the silence of DSD, with the markers carrying on.
 What it puts in counts as the stream's: if the same stream goes on, as much of it is left out, and the time holds.
+So that much of the queue does not cover packets that come late, for a DAC that is given DoP: 1.5 of the 5 ms of a receiver that listens to the streams, 10 of the 100 of one that asks its sender.
 After 3 seconds of that it takes the stream as ended.
 
 Before the DAC is closed, and when the stream has ended, it plays 2.5 seconds of quiet PCM behind what is queued: samples of −1, 0 and +1 of 24 bits, three in four of them 0, which is what the resampler's rounding makes of silence, 144 dB below full scale.
 It does so before it opens the DAC at another rate or for PCM, before it goes to another sender, and when it stops.
+Not where it opens the DAC again for DSD at the same rate, as when another receiver of the card has come or gone and it changes between the bits as they are and DSD made anew: there the DAC is to stay in DSD, and is closed and opened as before.
+Only a receiver that must first wait to know whether it is alone, and is silent in PCM meanwhile, plays the 2.5 seconds then too.
 A DAC that has run dry all the same is first given a quarter of a second of the silence of DSD again, and the 2.5 seconds behind that.
 The log says which it was.
 A DAC with a DSD format of its own is not given DoP, and is closed as before.
@@ -293,7 +308,10 @@ Not explained: in an early run of five rounds with the program one hiss was hear
 That is one DAC, one listener and one evening: 2.5 seconds is what was clean, not what is known to be the least, and nobody knows yet how other DACs behave.
 The receiver that was heard was a trial that did both things in the Mac's output code.
 The receiver as it is here, which does them one level above for Linux as well, has not been heard yet, and neither has the fill of the Mac's output as it is here, which is tested without a device (`make check`, dac-idle-test).
-What it gives a DAC was checked on Linux against a pretend one: the silence of DSD follows the music through the sender's pause, the 2.5 seconds follow the last frame of DoP without a gap, none of them carries a marker, and the program after the DSD is whole.
+What it gives a DAC was checked on Linux against a pretend one: the silence of DSD follows the music through the sender's pause, also with 5 ms queued, the 2.5 seconds follow the last frame of DoP without a gap, none of them carries a marker, and the program after the DSD is whole.
+So is a PCM file at 176.4 kHz and one at 192 kHz behind DSD64, to a receiver that listens to the streams: three seconds of three, in one opening of the DAC (`format_test.sh`).
+And a receiver whose second in the room goes during DSD is taken out of DSD once, where the DSD ends, and not where it changes over (`auto_dsd_test.sh`).
+Not tried: late packets against the smaller part of the queue that is now given up, which needs a network that delays them.
 
 ### DSD in the packets
 

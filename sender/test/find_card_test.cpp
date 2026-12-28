@@ -4,7 +4,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 /* A receiver looks for a sound card by name among two senders on this machine,
  * as ravenna-rx --from HOST --card NAME does, and without a host, by asking
- * everyone on the network, as ravenna-rx --card NAME does. */
+ * everyone on the network, as ravenna-rx --card NAME does. And what a sender
+ * says to everyone of its streams, it says while they go out and no longer. */
 #include "unicast_server.hpp"
 
 extern "C" {
@@ -16,6 +17,7 @@ extern "C" {
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -47,6 +49,26 @@ static int look(const char *host, const char *name, unicast_card &c, std::string
     if (at) *at = f.addr;
     card_finder_close(&f);
     return found;
+}
+
+/* What a card's sender says to everyone of its streams, for so long: the kind
+ * of its last line, or -2 if there was none. */
+static int heard(int fd, const char *card, int ms)
+{
+    int kind = -2;
+    const uint64_t end = host_now_ns() + (uint64_t)ms * 1000000ull;
+    while (host_now_ns() < end) {
+        char msg[DISCOVER_MAX + 1];
+        const ssize_t n = recv(fd, msg, DISCOVER_MAX, MSG_DONTWAIT);
+        format_msg f{};
+        if (n <= 0) {
+            usleep(2000);
+            continue;
+        }
+        msg[n] = 0;
+        if (format_get(msg, (size_t)n, &f) && strcmp(f.card, card) == 0) kind = f.kind;
+    }
+    return kind;
 }
 
 int main()
@@ -137,6 +159,31 @@ int main()
                   && seen.find("find-test-b") != std::string::npos);
         check("asking everyone: a sender on another network keeps quiet", look(nullptr, "atmos", c) == 0);
         check("the same network", discover_same_net(net, net) && !discover_same_net(net, me) && !discover_same_net(me, net));
+
+        /* What a sender says to everyone of its streams (discover.h). */
+        in_addr g3{};
+        inet_pton(AF_INET, "239.69.250.9", &g3);
+        unicast_server s;
+        s.describe("find-test-s", {"L", "R"});
+        const int ear = discover_listen(net);
+        if (ear < 0 || !s.start(net, UNICAST_PORT + 14, g3, 2, 48000, 48, 98, 34)) {
+            perror("a port on the network");
+            return 1;
+        }
+        check("a sender that has sent nothing says nothing of its streams", heard(ear, "find-test-s", 400) == -2);
+        s.set_content(KIND_PCM);
+        s.send(0, sound);
+        check("one that sends says what they are", heard(ear, "find-test-s", 400) == KIND_PCM);
+        usleep(900000);
+        check("a second after its last packet, that it does not know", heard(ear, "find-test-s", 500) == KIND_NONE);
+        usleep(600000);
+        char rest[DISCOVER_MAX + 1];
+        while (recv(ear, rest, DISCOVER_MAX, MSG_DONTWAIT) > 0) {
+        }
+        check("and after another second nothing", heard(ear, "find-test-s", 600) == -2);
+        s.send(48, sound);
+        check("until it sends again", heard(ear, "find-test-s", 400) == KIND_PCM);
+        close(ear);
     }
     endpoint here{};
     snprintf(here.name, sizeof(here.name), "a \"box\"\\\n");

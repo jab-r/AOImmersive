@@ -205,6 +205,12 @@ int main(void)
         n = format_put(said, &f);
         check("  native DSD with its bytes, and no card", format_get(said, n, &g) && g.kind == KIND_DSD
               && g.dsd_bytes == 1 && !g.from_known && g.card[0] == 0);
+        f.kind = KIND_NONE;
+        f.rate_hz = 176400;
+        f.dsd_bytes = 0;
+        n = format_put(said, &f);
+        check("  what the sender does not know itself is a line too, which says so", strstr(said, "\"kind\":\"unknown\"")
+              && format_get(said, n, &g) && g.kind == KIND_NONE && g.rate_hz == 176400 && g.dsd_bytes == 0);
         const char *bad[] = { "aoimmersive-format-1 {\"serial\":1,\"kind\":\"mp3\",\"rate\":48000,\"group\":\"239.1.1.1\"}",
                               "aoimmersive-format-1 {\"serial\":1,\"kind\":\"pcm\",\"rate\":0,\"group\":\"239.1.1.1\"}",
                               "aoimmersive-format-1 {\"serial\":1,\"kind\":\"pcm\",\"rate\":48000}",

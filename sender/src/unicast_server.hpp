@@ -47,8 +47,10 @@ public:
      * whenever it changes, whether the streams carry DSD as it is. KIND_DOP
      * is DSD here, however it is sent; KIND_NONE is said of what the sender
      * does not know itself, such as a PCM file at a rate that DoP has, which
-     * may hold DoP. say_format(false), before start(), says nothing, as a
-     * sender from before this. */
+     * may hold DoP. To everyone it is said only while packets go out and a
+     * moment longer (discover.h); what is not known is said as such, which
+     * takes back what was said before. say_format(false), before start(),
+     * says nothing, as a sender from before this. */
     void set_content(stream_kind kind);
     void set_streams_native(bool native);
     void say_format(bool say) { say_format_ = say; }
@@ -110,7 +112,9 @@ private:
     std::atomic<uint32_t> serial_{1};            /* of the format */
     std::atomic<bool> from_known_{false};        /* its first packet has gone out, */
     std::atomic<uint64_t> from_count_{0};        /* ... with this count */
+    std::atomic<uint64_t> live_ns_{0};           /* when a packet last went out, or what follows was said; 0: never */
     uint32_t told_serial_ = 0;                   /* of the answering thread: what it last said to everyone, */
+    int told_kind_ = -1;                         /* ... of which kind; -1: nothing yet, */
     uint64_t told_ns_ = 0;                       /* ... and when */
     std::vector<listener> listeners_;        /* of the answering thread */
     std::atomic<bool> listeners_native_{false};

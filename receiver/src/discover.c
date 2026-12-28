@@ -63,6 +63,9 @@ int discover_listen(struct in_addr on)
 #ifdef __APPLE__
     setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
 #endif
+    /* A sender says with it what its streams carry: without this the system
+     * refuses the broadcast, and only the group would be told. */
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
@@ -147,7 +150,7 @@ size_t endpoint_put(char out[DISCOVER_MAX + 1], const struct endpoint *e)
 
 size_t format_put(char out[DISCOVER_MAX + 1], const struct format_msg *f)
 {
-    static const char *const kinds[] = { "", "pcm", "dop", "dsd" };
+    static const char *const kinds[] = { "unknown", "pcm", "dop", "dsd" };
     const uint32_t g = ntohl(f->group.s_addr);
     size_t at = (size_t)snprintf(out, DISCOVER_MAX, "%s{\"serial\":%u,\"kind\":\"%s\",\"rate\":%d,\"group\":\"%u.%u.%u.%u\"",
                                  FORMAT_WORD, (unsigned)f->serial, kinds[f->kind], f->rate_hz,
@@ -280,7 +283,8 @@ int format_get(const char *msg, size_t len, struct format_msg *f)
             : strcmp(kind, "dsd") == 0 ? KIND_DSD : KIND_NONE;
     f->serial = (uint32_t)strtoul(serial, NULL, 10);
     f->rate_hz = atoi(rate);
-    if (f->kind == KIND_NONE || f->rate_hz <= 0) return 0;
+    /* "unknown" is said, and takes back what was said before; any other word is no line. */
+    if ((f->kind == KIND_NONE && strcmp(kind, "unknown") != 0) || f->rate_hz <= 0) return 0;
     if (!text_of(text, "group", group, sizeof(group)) || sscanf(group, "%u.%u.%u.%u", &a, &b, &c, &d) != 4
         || a > 255 || b > 255 || c > 255 || d > 255) return 0;
     f->group.s_addr = htonl(a << 24 | b << 16 | c << 8 | d);
@@ -376,8 +380,8 @@ static struct {
     atomic_int       hear_fd;          /* -1: it does not listen to other receivers */
     _Atomic uint64_t hear_ns;          /* since when it does */
     _Atomic uint64_t other_ns;         /* when one of the same card was last heard; 0: never */
-    char             stream_card[UNICAST_NAME];    /* under the lock: whose FORMAT_WORD lines are kept, */
-    struct in_addr   stream_group;                 /* ... or those of the stream to this group */
+    char             stream_card[UNICAST_NAME];    /* under the lock: FORMAT_WORD lines are kept of this card, if any, */
+    struct in_addr   stream_group;                 /* ... whose streams include the one to this group */
     struct format_msg format;                      /* the last of them, */
     uint64_t         format_ns;                    /* ... and when it came; 0: none */
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER, .hear_fd = -1 };
@@ -440,14 +444,21 @@ static void *say(void *arg)
             for (int k = 0; hear_fd >= 0 && k < 32; k++) {
                 char msg[DISCOVER_MAX + 1];
                 struct endpoint other;
-                const ssize_t n = recvfrom(hear_fd, msg, sizeof(msg), MSG_DONTWAIT, NULL, NULL);
+                struct sockaddr_in who;
+                socklen_t wlen = sizeof(who);
+                const ssize_t n = recvfrom(hear_fd, msg, sizeof(msg), MSG_DONTWAIT, (struct sockaddr *)&who, &wlen);
                 if (n <= 0) break;
                 struct format_msg f;
                 if (format_get(msg, (size_t)n, &f)) {
+                    /* What a receiver is silent for: not from beyond its own networks. */
+                    if (who.sin_family != AF_INET || !near(who.sin_addr)) continue;
                     pthread_mutex_lock(&g.lock);
+                    /* Of the sender whose streams these are: another sender of
+                     * the same room has groups of its own, and its line is
+                     * about those. */
                     const uint32_t off = ntohl(g.stream_group.s_addr) - ntohl(f.group.s_addr);
-                    if (g.stream_card[0] ? strcasecmp(f.card, g.stream_card) == 0
-                                         : g.stream_group.s_addr && off < (uint32_t)f.channels) {
+                    if (g.stream_group.s_addr && off < (uint32_t)f.channels
+                        && (!g.stream_card[0] || strcasecmp(f.card, g.stream_card) == 0)) {
                         g.format = f;
                         g.format_ns = mono_ns();
                     }

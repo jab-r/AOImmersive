@@ -214,7 +214,8 @@ It is sent bit for bit, at any rate up to DSD2048, in one of two forms:
   It takes half as much again on the network.
 
 The sender says what its streams carry (PCM, DSD as DoP, or DSD as it is), so that the project's receivers need not tell it from the samples: in its replies to receivers that ask it, and in a line to everyone a few times a second; see "The sender says what the stream is" in [`receiver.md`](receiver.md).
-It needs `--unicast` for both, and says nothing of a PCM file at a rate that DoP has, which may hold DoP.
+It needs `--unicast` for both.
+Of a PCM file at a rate that DoP has, which may hold DoP, it says that it does not know, and the line stops a second or two after the last packet.
 
 `--dsd-wire` says which:
 
