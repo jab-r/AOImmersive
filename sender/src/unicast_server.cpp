@@ -109,11 +109,13 @@ void unicast_server::set_rate(int rate_hz, int frames, int dsd_bytes)
     frames_ = frames;
     rate_hz_ = rate_hz;
     dsd_bytes_ = dsd_bytes;
+    live_ns_ = host_now_ns();
 }
 
 void unicast_server::set_content(stream_kind kind)
 {
     const std::lock_guard<std::mutex> g(lock_);
+    live_ns_ = host_now_ns();
     if (kind == content_.load()) return;
     content_ = kind;
     serial_++;
@@ -129,13 +131,20 @@ void unicast_server::set_streams_native(bool native)
     from_known_ = false;
 }
 
-/* To those who listen to the streams: what they carry. */
+/* To those who listen to the streams: what they carry. Only while packets go
+ * out, or are about to, and a moment longer: a sender that has stopped would
+ * go on speaking of what it last played, and a room may be at another sender
+ * too. What it does not know, or sends no more, it says as such, which takes
+ * back what it said before; after that it says nothing. */
 void unicast_server::tell_format(uint64_t now_ns)
 {
     const uint32_t serial = serial_.load();
-    const int content = content_.load();
-    if (!say_format_ || find_fd_ < 0 || rate_hz_.load() <= 0 || content == KIND_NONE) return;
-    if (serial == told_serial_ && now_ns - told_ns_ < FORMAT_EVERY_NS) return;
+    const uint64_t live = live_ns_.load();
+    if (!say_format_ || find_fd_ < 0 || rate_hz_.load() <= 0 || live == 0) return;
+    const uint64_t quiet_ns = now_ns > live ? now_ns - live : 0;
+    const int content = quiet_ns < FORMAT_AFTER_NS ? content_.load() : KIND_NONE;
+    if (content == KIND_NONE && quiet_ns >= 2 * FORMAT_AFTER_NS) return;
+    if (serial == told_serial_ && content == told_kind_ && now_ns - told_ns_ < FORMAT_EVERY_NS) return;
     format_msg f{};
     const int rate = rate_hz_.load(), bytes = dsd_bytes_.load();
     const bool native = content == KIND_DOP && streams_native_.load() && bytes > 0;
@@ -146,14 +155,15 @@ void unicast_server::tell_format(uint64_t now_ns)
     f.group = first_group_;
     f.channels = channels_;
     f.serial = serial;
-    f.kind = content == KIND_PCM ? KIND_PCM : native ? KIND_DSD : KIND_DOP;
+    f.kind = content == KIND_NONE ? KIND_NONE : content == KIND_PCM ? KIND_PCM : native ? KIND_DSD : KIND_DOP;
     f.rate_hz = native ? dsd_wire_rate(rate) : rate;
     f.dsd_bytes = native ? bytes : 0;
-    f.from_known = known;
+    f.from_known = known && content != KIND_NONE;
     f.from_ts = native ? dsd_wire_ts(count, bytes) : (uint32_t)count;
     char line[DISCOVER_MAX + 1];
     discover_send(find_fd_, line, format_put(line, &f));
     told_serial_ = serial;
+    told_kind_ = content;
     told_ns_ = now_ns;
 }
 
@@ -394,6 +404,7 @@ void unicast_server::send(uint64_t count, const uint8_t (*payload)[RTP_OUT_MAX_F
 {
     /* Those who look for the room are told whether anything plays to it. */
     const uint64_t now_ns = host_now_ns();
+    live_ns_.store(now_ns);
     if (now_ns - sound_ns_.load() > 100000000ull && sounds(payload, channels_, frames_)) sound_ns_.store(now_ns);
     const std::lock_guard<std::mutex> g(lock_);
     const int bytes = dsd_bytes_.load();

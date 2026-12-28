@@ -43,7 +43,8 @@ void discover_send(int fd, const void *msg, size_t len);
 
 /* A socket that hears what is sent so, bound together with the others on
  * this machine. The group is joined on the interface with the address `on`,
- * or on the usual one if that is 0. Returns -1 with errno set. */
+ * or on the usual one if that is 0. It can be sent with as well, by both
+ * ways. Returns -1 with errno set. */
 int discover_listen(struct in_addr on);
 
 /* Whether `other` is on the network of this machine's address `mine`. */
@@ -162,14 +163,25 @@ void announce_stop(void);
  *                         "channels":2,"kind":"dop","rate":176400,"from":123456}
  *
  * "group" is that of its first stream and "channels" how many streams
- * follow it, by which a receiver that knows no card finds its sender's line. "kind" is "pcm", "dop" or "dsd"; "dsd" has
+ * follow it, by which a receiver finds the line of the sender whose streams
+ * it listens to: a room may be at a second sender, with streams of its own.
+ * "kind" is "pcm", "dop" or "dsd"; "dsd" has
  * "dsd_bytes", the bytes of a channel in a frame (dsd_wire.h), and "rate" is
  * then that of those frames. "from" is the RTP timestamp of the first packet
  * of this format, once it is sent. A receiver that hears nothing of the kind
- * looks at the samples, as it must with another maker's sender. */
+ * looks at the samples, as it must with another maker's sender.
+ *
+ * "kind" is "unknown" where the sender does not know it itself, as of a PCM
+ * file at a rate that DoP has, which may hold DoP: that takes back what was
+ * said before, at once, where saying nothing would leave it believed for
+ * FORMAT_FRESH_NS. A sender says its line while its packets go out and for
+ * FORMAT_AFTER_NS after the last, which is longer than its pause before
+ * another format; then "unknown" for as long again, and after that nothing,
+ * so that one that has stopped does not speak of what it last played. */
 #define FORMAT_WORD       "aoimmersive-format-1 "
 #define FORMAT_EVERY_NS   250000000ull
 #define FORMAT_FRESH_NS   2000000000ull        /* older than this, a line says nothing */
+#define FORMAT_AFTER_NS   1000000000ull        /* said for this long after the last packet */
 
 struct format_msg {
     char             card[UNICAST_NAME];
@@ -183,14 +195,18 @@ struct format_msg {
     uint32_t         from_ts;
 };
 
+/* KIND_NONE is "unknown". */
 size_t format_put(char out[DISCOVER_MAX + 1], const struct format_msg *f);
 /* Returns 1, or 0 if it is not such a message. */
 int format_get(const char *msg, size_t len, struct format_msg *f);
 
 /* A receiver that listens to streams: announce_hear() below has the thread
- * keep the last line of the sender of this card, or of the stream to this
- * group if `card` is empty, and announce_format() gives it while it is
- * fresh: 1, or 0 if there is none. */
+ * keep the last line of the sender whose streams include the one to this
+ * group, and whose card this is unless `card` is empty, and
+ * announce_format() gives it while it is fresh: 1, or 0 if there is none.
+ * Its kind is KIND_NONE if the sender said that it does not know. Like a
+ * SET_WORD message, a line counts only from a network this machine is on:
+ * a receiver goes silent for what the line says the stream is not. */
 void announce_stream(const char *card, struct in_addr group);
 int announce_format(struct format_msg *f);
 

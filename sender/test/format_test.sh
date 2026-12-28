@@ -8,7 +8,11 @@
 # at 48000 Hz never the idle pattern of DSD, which is noise there. A DAC that
 # takes DoP must be given the silence of DSD through the sender's pause and
 # then quiet PCM, which takes it out of DSD.
-# Against a sender that says nothing the samples must still tell.
+# Against a sender that says nothing the samples must still tell, and so they
+# must of a PCM file at a rate that DoP has, of which the sender says that it
+# does not know: after DSD such a file must be heard from its first sample.
+# And what another sender says of other streams, under the same card's name,
+# must not be taken for this sender's.
 #
 # The clock is this machine's own and the packets have TTL 0. No sound card is
 # needed and nothing is heard. Linux only.
@@ -23,10 +27,11 @@ tx="$here/build/ravenna-tx"
 rx="$here/../receiver/build"
 tmp=$(mktemp -d)
 pid=
+other=
 rc=0
 # shellcheck disable=SC2317  # called by trap
 cleanup() {
-    [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    [ -z "$pid$other" ] || kill $pid $other 2>/dev/null || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT INT TERM
@@ -42,6 +47,12 @@ w = wave.open(os.path.join(tmp, 'p.wav'), 'wb')
 w.setnchannels(2); w.setsampwidth(3); w.setframerate(48000)
 w.writeframes(b''.join(int(2e6 * math.sin(i * 0.05)).to_bytes(3, 'little', signed=True) * 2 for i in range(48000 * 3)))
 w.close()
+# The same at two rates that DoP has: the rate of DSD64 as DoP, and another.
+for name, rate in (('h.wav', 176400), ('k.wav', 192000)):
+    w = wave.open(os.path.join(tmp, name), 'wb')
+    w.setnchannels(2); w.setsampwidth(3); w.setframerate(rate)
+    w.writeframes(b''.join(int(2e6 * math.sin(i * 0.05)).to_bytes(3, 'little', signed=True) * 2 for i in range(rate * 3)))
+    w.close()
 random.seed(7)
 blocks, block = 3 * 2822400 // 8 // 4096, 4096
 data = bytes(random.getrandbits(8) for _ in range(blocks * 2 * block))
@@ -55,7 +66,7 @@ with open(os.path.join(tmp, 'left'), 'wb') as f:
     f.write(bytes(int('{:08b}'.format(b)[::-1], 2) for b in left))
 PY
 
-# play DSD_RATE_OF_DAC RECEIVER_OPTIONS [SENDER_OPTIONS]
+# play DSD_RATE_OF_DAC RECEIVER_OPTIONS [SENDER_OPTIONS [LAST_FILE]]
 play() {
     rm -f "$tmp"/raw.* "$tmp"/*.log "$tmp/notes"
     # shellcheck disable=SC2086  # options, split on purpose
@@ -65,7 +76,7 @@ play() {
     sleep 0.5
     # shellcheck disable=SC2086
     "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
-        --card formattest --layout stereo --lead-in 3 ${3:-} "$tmp/p.wav" "$tmp/d.dsf" "$tmp/p.wav" > "$tmp/tx.log" 2>&1 || true
+        --card formattest --layout stereo --lead-in 3 ${3:-} "$tmp/p.wav" "$tmp/d.dsf" "$tmp/${4:-p.wav}" > "$tmp/tx.log" 2>&1 || true
     sleep 1.5
     kill "$pid" 2>/dev/null || true
     wait "$pid" || true
@@ -142,6 +153,30 @@ once() {
     n=$(grep -c "$1" "$tmp/rx.log" || true)
     if [ "$n" -eq "$2" ]; then echo "  $3: ok"; else echo "  $3: FAIL ($n)"; bad; fi
 }
+# whole RATE: the last PCM that the DAC got is the three seconds of the tone
+# at that rate, in one opening of the DAC.
+whole() {
+    if python3 - "$tmp" "$1" <<'PY'
+import glob, os, sys
+tmp, rate = sys.argv[1], int(sys.argv[2])
+span = 0
+for name in sorted(glob.glob(os.path.join(tmp, 'raw.*')), key=lambda n: int(n.rsplit('.', 1)[1])):
+    d = open(name, 'rb').read()
+    frames = len(d) // 6
+    if not frames or sum(1 for i in range(0, frames * 6, 6) if d[i + 2] in (0x05, 0xFA)) > frames // 2:
+        continue
+    loud = lambda f: abs(int.from_bytes(d[f * 6:f * 6 + 3], 'little', signed=True)) > 100000
+    first = next((f for f in range(frames) if loud(f)), None)
+    if first is None:
+        continue
+    last = next(f for f in range(frames - 1, -1, -1) if loud(f))
+    span = last - first + 1
+ok = span >= 3 * rate - rate // 50
+print('  the PCM behind it, %.3f s of 3 at %d Hz: %s' % (span / rate, rate, 'ok' if ok else 'FAIL'))
+sys.exit(0 if ok else 1)
+PY
+    then :; else bad; fi
+}
 
 echo "A receiver that asks the sender, with a DAC that takes DoP"
 play 0 "--dsd dop --from $from:5119 --group 239.69.250.1,239.69.250.2"
@@ -160,11 +195,46 @@ echo "A receiver that listens to the streams of its room"
 play 0 "--dsd dop --iface $iface --room formattest"
 said 'the sender says that the stream is PCM' "it is told PCM"
 said 'the sender says that the stream is DSD' "and DSD"
+once 'quiet PCM behind it,' 1 "its DAC did not run dry, with 5 ms queued"
 check dop
 
 echo "One that listens to groups and knows no room"
 play 0 "--dsd dop --one-dac --iface $iface --group 239.69.250.1,239.69.250.2"
 said 'the sender says that the stream is DSD' "it is told DSD, by the group"
+check dop
+
+echo "After DSD, a PCM file at the same rate, of which the sender says that it does not know"
+play 0 "--dsd dop --iface $iface --room formattest" "" h.wav
+said 'the sender says that the stream is DSD' "of the DSD it is told"
+once 'of quiet PCM' 1 "its DAC is taken out of DSD once"
+check dop
+whole 176400
+
+echo "The same at another rate that DoP has"
+play 0 "--dsd dop --iface $iface --room formattest" "" k.wav
+once 'of quiet PCM' 1 "its DAC is taken out of DSD once"
+check dop
+whole 192000
+
+echo "Another sender of the card's name says PCM of its own streams, which are not these"
+brd=$(ip -4 -o addr show dev "$iface" | awk '{ for (i = 1; i < NF; i++) if ($i == "brd") { print $(i + 1); exit } }')
+python3 - "$brd" <<'PY' &
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+n = 0
+while True:
+    n += 1
+    line = 'aoimmersive-format-1 {"serial":%d,"kind":"pcm","rate":176400,"group":"239.69.251.1","channels":2,"card":"formattest"}' % n
+    s.sendto(line.encode(), (sys.argv[1], 5100))
+    time.sleep(0.05)
+PY
+other=$!
+play 0 "--dsd dop --iface $iface --room formattest"
+kill "$other" 2>/dev/null || true
+wait "$other" 2>/dev/null || true
+other=
+said 'the sender says that the stream is DSD' "it is told DSD, by its sender"
 check dop
 
 echo "A sender that says nothing: the samples tell"

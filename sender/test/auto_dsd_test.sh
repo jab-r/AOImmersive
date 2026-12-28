@@ -137,33 +137,46 @@ said rx.log 'played bit for bit' "bit for bit"
 if grep -q 'made anew' "$tmp/rx.log"; then echo "  and never made anew: FAIL"; bad; else echo "  and never made anew: ok"; fi
 "$rx/dop-tool" check "$(ls -S "$tmp"/raw.* | head -1)" native "$parts" "$rate" 0 || bad
 
+# one_goes DSD_RATE_OF_DAC [OPTIONS]: two in a room, and the second is stopped after 12 s
+one_goes() {
+    "$rx/dop-tool" gen "$tmp/a.wav" "$rate" "$parts"
+    rm -f "$tmp"/raw.* "$tmp"/*.log
+    # shellcheck disable=SC2086  # options, split on purpose
+    FAKE_DAC_OUT="$tmp/notes" FAKE_DAC_RAW="$tmp/raw" FAKE_DAC_DSD="$1" LD_PRELOAD="$rx/fake-dac.so" \
+        "$rx/ravenna-rx" --dac x --iface "$iface" --room autodsdtest ${2:-} 2> "$tmp/rx.log" &
+    pid=$!
+    "$rx/ravenna-rx" --dac null --iface "$iface" --room autodsdtest 2> "$tmp/rx2.log" &
+    pid2=$!
+    sleep 0.5
+    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+        --card autodsdtest --lead-in 6 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 &
+    txp=$!
+    sleep 12
+    kill $pid2
+    wait $pid2 || true
+    pid2=
+    wait $txp || true
+    sleep 1.5
+    kill $pid 2>/dev/null || true
+    wait $pid || true
+    pid=
+    said rx.log 'made anew' "made anew while there were two"
+    said rx.log 'no other receiver plays this card any more' "it says that the other is gone"
+    if [ "$(grep -c 'played bit for bit' "$tmp/rx.log")" -eq 1 ]; then echo "  and plays bit for bit: ok"
+    else echo "  and plays bit for bit: FAIL"; bad; fi
+}
+
 echo "Two in a room, and one goes: the other plays bit for bit from the next silence"
 parts=zpziiidiiiiiiiiiiiiiiiiiiidiizp
-"$rx/dop-tool" gen "$tmp/a.wav" "$rate" "$parts"
-rm -f "$tmp"/raw.* "$tmp"/*.log
-FAKE_DAC_OUT="$tmp/notes" FAKE_DAC_RAW="$tmp/raw" FAKE_DAC_DSD=88200 LD_PRELOAD="$rx/fake-dac.so" \
-    "$rx/ravenna-rx" --dac x --iface "$iface" --room autodsdtest 2> "$tmp/rx.log" &
-pid=$!
-"$rx/ravenna-rx" --dac null --iface "$iface" --room autodsdtest 2> "$tmp/rx2.log" &
-pid2=$!
-sleep 0.5
-"$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
-    --card autodsdtest --lead-in 6 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 &
-txp=$!
-sleep 12
-kill $pid2
-wait $pid2 || true
-pid2=
-wait $txp || true
-sleep 1.5
-kill $pid 2>/dev/null || true
-wait $pid || true
-pid=
-said rx.log 'made anew' "made anew while there were two"
-said rx.log 'no other receiver plays this card any more' "it says that the other is gone"
-if [ "$(grep -c 'played bit for bit' "$tmp/rx.log")" -eq 1 ]; then echo "  and plays bit for bit: ok"
-else echo "  and plays bit for bit: FAIL"; bad; fi
+one_goes 88200
 whole rx.log
+
+echo "The same to a DAC that takes DoP: it stays in DSD while it changes over"
+one_goes 0 "--dsd dop"
+# Quiet PCM takes such a DAC out of DSD, and is 2.5 s without music: only where the DSD ends.
+n=$(grep -c 'of quiet PCM' "$tmp/rx.log" || true)
+if [ "$n" -eq 1 ]; then echo "  and is taken out of DSD once, where the DSD ends: ok"
+else echo "  and is taken out of DSD once, where the DSD ends: FAIL ($n times)"; bad; fi
 parts=zpziiidiiiiizzzp
 
 echo "No room: it cannot know that it is alone, and makes it anew"
