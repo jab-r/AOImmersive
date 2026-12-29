@@ -134,7 +134,11 @@ Its page is the one of the Linux web player, with the same program behind it; se
 - **UPnP apps**: started with `--upnp on`, `ravenna_control.py` makes each room a UPnP renderer that apps on the network play to, as the Linux player does; see "Playing from a UPnP app" in [`player.md`](player.md).
   Their tracks go to the room's sender as the files of the library do.
   That is for the whole network, whatever `--bind` says of the page, and off unless asked for; `--upnp-port` is where the apps are answered, 8092.
-  Not yet run on a Mac.
+  A track from an app takes a room over from this Mac's sound, as music played from the page does.
+  If another program has UDP port 1900, where apps search, the page runs without the renderers and says why; if that program lets the port be shared, both hear the searches.
+  On a Mac this has run in `control_test.py` only: with stand-ins for the sender and for `ravenna-play`, the test as the app and the media server, a port of its own in place of 1900, and nothing leaving the Mac.
+  There a room is found by a search sent to the Mac and by one sent to the group, a track is fetched and handed to the room's sender, and its cover is on the page.
+  No real app has played to a Mac, nothing was fetched from a real media server, the real `ravenna-play` was not given a fetched file there, and a page that the network can reach was not run with it.
 - **Rooms**: each with its receivers and the speakers nobody plays.
   A room's name is its receivers' to give, and the page has no field for one: a receiver started with `ravenna-rx --room den --speakers L,R` says so on the network, the page lists the room with the smallest layout that has its receivers' speakers, and makes it with one click: the sound device, and its sender.
   It is not made without the click, so that a stray receiver cannot add sound devices to the Mac.
@@ -343,7 +347,7 @@ mac/build/mix-test sender/rooms/example.conf   # room file and fold-down arithme
 mac/build/find-card-test      # receivers find a sender's rooms, by its address and by asking the network
 mac/build/audio-dump list DIR # what would be played, with format and speakers
 mac/test/loopback_test.sh     # 16 streams sent and checked on this Mac
-mac/test/control_test.py      # the pages' requests, with stand-ins for the sender, the player's program and the devices
+mac/test/control_test.py      # the pages' requests, and an app's by UPnP, with stand-ins for the sender, the player's program and the devices
 mac/build/vad-test mac/build/AOImmersive.driver/Contents/MacOS/AOImmersive   # the virtual audio device, loaded without installing it
 ```
 
