@@ -578,6 +578,13 @@ def main():
         u.stop()
     else:
         print('  kept to one address of the machine: left out, this machine has no network')
+    # What the page's own address makes of it. Neither of these is started: 0.0.0.0 would answer on the network.
+    u = upnp_renderer.Upnp(Nothing(), lambda: ['desk'], lambda p: {}, lambda p: {}, kept, 0, 8090, '0.0.0.0')
+    check('0.0.0.0 is every address of the machine, not one of them', u.bind == '' and u.page == 8090,
+          str((u.bind, u.page)))
+    u = upnp_renderer.Upnp(Nothing(), lambda: ['desk'], lambda p: {}, lambda p: {}, kept, 0, 8090, '127.0.0.1')
+    check('a page for this machine alone: apps are answered everywhere, and not told of the page',
+          u.bind == '' and u.page is None, str((u.bind, u.page)))
 
     shutil.rmtree(tmp)
     print('upnp-test: %s' % ('FAIL' if fails else 'ALL PASS'))

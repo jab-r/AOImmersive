@@ -324,6 +324,7 @@ On one machine, Ubuntu 24.04:
   Refused, as they must be: an MP3, a file that is not there, one that arrives in part, a server that stops sending, an address that is not of the web, and requests that declare entities, are too long, or come as a web page would send them.
   By hand on the same Linux PC: the page with a track from an app, in a headless Firefox, showed "from a UPnP app" in the queue and in the bar, and the cover from the media server.
   A search at the real port 1900 was answered, sent from the machine itself and with nothing leaving it.
+  With `--bind 0.0.0.0`, with a name of the machine and with `localhost`, the renderer was found each time, in a container without a network.
   `install-player.sh` with `--upnp`, `--no-upnp` and neither was run in a container with a stand-in for `systemctl`, and wrote and kept the option as said above.
 - `make -C sender check`: leaving out the start of a file, which seek and pause rest on, gives the right samples for every kind of file.
 - `ravenna-play` into the real card with silent files: stereo at 48 kHz and then 96 kHz played in the time they last, and the sender followed both.

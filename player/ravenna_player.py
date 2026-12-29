@@ -1833,11 +1833,10 @@ def main():
                                                            player.device or 'the sound card ' + player.card), flush=True)
     upnp = None
     if a.upnp == 'on':
-        # At the address of --bind, like the page. A page for this machine alone says nothing of the apps,
-        # which are elsewhere by their nature: they are answered on every network then, and not told of the page.
-        alone = a.bind.startswith('127.') or a.bind == 'localhost'
-        upnp = start_upnp(server, a.upnp_port, os.path.dirname(cache), None if alone else server.server_address[1],
-                          '' if alone else a.bind)
+        # At the address the page answers at, in numbers whatever --bind called it; upnp_renderer.py has what
+        # it makes of all addresses and of this machine alone.
+        upnp = start_upnp(server, a.upnp_port, os.path.dirname(cache), server.server_address[1],
+                          server.server_address[0])
     try:
         server.serve_forever()
     except KeyboardInterrupt:

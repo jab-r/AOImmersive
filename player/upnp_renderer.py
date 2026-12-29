@@ -398,12 +398,16 @@ class Upnp:
     """The rooms as renderers. `player` is the Player of ravenna_player.py; `rooms` says the names of the rooms
     there are now; `info` and `tags` say what a sound file is and what it says of itself; `folder` is where
     this keeps its files. `page` is the port of the player's page, if apps may be told of it. `bind` is the one
-    address of the machine at which apps are answered, or empty for all of them."""
+    address of the machine at which apps are answered, in numbers, or empty for all of them. It may be the
+    address that the page answers at: 0.0.0.0 is all of them too, and a page for this machine alone says nothing
+    of the apps, which are elsewhere by their nature, so they are answered everywhere and not told of the page."""
 
     def __init__(self, player, rooms, info, tags, folder, port, page=None, bind=''):
         self.player, self.rooms, self.info, self.tags = player, rooms, info, tags
         self.spool, self.ids_file = os.path.join(folder, 'upnp'), os.path.join(folder, 'upnp-rooms')
-        self.port, self.page, self.bind = port, page, bind
+        if bind.startswith('127.'):
+            page, bind = None, ''
+        self.port, self.page, self.bind = port, page, '' if bind == '0.0.0.0' else bind
         self.lock = threading.RLock()        # taken before the player's, never after
         self.renderers = {}                  # uuid -> Renderer
         self.ids = {}                        # room -> uuid, for good

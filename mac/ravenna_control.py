@@ -852,7 +852,7 @@ def main():
     if a.upnp == 'on':
         # The rooms as renderers (player/upnp_renderer.py). Apps are told of the page only if they can reach it.
         upnp = P.start_upnp(server, a.upnp_port, folder,
-                            None if a.bind.startswith('127.') or a.bind == 'localhost' else server.server_address[1])
+                            None if server.server_address[0].startswith('127.') else server.server_address[1])
     try:
         server.serve_forever()
     except KeyboardInterrupt:
