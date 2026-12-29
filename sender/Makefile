@@ -54,7 +54,7 @@ endif
 CORE  := $(addprefix $(BUILD)/,audio_file.o arriving.o dsd_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o discover.o mix.o player.o speakers.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
          $(CORRECT)
-TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test dsd-file-test speakers-test mix-test correct-test dop-test live-test find-card-test announce-test)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test dsd-file-test speakers-test mix-test correct-test dop-test live-test play-queue-test find-card-test announce-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
@@ -82,6 +82,7 @@ $(BUILD)/correct-test: $(BUILD)/$(CORRECT_TEST).o $(CORE)
 $(BUILD)/find-card-test: $(BUILD)/find_card_test.o $(BUILD)/find_card.o $(BUILD)/unicast_server.o $(BUILD)/host_time_linux.o $(CORE)
 $(BUILD)/dop-test: $(BUILD)/dop_test.o
 $(BUILD)/live-test: $(BUILD)/live_test.o $(BUILD)/live.o $(BUILD)/host_time_linux.o $(CORE)
+$(BUILD)/play-queue-test: $(BUILD)/play_queue_test.o $(BUILD)/play_queue.o $(BUILD)/live.o $(BUILD)/host_time_linux.o $(CORE)
 $(BUILD)/announce-test: $(BUILD)/announce_test.o $(BUILD)/announce.o $(BUILD)/dnssd-none.o $(CORE)
 $(BUILD)/audio-dump: $(BUILD)/audio_dump.o $(CORE)
 $(BUILD)/rtp-check: $(BUILD)/rtp_check.o
@@ -134,6 +135,7 @@ check: $(TESTS) all
 	$(BUILD)/correct-test
 	$(BUILD)/dop-test
 	$(BUILD)/live-test
+	$(BUILD)/play-queue-test
 	$(BUILD)/find-card-test
 	$(BUILD)/announce-test
 	@# Every option a card's service starts it with is taken, up to looking for the card.
