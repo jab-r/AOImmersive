@@ -4,6 +4,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "dsd_file.h"
 
+#include "arriving.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -218,16 +220,28 @@ static struct dsd_file *open_dff(struct dsd_file *d, struct dsd_info *info, char
 
 struct dsd_file *dsd_open(const char *path, struct dsd_info *info, char *err, size_t err_len)
 {
+    FILE *f = arriving_open(path, NULL);
+    if (!f) {
+        memset(info, 0, sizeof(*info));
+        say(err, err_len, "cannot be opened");
+        return NULL;
+    }
+    return dsd_open_stream(f, info, err, err_len);
+}
+
+struct dsd_file *dsd_open_stream(FILE *f, struct dsd_info *info, char *err, size_t err_len)
+{
     memset(info, 0, sizeof(*info));
     struct dsd_file *d = calloc(1, sizeof(*d));
     if (!d) {
         say(err, err_len, "needs more memory than there is");
+        fclose(f);
         return NULL;
     }
-    d->f = fopen(path, "rb");
+    d->f = f;
     uint8_t magic[4];
-    if (!d->f || fread(magic, 1, 4, d->f) != 4) {
-        say(err, err_len, d->f ? "is too short to be a DSD file" : "cannot be opened");
+    if (fseeko(d->f, 0, SEEK_SET) != 0 || fread(magic, 1, 4, d->f) != 4) {
+        say(err, err_len, "is too short to be a DSD file");
         dsd_close(d);
         return NULL;
     }

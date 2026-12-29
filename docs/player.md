@@ -219,21 +219,26 @@ An app or a media server that can convert what it sends should be set to send FL
   That one is fetched meanwhile and put behind the playing one, and tracks of the same rate and channels then follow each other without a gap, as from the library.
   One that has not arrived when the track before it ends is played once it has.
 - **The wait before a track.**
-  A track is played when all of it has arrived, and the app is told meanwhile that the renderer is getting ready.
-  That is a moment for a FLAC file of a CD from a media server on a wire, and longer for a large DSD file or over Wi-Fi.
-  A server that makes its stream as it goes, no faster than the music, is waited for as long as the track lasts.
-  Only the first track waits, since the following one is fetched while it plays.
+  A track is played while it still arrives: once its start and about three seconds of its sound are here, if it arrives at least as fast as it plays.
+  The app is told meanwhile that the renderer is getting ready.
+  One that arrives more slowly than it plays, as a large DSD file may over Wi-Fi, is begun when enough of it is here for the rest to come before it is needed: the wait is at the start, not a gap in the music.
+  That is reckoned from the track's length, which a media server says for a file; a slow track whose length it does not say is waited for whole.
+  So is a file that says what it is at its end, as some Apple Lossless files do, and a WAV file whose length the server does not say.
+  If the media server stops sending in the middle, the track is played as far as it came, and the app is told that an error occurred.
+  Seeking to a place that is not here yet waits for it.
+  The player and `ravenna-play` have to be of one build for this, which `install-player.sh` sees to; with an older `ravenna-play` the player says so when it starts, and plays each track when all of it is here.
 - **No volume.**
   The renderer has no volume control, since that would change the samples.
 - **Where the tracks are kept.**
   In the folder of the player's cache, `/var/cache/aoimmersive-player` for the installed service: the track that plays or was named last, and the one that follows.
   They are removed when another is named and when the player stops.
+  Beside a track that still arrives there is a file named as it with `.arriving` after it, which tells `ravenna-play` and the sender to wait for the rest; [`arriving.h`](../sender/src/arriving.h) has what it holds.
   A track larger than what that disk has free, less 1 GiB, is refused, and so is one of more than 4 GiB whose length the server does not say.
 - **The network.**
   Apps find the renderers by SSDP at UDP port 1900 and speak to them at TCP port 8092 (`--upnp-port`); a firewall on the machine has to let both in.
   They are answered on every network of the machine, or on that of `--bind ADDRESS` alone.
 
-Not there: OpenHome, which the apps of Linn and Lumin speak; streams of raw PCM (`audio/L16`, `audio/L24`); playing a track while it still arrives.
+Not there: OpenHome, which the apps of Linn and Lumin speak, and streams of raw PCM (`audio/L16`, `audio/L24`).
 
 ## Who can use it
 
@@ -278,6 +283,7 @@ sender/build/ravenna-play --info one.wav
 ```
 
 It keeps half a second of sound ahead in the card, and says at the end how often the files came too slowly for that.
+A file that another program still writes, and says so as [`arriving.h`](../sender/src/arriving.h) has it, is played as far as it has come, and waited for where it has not.
 The comment at the top of [`ravenna_play.c`](../sender/linux/ravenna_play.c) has what it prints and how the player hands it one file after the other.
 
 ## What the page asks
@@ -322,6 +328,11 @@ On one machine, Ubuntu 24.04:
   A WAV, a FLAC, an Apple Lossless and a DSF file arrive in the file that stands for the card bit for bit, as `ravenna-play` gives them from the disk, and two tracks of one kind without a gap.
   It also covers a track that arrives too late to follow, another address while one plays, pause, seek and stop, the page taking over from the app and the app from the page, the events an app is sent, and renderers that follow the rooms.
   Refused, as they must be: an MP3, a file that is not there, one that arrives in part, a server that stops sending, an address that is not of the web, and requests that declare entities, are too long, or come as a web page would send them.
+  Tracks that still arrive, from a media server that sends them no faster than they play: a WAV, a FLAC and a DSF file are played meanwhile and are whole at the end, bit for bit, and so is a track that follows another.
+  One that comes half as fast as it plays is begun when half of it is here; one that is stopped while it arrives stops at once; one whose server stops sending is played as far as it came, the app is told, and the next track plays.
+  With a `ravenna-play` that does not wait for such files, a track is handed on only when all of it is here.
+- `make -C sender check` has the readers of such files: `audio-file-test` and `dsd-file-test` read WAV, W64, AIFF, FLAC, Apple Lossless, DSF and DSDIFF files while another thread still writes them, from their start and from a place that is not there yet, with and without their length said, and every sample is right.
+  A file that arrives no more, one that is cut short, and one that is given up end the reading within a moment.
   By hand on the same Linux PC: the page with a track from an app, in a headless Firefox, showed "from a UPnP app" in the queue and in the bar, and the cover from the media server.
   A search at the real port 1900 was answered, sent from the machine itself and with nothing leaving it.
   With `--bind 0.0.0.0`, with a name of the machine and with `localhost`, the renderer was found each time, in a container without a network.
@@ -348,6 +359,8 @@ Not checked:
 
 - Any UPnP app: nothing but the test has played to the renderers, and no sound has gone through them to a room.
   Nor the installed service with `--upnp`, a machine on several networks, or a firewall.
+- A track that arrives slowly over a real network, and whether a sound card then runs dry: the tests send to a file, on the one machine.
+  Reading a file while it arrives was built and run on Linux only; on macOS the same is done with another call of its C library.
 - The buffer control of the Rooms tab changed by hand in a browser; its request was sent by a script.
 - How a receiver is doing as said by one that plays to a real DAC: the figures of a receiver without trouble, in step, were not seen on the page.
 - Music through it to speakers has not been confirmed by ear.

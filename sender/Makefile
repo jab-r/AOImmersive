@@ -51,7 +51,7 @@ CORRECT := $(BUILD)/correct-none.o
 CORRECT_TEST := correct_test-none
 endif
 
-CORE  := $(addprefix $(BUILD)/,audio_file.o dsd_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o discover.o mix.o player.o speakers.o) \
+CORE  := $(addprefix $(BUILD)/,audio_file.o arriving.o dsd_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o discover.o mix.o player.o speakers.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
          $(CORRECT)
 TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test dsd-file-test speakers-test mix-test correct-test dop-test live-test find-card-test announce-test)
@@ -64,7 +64,7 @@ vpath %.cpp src linux test
 all: $(BUILD)/ravenna-tx $(PLAY)
 
 # What the web player (player/) plays files with; it needs a sound card.
-FILES := $(addprefix $(BUILD)/,audio_file.o dsd_file.o m4a.o) \
+FILES := $(addprefix $(BUILD)/,audio_file.o arriving.o dsd_file.o m4a.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o)
 $(BUILD)/ravenna-play: $(BUILD)/ravenna_play.o $(FILES)
 	$(CXX) $(LDFLAGS) $^ -o $@ -lFLAC -lasound -lm

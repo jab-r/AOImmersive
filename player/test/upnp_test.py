@@ -130,7 +130,8 @@ def metadata(title, url, cover=''):
 
 
 class Media(BaseHTTPRequestHandler):
-    """The media server: the files of a folder, and some that go wrong on the way."""
+    """The media server: the files of a folder, some that go wrong on the way, and some that are sent no
+    faster than they play: `pace` of the server is their bytes a second, and `sent` what was sent to its end."""
     protocol_version = 'HTTP/1.0'
     kinds = {'.wav': 'audio/wav', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.dsf': 'audio/x-dsf',
              '.mp3': 'audio/mpeg', '.png': 'image/png'}
@@ -160,10 +161,22 @@ class Media(BaseHTTPRequestHandler):
                 self.wfile.write(body[:100])
                 self.wfile.flush()
                 time.sleep(4.0)
+            elif how in ('slow', 'slowstall'):
+                step = max(1, int(getattr(self.server, 'pace', 264600)) // 20)
+                end = len(body) if how == 'slow' else len(body) // 2
+                begun = time.monotonic()
+                for at in range(0, end, step):
+                    self.wfile.write(body[at:min(at + step, end)])
+                    self.wfile.flush()
+                    time.sleep(max(0.0, begun + (at // step + 1) * 0.05 - time.monotonic()))
+                if how == 'slowstall':
+                    time.sleep(4.0)
             else:
                 if how == 'late':
                     time.sleep(1.2)
                 self.wfile.write(body)
+            if hasattr(self.server, 'sent'):
+                self.server.sent.append(self.path)
         except OSError:
             pass
 
@@ -229,12 +242,12 @@ def main():
                        check=True, stderr=subprocess.DEVNULL)
         kinds.append('one.flac')
 
-    media = serve(Media, folder=files, asked=[])
+    media = serve(Media, folder=files, asked=[], sent=[], pace=264600)
     sink = serve(Sink, heard=[])
     there = 'http://127.0.0.1:%d' % media.server_address[1]
     ssdp = free_port(socket.SOCK_DGRAM)
     env = dict(os.environ, RAVENNA_PLAY_PACE='1', RAVENNA_DISCOVER_PORT=str(free_port(socket.SOCK_DGRAM)),
-               RAVENNA_SSDP_PORT=str(ssdp), RAVENNA_SSDP_TTL='0', RAVENNA_UPNP_TIMEOUT='1.5')
+               RAVENNA_SSDP_PORT=str(ssdp), RAVENNA_SSDP_TTL='0', RAVENNA_UPNP_TIMEOUT='1.5', RAVENNA_UPNP_LEAD='0.5')
     device = 'file:FILE=%s,FORMAT=raw' % out
 
     def straight(name):
@@ -459,6 +472,74 @@ def main():
         wait(lambda: transport()[0] == 'STOPPED')
         check('a file whose length the server does not say', captured() == one)
 
+        print('a track that still arrives')
+        # The media server sends these no faster than they play, or twice as fast: a twentieth of a second at a time.
+        def arriving():
+            return [n for n in os.listdir(spool) if '.arriving' in n]
+
+        want = straight('long.wav')
+        media.pace = 2 * 48000 * 2 * 3
+        avt('SetAVTransportURI', CurrentURI=there + '/slow/long.wav', CurrentURIMetaData='')
+        avt('Play', Speed=1)
+        check('it plays before all of it is here', wait(lambda: transport()[0] == 'PLAYING', 5.0)
+              and '/slow/long.wav' not in media.sent and len(arriving()) == 1, '%s %s %s' % (transport(), media.sent, arriving()))
+        check('and its length is known by then', avt('GetPositionInfo')[0]['TrackDuration'] == '0:00:06')
+        wait(lambda: transport()[0] == 'STOPPED', 12.0)
+        check('and whole at the end, bit for bit', captured() == want, '%d of %d bytes' % (len(captured()), len(want)))
+        check('nothing says any more that it arrives', arriving() == [], str(arriving()))
+        for name, pace in (('one.wav', 44100 * 2 * 3), ('one.dsf', 2822400 // 8 * 2)) + (
+                (('one.flac', os.path.getsize(os.path.join(files, 'one.flac'))),) if 'one.flac' in kinds else ()):
+            want = straight(name)
+            media.pace, mark = pace, len(media.sent)
+            avt('SetAVTransportURI', CurrentURI='%s/slow/%s' % (there, name), CurrentURIMetaData='')
+            avt('Play', Speed=1)
+            early = wait(lambda: transport()[0] == 'PLAYING', 5.0) and len(media.sent) == mark
+            wait(lambda: transport()[0] == 'STOPPED', 8.0)
+            check('%s that comes no faster than it plays: played meanwhile, and whole' % name, early and captured() == want,
+                  '%s, %d of %d bytes' % (early, len(captured()), len(want)))
+        media.pace, here = 44100 * 2 * 3 // 2, 0
+        avt('SetAVTransportURI', CurrentURI=there + '/slow/one.wav', CurrentURIMetaData='')
+        avt('Play', Speed=1)
+        if wait(lambda: transport()[0] == 'PLAYING', 6.0):
+            here = max([os.path.getsize(os.path.join(spool, n)) for n in os.listdir(spool) if n.endswith('.wav')] or [0])
+        wait(lambda: transport()[0] == 'STOPPED', 8.0)
+        size = os.path.getsize(os.path.join(files, 'one.wav'))
+        check('one that comes half as fast as it plays is begun when half of it is here, so that it does not run dry',
+              0.4 * size <= here < size and captured() == one, '%d of %d bytes were here, %d of %d played'
+              % (here, size, len(captured()), len(one)))
+        media.pace, mark = 44100 * 2 * 3, len(media.sent)
+        avt('SetAVTransportURI', CurrentURI=there + '/f/one.wav', CurrentURIMetaData='')
+        avt('Play', Speed=1)
+        avt('SetNextAVTransportURI', NextURI=there + '/slow/two.wav', NextURIMetaData='')
+        wait(lambda: avt('GetPositionInfo')[0]['TrackURI'] == there + '/slow/two.wav', 8.0)
+        wait(lambda: transport()[0] == 'STOPPED', 8.0)
+        check('a track that follows, still on its way when the first ends', captured() == one + two,
+              '%d of %d bytes' % (len(captured()), len(one + two)))
+        want = straight('long.wav')
+        media.pace = 48000 * 2 * 3
+        avt('SetAVTransportURI', CurrentURI=there + '/slow/long.wav', CurrentURIMetaData='')
+        avt('Play', Speed=1)
+        wait(lambda: transport()[0] == 'PLAYING', 5.0)
+        time.sleep(0.5)
+        begun = time.monotonic()
+        avt('Stop')
+        check('stopping one that still arrives stops at once', wait(lambda: state()['state'] == 'stopped', 3.0)
+              and time.monotonic() - begun < 1.5 and 0 < len(captured()) < len(want) and want.startswith(captured()),
+              '%.1f s, %d bytes' % (time.monotonic() - begun, len(captured())))
+        media.pace = 2 * 48000 * 2 * 3
+        avt('SetAVTransportURI', CurrentURI=there + '/slowstall/long.wav', CurrentURIMetaData='')
+        avt('Play', Speed=1)
+        began = wait(lambda: transport()[0] == 'PLAYING', 5.0)
+        check('one whose media server stops sending is played as far as it came, and the app is told',
+              began and wait(lambda: transport()[1] == 'ERROR_OCCURRED', 6.0)
+              and wait(lambda: state()['state'] != 'playing', 6.0)
+              and 0 < len(captured()) < len(want) and want.startswith(captured()), '%s %s, %d bytes' % (began, transport(), len(captured())))
+        avt('SetAVTransportURI', CurrentURI=there + '/f/two.wav', CurrentURIMetaData='')
+        avt('Play', Speed=1)
+        wait(lambda: transport()[0] == 'PLAYING')
+        wait(lambda: transport()[0] == 'STOPPED')
+        check('and the next track plays as ever', captured() == two and wait(lambda: arriving() == [], 3.0), str(arriving()))
+
         print('pause, seek and stop')
         avt('SetAVTransportURI', CurrentURI=there + '/f/long.wav', CurrentURIMetaData='')
         avt('Play', Speed=1)
@@ -539,9 +620,13 @@ def main():
         def where(self):
             return {'state': 'stopped', 'position': 0.0, 'error': '', 'ends': 0, 'current': None, 'ids': [], 'files': []}
 
+    def knows(path):
+        """As a ravenna-play that reads files while they arrive answers what a renderer asks at its start."""
+        return {'seconds': 1.0}
+
     rooms = ['desk', 'office']
     kept = os.path.join(tmp, 'kept')
-    u = upnp_renderer.Upnp(Nothing(), lambda: list(rooms), lambda p: {}, lambda p: {}, kept, 0)
+    u = upnp_renderer.Upnp(Nothing(), lambda: list(rooms), knows, lambda p: {}, kept, 0)
     check('it starts', u.start() == '')
     wait(lambda: len(u.renderers) == 2)
     first = {r.room: r.uuid for r in u.renderers.values()}
@@ -556,10 +641,19 @@ def main():
     wait(lambda: len(u.renderers) == 2)
     check('a room is the same renderer after a start, and one that comes back too',
           {r.room: r.uuid for r in u.renderers.values()} == first)
+    # This one's ravenna-play says nothing of the file it is asked about, as one from before files that arrive.
+    media.pace = 44100 * 2 * 3
+    t, seen, end = u.take(there + '/slow/one.wav', ''), set(), time.monotonic() + 6.0
+    while t.state == 'arriving' and time.monotonic() < end:
+        seen.update(os.listdir(os.path.join(kept, 'upnp')))
+        time.sleep(0.02)
+    check('with a ravenna-play that does not wait for a track, each is handed on when all of it is here',
+          u.early is False and t.state == 'there' and t.whole and any(n.endswith('.wav') for n in seen)
+          and not any('.arriving' in n for n in seen), '%s %s %s' % (u.early, t.state, sorted(seen)))
     u.stop()
     mine = upnp_renderer.addresses()
     if mine:
-        u = upnp_renderer.Upnp(Nothing(), lambda: ['desk'], lambda p: {}, lambda p: {}, kept, 0, None, mine[0])
+        u = upnp_renderer.Upnp(Nothing(), lambda: ['desk'], knows, lambda p: {}, kept, 0, None, mine[0])
         u.start()
         wait(lambda: len(u.renderers) == 1)
         ask = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
