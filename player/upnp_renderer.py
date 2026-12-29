@@ -56,6 +56,9 @@ SERVER = 'AOImmersive/1 UPnP/1.0 ravenna-player/1'
 AGENT = 'ravenna-player'
 BODY_MAX = 256 << 10           # of a request
 CHUNK = 256 << 10
+ARRIVING = '.arriving'         # after a file's name: the file that says it is still being written (sender/src/arriving.h)
+# Of a track's sound, here before it is played: a media server may send no faster than it plays.
+LEAD_S = float(os.environ.get('RAVENNA_UPNP_LEAD', '3'))
 FETCH_TIMEOUT_S = float(os.environ.get('RAVENNA_UPNP_TIMEOUT', '15'))      # without a byte from the media server
 RESERVE = 1 << 30              # of the disk, left free
 CAP_UNKNOWN = 4 << 30          # of a track whose length the server does not say
@@ -151,6 +154,14 @@ def opener():
         o.add_handler(h())
     o.addheaders = [('User-Agent', AGENT)]
     return o
+
+
+def per_second(info, length):
+    """About how many bytes of a file hold a second of its sound: by its `length` in bytes if that is known,
+    else no more than this, which is the sound as it is played."""
+    if length and info.get('seconds'):
+        return length / info['seconds']
+    return info.get('rate', 0) * info.get('channels', 0) * 3
 
 
 def fetchable(url):
@@ -347,15 +358,41 @@ class Track:
     def __init__(self, uri, meta):
         self.uri, self.meta = uri, meta
         self.tags = didl(meta)
-        self.state = 'arriving'      # then 'there' or 'failed'
+        self.state = 'arriving'      # then 'there', when it can be played, or 'failed'
         self.why = ''
         self.path = None
+        self.length = None           # bytes of all of it, if the media server says
+        self.got = 0                 # bytes of it that are here
+        self.began = 0.0             # when the first of them came
+        self.whole = False           # all of them are
+        self.more = threading.Event()
+        self.told = None             # the state that arrived() last dealt with
         self.info = {}               # what ravenna-play says of the file
         self.entry = None            # its id in the player's queue, while it is there
         self.gone = False            # nobody wants it any more
 
     def seconds(self):
         return self.info.get('seconds') or self.tags.get('seconds') or 0
+
+    def fail(self, why):
+        if self.state != 'failed':
+            self.state, self.why = 'failed', why
+
+    def over(self):
+        """No more of it will come, or none is wanted."""
+        return self.whole or self.gone or self.state == 'failed'
+
+    def enough(self, lead, each_second):
+        """How many bytes of it have to be here before it is played, so that the rest is here before it is
+        needed, if it goes on arriving as fast as it has so far: `lead`, for one that arrives at least as fast
+        as it plays, which is `each_second` bytes. A slower one needs more, by its length, and all of it if the
+        media server does not say that."""
+        took = time.monotonic() - self.began
+        if took <= 0 or self.got >= each_second * took:
+            return lead
+        if self.length is None:
+            return float('inf')
+        return max(lead, self.length * (1 - self.got / (each_second * took)))
 
     def as_entry(self, room):
         """As the player's queue has a track (Library.tracks() in ravenna_player.py)."""
@@ -419,6 +456,7 @@ class Upnp:
         self.searches = 0
         self.joined = set()
         self.http = self.hear = self.say = None
+        self.early = False                   # tracks are played while they arrive: start() finds out
         self.host = socket.gethostname().partition('.')[0]
 
     # ---- starting and stopping
@@ -452,10 +490,37 @@ class Upnp:
         except OSError as e:
             self.http.server_close()
             return 'port %d, where apps look for renderers: %s' % (SSDP_PORT, e.strerror)
+        self.early = self.reads_arriving()
+        if not self.early:
+            print('ravenna-player: UPnP: the ravenna-play of this machine does not read a track while it arrives, '
+                  'so each is played when all of it is here; a newer build does', file=sys.stderr, flush=True)
         self.player.watchers.append(self.wake.set)
         for run in (self.http.serve_forever, self.listen, self.watch, self.notify):
             threading.Thread(target=run, daemon=True).start()
         return ''
+
+    def reads_arriving(self):
+        """Whether what plays files on this machine waits for a file that still arrives (sender/src/arriving.h),
+        asked with a WAV file of which a second is said and a few samples are there. A build from before that
+        says how much is there, and would play a track only as far as it had come."""
+        path = os.path.join(self.spool, 'asked.wav')
+        rate, row = 48000, 6
+        head = (b'RIFF' + struct.pack('<I', 36 + rate * row) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 2, rate,
+                rate * row, row, 24) + b'data' + struct.pack('<I', rate * row))
+        try:
+            with open(path + ARRIVING, 'w', encoding='ascii') as f:
+                f.write('%d\n' % (len(head) + rate * row))
+            with open(path, 'wb') as f:
+                f.write(head + bytes(10 * row))
+            return self.info(path).get('seconds') == 1.0
+        except OSError:
+            return False
+        finally:
+            for gone in (path + ARRIVING, path):
+                try:
+                    os.remove(gone)
+                except OSError:
+                    pass
 
     def stop(self):
         with self.lock:
@@ -611,12 +676,16 @@ class Upnp:
     # ---- tracks
 
     def fetch(self, track):
-        """Bring a track here; runs in a thread of its own, and tells arrived() how it went."""
-        part = None
+        """Bring a track here; runs in a thread of its own. The file is written with one beside it that says it
+        is still arriving, so that ravenna-play and the sender can read it meanwhile and wait for what is not here
+        yet (sender/src/arriving.h), if they are of a build that does. ask() says when it can be played, and
+        arrived() is told."""
+        path = side = out = None
+        why, asked = '', False
         try:
             with self.lock:
                 self.files += 1
-                part = os.path.join(self.spool, '%d-%s.part' % (self.files, uuid.uuid4().hex[:8]))
+                name = os.path.join(self.spool, '%d-%s' % (self.files, uuid.uuid4().hex[:8]))
             with opener().open(track.uri, timeout=FETCH_TIMEOUT_S) as r:
                 length = r.headers.get('Content-Length', '')
                 length = int(length) if length.isdigit() else None
@@ -624,52 +693,107 @@ class Upnp:
                 if length is not None and length > room:
                     raise ValueError('it is larger than what the disk of the player has free')
                 limit = length if length is not None else min(room, CAP_UNKNOWN)
-                got, head = 0, b''
-                with open(part, 'wb') as f:
-                    while not track.gone:
-                        piece = r.read(CHUNK)
-                        if not piece:
-                            break
-                        if len(head) < 40:
-                            head = (head + piece)[:40]
-                            # Before much of it is fetched: a radio station has no end.
-                            if len(head) == 40 and not kind_of(head):
-                                raise ValueError(NOT_SOUND)
-                        got += len(piece)
-                        if got > limit:
-                            raise ValueError('it is longer than the media server said' if length is not None
-                                             else 'the media server does not say how long it is, and it is too long')
-                        f.write(piece)
+                head = b''
+                while len(head) < 40 and not track.gone:
+                    piece = r.read(40 - len(head))
+                    if not piece:
+                        break
+                    head += piece
+                ending = kind_of(head)
+                if not ending:              # before any of it is kept: a radio station has no end
+                    raise ValueError(NOT_SOUND)
+                path, side = name + ending, name + ending + ARRIVING
+                track.path, track.length = path, length     # named before it is there, or sweep() would take it away
+                track.began = time.monotonic()
+                if self.early:
+                    with open(side + '.new', 'w', encoding='ascii') as f:
+                        f.write('%d\n' % length if length is not None else '')
+                    os.replace(side + '.new', side)
+                out = open(path, 'wb', buffering=0)     # each piece is in the file as soon as it is written
+                got = len(head)
+                out.write(head)
+                track.got = got
+                if self.early:
+                    asked = True
+                    threading.Thread(target=self.ask, args=(track,), daemon=True).start()
+                while not track.gone and track.state != 'failed':
+                    piece = r.read1(CHUNK)              # what has come, not a whole CHUNK
+                    if not piece:
+                        break
+                    got += len(piece)
+                    if got > limit:
+                        raise ValueError('it is longer than the media server said' if length is not None
+                                         else 'the media server does not say how long it is, and it is too long')
+                    at = 0
+                    while at < len(piece):
+                        at += out.write(piece[at:])
+                    track.got = got
+                    track.more.set()
             if track.gone:
                 raise ValueError('not wanted any more')
-            if length is not None and got < length:
+            if length is not None and got < length and track.state != 'failed':
                 raise ValueError('only %d of its %d bytes arrived' % (got, length))
-            ending = kind_of(head)
-            if not ending:
-                raise ValueError(NOT_SOUND)
-            path = part[:-5] + ending
-            os.replace(part, path)
-            track.path = part = path     # named from here on, or sweep() would take it for left behind
-            info = self.info(path)
-            if 'error' in info:
-                raise ValueError(info['error'])
-            track.info = info
-            for k, v in self.tags(path).items():
-                if k in ('title', 'artist', 'album'):
-                    track.tags.setdefault(k, v)
-            track.state = 'there'
         except urllib.error.HTTPError as e:
-            track.state, track.why = 'failed', 'the media server answered %d' % e.code
+            why = 'the media server answered %d' % e.code
         except (OSError, ValueError, http.client.HTTPException) as e:
-            track.state, track.why = 'failed', getattr(e, 'strerror', None) or str(e) or 'it could not be fetched'
+            why = getattr(e, 'strerror', None) or str(e) or 'it could not be fetched'
             if isinstance(getattr(e, 'reason', None), (OSError, str)):       # urllib's own
-                track.why = getattr(e.reason, 'strerror', None) or str(e.reason)
-        if track.state != 'there' and part:
-            track.path = None
+                why = getattr(e.reason, 'strerror', None) or str(e.reason)
+        if out:
+            out.close()
+        if why:
+            track.fail(why)
+        elif track.state != 'failed':
+            track.whole = True
+        # Without the file beside it, what is there is all of it: who waits for more goes on, or ends.
+        for gone in [side, side + '.new'] if side else []:
             try:
-                os.remove(part)
+                os.remove(gone)
             except OSError:
                 pass
+        if track.state == 'failed' and path:
+            track.path = None
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        track.more.set()
+        if track.state == 'failed':
+            self.arrived(track)
+        elif not asked:
+            self.ask(track)             # only now that all of it is here: what plays it would not wait for more
+
+    def ask(self, track):
+        """What the file is, asked of ravenna-play while it still arrives: that waits for the bytes it needs,
+        which are its start for most files. Then the track can be played, once enough of it is here for the
+        rest to come before it is needed (Track.enough): a wait at the start, not a gap in the music. Runs in a
+        thread of its own, and tells arrived()."""
+        path = track.path
+        while path:                     # it has none if nobody wants it any more
+            all_there = track.whole
+            info = self.info(path)
+            if 'error' not in info or all_there or track.gone or track.state == 'failed':
+                break
+            # It may only have taken too long, as with a file that says what it is at its end: once more then.
+            while not track.over():
+                track.more.wait(0.25)
+                track.more.clear()
+        if path and track.state != 'failed' and not track.gone:
+            if 'error' in info:
+                track.fail(info['error'])
+            else:
+                track.info = info
+                each_second = per_second(info, track.length)
+                lead = track.got + LEAD_S * each_second
+                while not track.over() and track.got < track.enough(lead, each_second):
+                    track.more.wait(0.1)
+                    track.more.clear()
+                if track.whole:
+                    for k, v in self.tags(path).items():
+                        if k in ('title', 'artist', 'album'):
+                            track.tags.setdefault(k, v)
+                if track.state != 'failed' and not track.gone:
+                    track.state = 'there'
         self.arrived(track)
 
     def take(self, uri, meta):
@@ -683,34 +807,46 @@ class Upnp:
         return t
 
     def arrived(self, track):
+        """A track can be played from now on, which is before all of it is here, or it has failed, which may be
+        after that."""
         with self.lock:
             r = next((r for r in self.renderers.values() if track in (r.now, r.then)), None)
             if not r or track.gone:
                 self.forget(track)
+            elif track.told == track.state:
+                pass
             elif track.state == 'failed':
+                track.told = track.state
                 print('ravenna-player: UPnP: %s: %s' % (r.room, track.why), file=sys.stderr, flush=True)
                 if track is r.now:
-                    r.status, r.want = 'ERROR_OCCURRED', False
+                    r.status, r.want = 'ERROR_OCCURRED', False      # if it plays, it plays as far as it came
                 else:
+                    if track.entry is not None:
+                        self.player.remove(track.entry)
                     r.then = None
             elif track is r.now and r.want:
+                track.told = track.state
                 try:
                     self.begin(r)
                 except Refused as e:
                     print('ravenna-player: UPnP: %s: %s' % (r.room, e.why), file=sys.stderr, flush=True)
                     r.status, r.want = 'ERROR_OCCURRED', False
-            elif track is r.then:
-                self.follow(r)
+            else:
+                track.told = track.state
+                if track is r.then:
+                    self.follow(r)
         self.wake.set()
 
     @staticmethod
     def forget(track):
         track.gone = True
+        track.more.set()
         if track.path:
-            try:
-                os.remove(track.path)
-            except OSError:
-                pass
+            for gone in (track.path + ARRIVING, track.path):    # in this order: who reads it must not wait for more
+                try:
+                    os.remove(gone)
+                except OSError:
+                    pass
             track.path = None
 
     def drop(self, r, track):
@@ -974,7 +1110,7 @@ class Upnp:
         try:
             for name in os.listdir(self.spool):
                 path = os.path.join(self.spool, name)
-                if path not in named and not name.endswith('.part'):
+                if path.partition(ARRIVING)[0] not in named:     # the file beside one that arrives goes with it
                     os.remove(path)
         except OSError:
             pass

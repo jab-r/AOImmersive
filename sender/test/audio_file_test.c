@@ -4,16 +4,24 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 /* audio-file-test [FOLDER]: every sample of a WAV, W64, AIFF, FLAC or M4A file
  * must come out as the same value in big-endian L24, and unsupported files must
- * be refused. FOLDER has the alac-*.m4a files, which ffmpeg compressed. */
+ * be refused. FOLDER has the alac-*.m4a files, which ffmpeg compressed.
+ *
+ * The same of a file that another thread still writes (arriving.h): it must
+ * come out whole however slowly it arrives, and a file that stops arriving
+ * must end the reading, not hold it. */
 
+#include "arriving.h"
+#include "arriving_writer.h"
 #include "audio_file.h"
 
 #include <FLAC/metadata.h>
 #include <FLAC/stream_encoder.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FRAMES 70000
@@ -349,6 +357,117 @@ static void refused(const char *path, const char *what)
     audio_close(f);
 }
 
+/* ---- A file that still arrives ------------------------------------------ */
+
+static double now_s(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static long wrong_in(const uint8_t *s, long n, uint32_t pos, int ch, int bits)
+{
+    long wrong = 0;
+    for (long i = 0; i < n; i++, pos++)
+        for (int c = 0; c < ch; c++, s += 3)
+            if (((uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2]) != sample(c, pos, bits) << (24 - bits)) wrong++;
+    return wrong;
+}
+
+/* `from` arrives as `to` in about a fifth of a second, and is read meanwhile:
+ * from its start, and by a second reader from a place that is not there yet. */
+static void arrives(const char *from, const char *to, const char *what, int ch, int bits, int says_length)
+{
+    struct writer w = { from, to, says_length, 40, 5, 0, 0, 0, 0 };
+    struct audio_info in, in2;
+    char err[128] = "", side[600];
+    static uint8_t o[1000 * 16 * 3];
+    long wrong = 0, n = 0;
+    uint32_t pos = 0;
+    const uint32_t far = 50000;
+
+    begin_writing(&w);
+    struct audio_file *f = audio_open(to, &in, err, sizeof(err));
+    struct audio_file *g = f ? audio_open(to, &in2, err, sizeof(err)) : NULL;
+    if (!f || !g) {
+        printf("  %s, arriving: %s FAIL\n", what, err);
+        fails++;
+    } else {
+        wrong += in.frames != FRAMES || in.channels != ch || in.bits != bits || in2.frames != FRAMES;
+        if ((n = audio_read(f, o, 997)) != 997) wrong++;
+        else wrong += wrong_in(o, n, pos, ch, bits);
+        pos += n > 0 ? (uint32_t)n : 0;
+        if (audio_skip(g, far) != 0 || audio_read(g, o, 700) != 700) wrong++;
+        else wrong += wrong_in(o, 700, far, ch, bits);
+        while ((n = audio_read(f, o, 997)) > 0) {
+            wrong += wrong_in(o, n, pos, ch, bits);
+            pos += (uint32_t)n;
+        }
+        if (n < 0 || pos != FRAMES) wrong++;
+    }
+    audio_close(f);
+    audio_close(g);
+    pthread_join(w.thread, NULL);
+    side_of(to, side, sizeof(side));
+    if (f && g) {
+        printf("  %s, arriving%s: %ld wrong %s\n", what, says_length ? "" : " without its length said", wrong,
+               wrong ? "FAIL" : "ok");
+        fails += wrong != 0;
+    }
+    unlink(side);
+    unlink(to);
+}
+
+static void *gives_up(void *arg)
+{
+    pause_ms(100);
+    audio_give_up(arg);
+    return NULL;
+}
+
+enum { STALLED, CUT_SHORT, GIVEN_UP, ALL_GIVEN_UP };
+
+/* Half of `from` arrives as `to` and no more. Reading must end, as an error
+ * or as an early end, without all of the file and without a long wait. */
+static void stops(const char *from, const char *to, const char *what, int how)
+{
+    struct writer w = { from, to, 1, 20, 1, 10, how == CUT_SHORT, 0, 0 };
+    struct audio_info in;
+    char err[128] = "", side[600];
+    static uint8_t o[1000 * 16 * 3];
+    long n = 0, frames = 0;
+    pthread_t other;
+    int reason = 0;
+
+    arriving_patience_ms = how == STALLED ? 150 : 30000;
+    begin_writing(&w);
+    const double t0 = now_s();
+    struct audio_file *f = audio_open(to, &in, err, sizeof(err));
+    if (f && how == GIVEN_UP && pthread_create(&other, NULL, gives_up, f) != 0) exit(1);
+    if (how == ALL_GIVEN_UP) arriving_give_up_all();
+    errno = 0;
+    while (f && (n = audio_read(f, o, 997)) > 0) frames += n;
+    reason = errno;
+    const double took = now_s() - t0;
+    if (f && how == GIVEN_UP) pthread_join(other, NULL);
+    audio_close(f);
+    pthread_join(w.thread, NULL);
+    /* A file whose format is at its end cannot even be opened: that is an end too. */
+    int ok = frames < FRAMES && took < 3.0;
+    if (f && how == STALLED) ok = ok && n < 0 && reason == ETIMEDOUT && took >= 0.1;
+    if (f && (how == GIVEN_UP || how == ALL_GIVEN_UP)) ok = ok && n < 0 && reason == ECANCELED;
+    static const char *const name[] = { "arrives no more", "is cut short", "is given up by another thread",
+                                        "is given up by the program" };
+    printf("  %s, half of which is there and which %s: %s after %ld frames and %.2f s %s\n", what, name[how],
+           !f ? "not opened" : n < 0 ? "an error" : "an end", frames, took, ok ? "ok" : "FAIL");
+    fails += !ok;
+    side_of(to, side, sizeof(side));
+    unlink(side);
+    unlink(to);
+    arriving_patience_ms = 30000;
+}
+
 int main(int argc, char **argv)
 {
     char p[] = "/tmp/audio-file-test-XXXXXX";
@@ -389,6 +508,33 @@ int main(int argc, char **argv)
     make_wav(p, 0, 1, 2, 32, 0, 0);        refused(p, "32-bit integer");
     if (truncate(p, 20) != 0) fails++;
     refused(p, "cut-off header");
+
+    /* Files that another thread still writes. */
+    char q[sizeof(p) + 8];
+    snprintf(q, sizeof(q), "%s.in", p);
+    for (int says = 1; says >= 0; says--) {
+        make_wav(p, 0, 1, 2, 16, 0, 0);        arrives(p, q, "WAV", 2, 16, says);
+        make_wav(p, 1, 1, 12, 24, 0x2D63F, 1); arrives(p, q, "W64", 12, 24, says);
+        make_aiff(p, NULL, 2, 16, 0);          arrives(p, q, "AIFF", 2, 16, says);
+        make_aiff(p, NULL, 1, 24, 1);          arrives(p, q, "AIFF, audio first", 1, 24, says);
+        make_flac(p, 8, 24, NULL);             arrives(p, q, "FLAC", 8, 24, says);
+        make_flac(p, 2, 16, NULL);             arrives(p, q, "FLAC", 2, 16, says);
+        make_m4a(p, 2, 16, M4A_GOOD);          arrives(p, q, "Apple Lossless", 2, 16, says);
+    }
+    make_wav(p, 0, 1, 2, 16, 0, 0);
+    stops(p, q, "WAV", STALLED);
+    stops(p, q, "WAV", CUT_SHORT);
+    stops(p, q, "WAV", GIVEN_UP);
+    make_flac(p, 8, 24, NULL);              /* large enough for half of it to hold more than its start */
+    stops(p, q, "FLAC", STALLED);
+    stops(p, q, "FLAC", CUT_SHORT);
+    stops(p, q, "FLAC", GIVEN_UP);
+    make_m4a(p, 2, 16, M4A_GOOD);
+    stops(p, q, "Apple Lossless", STALLED);
+    stops(p, q, "Apple Lossless", CUT_SHORT);
+    make_wav(p, 0, 1, 2, 16, 0, 0);
+    stops(p, q, "WAV", ALL_GIVEN_UP);       /* the last: from here on nothing is waited for */
+
     unlink(p);
     refused(p, "missing file");
     printf("audio-file-test: %s\n", fails ? "FAIL" : "ALL PASS");

@@ -17,6 +17,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * is not 64 x 44100 or 64 x 48000 times a power of two. */
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -43,6 +44,11 @@ int dsd_named(const char *path);
 /* Returns NULL with a reason in `err` if the file cannot be used. */
 struct dsd_file *dsd_open(const char *path, struct dsd_info *info,
                           char *err, size_t err_len);
+
+/* The same of a file that is open for reading, at any place; it is this
+ * reader's from here on, and is closed by it, also when NULL is returned. */
+struct dsd_file *dsd_open_stream(FILE *f, struct dsd_info *info,
+                                 char *err, size_t err_len);
 
 /* Read up to `frames` frames, each of width x channels bytes, in the order
  * FL FR C LFE BL BR where the file names its channels, else in the file's.

@@ -4,6 +4,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
 #include "audio_file.h"
 
+#include "arriving.h"
 #include "dsd_file.h"
 #include "m4a.h"
 
@@ -20,7 +21,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 struct audio_file {
     struct audio_info info;
-    FILE    *fp;
+    FILE    *fp;                   /* as arriving_open() gives it: it may wait for bytes still to come */
+    volatile int give_up;          /* audio_give_up(): such a wait is to end */
     /* WAV, W64 and AIFF */
     uint64_t left;                 /* frames not read yet */
     int      bytes;                /* per sample */
@@ -294,6 +296,56 @@ static void flac_error(const FLAC__StreamDecoder *d, FLAC__StreamDecoderErrorSta
     ((struct audio_file *)user)->failed = 1;
 }
 
+/* The decoder reads through the FILE that is open, as it would through one of
+ * its own, so that a file which still arrives is waited for (arriving.h). */
+static FLAC__StreamDecoderReadStatus flac_read(const FLAC__StreamDecoder *d, FLAC__byte buf[], size_t *bytes,
+                                               void *user)
+{
+    struct audio_file *f = user;
+    (void)d;
+    if (*bytes == 0) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+    *bytes = fread(buf, 1, *bytes, f->fp);
+    if (ferror(f->fp)) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+    return *bytes == 0 ? FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM : FLAC__STREAM_DECODER_READ_STATUS_CONTINUE;
+}
+
+static FLAC__StreamDecoderSeekStatus flac_seek(const FLAC__StreamDecoder *d, FLAC__uint64 to, void *user)
+{
+    struct audio_file *f = user;
+    (void)d;
+    return fseeko(f->fp, (off_t)to, SEEK_SET) == 0 ? FLAC__STREAM_DECODER_SEEK_STATUS_OK
+                                                   : FLAC__STREAM_DECODER_SEEK_STATUS_ERROR;
+}
+
+static FLAC__StreamDecoderTellStatus flac_tell(const FLAC__StreamDecoder *d, FLAC__uint64 *at, void *user)
+{
+    struct audio_file *f = user;
+    const off_t here = ftello(f->fp);
+    (void)d;
+    if (here < 0) return FLAC__STREAM_DECODER_TELL_STATUS_ERROR;
+    *at = (FLAC__uint64)here;
+    return FLAC__STREAM_DECODER_TELL_STATUS_OK;
+}
+
+/* Asked when the decoder looks for a place in the file, not when it plays. */
+static FLAC__StreamDecoderLengthStatus flac_length(const FLAC__StreamDecoder *d, FLAC__uint64 *length, void *user)
+{
+    struct audio_file *f = user;
+    const off_t here = ftello(f->fp);
+    (void)d;
+    if (here < 0 || fseeko(f->fp, 0, SEEK_END) != 0) return FLAC__STREAM_DECODER_LENGTH_STATUS_ERROR;
+    const off_t end = ftello(f->fp);
+    if (end < 0 || fseeko(f->fp, here, SEEK_SET) != 0) return FLAC__STREAM_DECODER_LENGTH_STATUS_ERROR;
+    *length = (FLAC__uint64)end;
+    return FLAC__STREAM_DECODER_LENGTH_STATUS_OK;
+}
+
+static FLAC__bool flac_eof(const FLAC__StreamDecoder *d, void *user)
+{
+    (void)d;
+    return feof(((struct audio_file *)user)->fp) ? true : false;
+}
+
 /* Channel order the FLAC format defines when no mask is given. */
 static uint32_t flac_default_mask(int channels)
 {
@@ -301,7 +353,8 @@ static uint32_t flac_default_mask(int channels)
     return channels <= 8 ? m[channels] : 0;
 }
 
-static int open_flac(struct audio_file *f, const char *path, char *err, size_t err_len)
+/* The file is open, at any place. */
+static int open_flac(struct audio_file *f, char *err, size_t err_len)
 {
     f->dec = FLAC__stream_decoder_new();
     if (!f->dec) {
@@ -309,7 +362,9 @@ static int open_flac(struct audio_file *f, const char *path, char *err, size_t e
         return -1;
     }
     FLAC__stream_decoder_set_metadata_respond(f->dec, FLAC__METADATA_TYPE_VORBIS_COMMENT);
-    if (FLAC__stream_decoder_init_file(f->dec, path, flac_write, flac_meta, flac_error, f)
+    if (fseeko(f->fp, 0, SEEK_SET) != 0
+        || FLAC__stream_decoder_init_stream(f->dec, flac_read, flac_seek, flac_tell, flac_length, flac_eof,
+                                            flac_write, flac_meta, flac_error, f)
             != FLAC__STREAM_DECODER_INIT_STATUS_OK
         || !FLAC__stream_decoder_process_until_end_of_metadata(f->dec) || !f->have_info) {
         snprintf(err, err_len, "not a usable FLAC file");
@@ -498,7 +553,7 @@ struct audio_file *audio_open(const char *path, struct audio_info *info,
     struct audio_file *f = calloc(1, sizeof(*f));
     uint8_t h[40];
     if (!f) return NULL;
-    f->fp = fopen(path, "rb");
+    f->fp = arriving_open(path, &f->give_up);
     if (!f->fp) {
         snprintf(err, err_len, "%s", strerror(errno));
         goto fail;
@@ -518,14 +573,12 @@ struct audio_file *audio_open(const char *path, struct audio_info *info,
         f->m4a = m4a_open(f->fp, &f->info, err, err_len);
         rc = f->m4a ? 0 : -1;
     } else if (got >= 4 && (memcmp(h, "fLaC", 4) == 0 || memcmp(h, "ID3", 3) == 0)) {
-        fclose(f->fp);
-        f->fp = NULL;
-        rc = open_flac(f, path, err, err_len);
+        rc = open_flac(f, err, err_len);
     } else if (got >= 4 && (memcmp(h, "DSD ", 4) == 0 || memcmp(h, "FRM8", 4) == 0)) {
         struct dsd_info d;
-        fclose(f->fp);
-        f->fp = NULL;
-        f->dsd = dsd_open(path, &d, err, err_len);
+        FILE *fp = f->fp;
+        f->fp = NULL;               /* the DSD reader's from here on */
+        f->dsd = dsd_open_stream(fp, &d, err, err_len);
         rc = f->dsd ? 0 : -1;
         if (f->dsd) {
             f->dsd_width = d.width;
@@ -559,11 +612,16 @@ uint64_t audio_damaged(const struct audio_file *f)
     return f->m4a ? m4a_damaged(f->m4a) : 0;
 }
 
+void audio_give_up(struct audio_file *f)
+{
+    f->give_up = 1;
+}
+
 void audio_close(struct audio_file *f)
 {
     if (!f) return;
+    if (f->dec) FLAC__stream_decoder_delete(f->dec);     /* before the file that it reads */
     if (f->fp) fclose(f->fp);
-    if (f->dec) FLAC__stream_decoder_delete(f->dec);
     m4a_close(f->m4a);
     dsd_close(f->dsd);
     free(f->flac_block);

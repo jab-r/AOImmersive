@@ -14,6 +14,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include "tx.hpp"
 
+#include "arriving.h"
 #include "correct.hpp"
 #include "host_time.h"
 #include "dop.hpp"
@@ -85,7 +86,11 @@ constexpr int PLATFORM_OPT = 1000;
 
 std::atomic<bool> g_stop{false};
 
-void on_signal(int) { g_stop.store(true); }
+void on_signal(int)
+{
+    g_stop.store(true);
+    arriving_give_up_all();     /* a file that still arrives is not waited for any more (play_queue.cpp) */
+}
 
 /* How much of a fold's automatic headroom is given back; see mix.hpp. */
 fold_level g_level;

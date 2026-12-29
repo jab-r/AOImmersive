@@ -30,6 +30,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * The card sets the pace. RAVENNA_PLAY_PACE=1 has this program keep time
  * itself, for a test on a device that takes sound faster than it plays. */
 
+#include "arriving.h"
 #include "audio_file.h"
 
 #include <alsa/asoundlib.h>
@@ -49,6 +50,7 @@ static void on_signal(int sig)
 {
     (void)sig;
     g_stop = 1;
+    arriving_give_up_all();     /* a file that still arrives is not waited for any more */
 }
 
 static uint64_t now_ns(void)
@@ -255,7 +257,7 @@ int main(int argc, char **argv)
                 said_ns = t;
             }
         }
-        if (got < 0 && rc == 0) {
+        if (got < 0 && rc == 0 && !g_stop) {
             fprintf(stderr, "ravenna-play: %s: read error\n", name);
             rc = 1;
         }

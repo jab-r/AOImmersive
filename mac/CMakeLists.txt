@@ -19,7 +19,7 @@ set(WARN -Wall -Wextra -Wpedantic)
 set(RX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../receiver/src)
 set(TX ${CMAKE_CURRENT_SOURCE_DIR}/../sender)   # shared with the Linux sender
 
-add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${RX_SRC}/discover.c ${TX}/src/audio_file.c ${TX}/src/dsd_file.c ${TX}/src/m4a.cpp ${TX}/src/rtp_out.c
+add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${RX_SRC}/discover.c ${TX}/src/audio_file.c ${TX}/src/arriving.c ${TX}/src/dsd_file.c ${TX}/src/m4a.cpp ${TX}/src/rtp_out.c
     ${TX}/src/player.cpp ${TX}/src/live.cpp ${TX}/src/play_queue.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp ${TX}/src/unicast_server.cpp
     ${TX}/src/correct.cpp
     src/host_time_mac.c ${RX_SRC}/rtp.c)
@@ -101,6 +101,9 @@ target_link_libraries(mix-test PRIVATE txcore)
 add_executable(correct-test ${TX}/test/correct_test.cpp)
 target_compile_options(correct-test PRIVATE ${WARN})
 target_link_libraries(correct-test PRIVATE txcore)
+add_executable(play-queue-test ${TX}/test/play_queue_test.cpp)
+target_compile_options(play-queue-test PRIVATE ${WARN})
+target_link_libraries(play-queue-test PRIVATE txcore)
 add_executable(find-card-test ${TX}/test/find_card_test.cpp ${RX_SRC}/find_card.c)
 target_compile_options(find-card-test PRIVATE ${WARN})
 target_link_libraries(find-card-test PRIVATE txcore)

@@ -28,6 +28,7 @@ namespace {
 
 constexpr double AHEAD_S = 0.25;        /* given and not heard yet, about: the feed's buffer */
 constexpr int NEXT_MS = 1000;           /* for a player to name the following file */
+constexpr int OPEN_STEP_MS = 50;        /* between two looks at the player, while a file is being opened */
 constexpr size_t LINE_MAX_BYTES = 8192;
 
 using clock_type = std::chrono::steady_clock;
@@ -36,9 +37,16 @@ using clock_type = std::chrono::steady_clock;
 
 /* A file, read ahead of what is sent by a thread of its own: a folder on the
  * network stalls for longer than the streams can wait, and opening the file
- * that follows takes a moment as well. */
+ * that follows takes a moment as well.
+ *
+ * A file that another program still writes (arriving.h) keeps that thread
+ * waiting for the bytes it needs, in reading and in going to where it is to
+ * begin. Nobody else waits for them: open() and read() return after the time
+ * they are given, and the file is given up when this is done with. */
 class play_queue::ahead {
 public:
+    enum opened { not_yet, yes, no };
+
     ahead(const std::string &path, double start_s) : path_(path), start_s_(start_s), thread_([this] { run(); }) {}
 
     ~ahead()
@@ -46,17 +54,18 @@ public:
         {
             const std::lock_guard<std::mutex> g(m_);
             stop_ = true;
+            if (f_) audio_give_up(f_);      /* or the join would last as long as the wait for bytes */
         }
         cv_.notify_all();
         thread_.join();
     }
 
-    /* Wait until it is open. False, with `err`, if it cannot be played. */
-    bool open()
+    /* Whether it is open, after up to `ms` if it is not yet. `no`, with `err`, if it cannot be played. */
+    opened open(int ms)
     {
         std::unique_lock<std::mutex> g(m_);
-        cv_.wait(g, [this] { return state_ != opening; });
-        return state_ == ready;
+        cv_.wait_for(g, std::chrono::milliseconds(ms), [this] { return state_ != opening; });
+        return state_ == opening ? not_yet : state_ == ready ? yes : no;
     }
 
     /* Up to `max` frames; 0 after `ms` without any, or at its end, which `end` tells. */
@@ -108,11 +117,18 @@ private:
         audio_info i{};
         audio_file *f = audio_open(path_.c_str(), &i, why, sizeof(why));
         uint64_t skip = 0;
+        if (f) {
+            /* Known to ~ahead() from here on, which ends a wait in it. Not before: a wait inside
+             * audio_open() lasts until the file's writer goes on or gives up, or arriving.h does. */
+            const std::lock_guard<std::mutex> g(m_);
+            f_ = f;
+            if (stop_) audio_give_up(f);
+        }
         if (f && start_s_ > 0.0) {
             skip = (uint64_t)(start_s_ * i.rate_hz + 0.5);
             if (i.frames && skip > i.frames) skip = i.frames;
             if (audio_skip(f, skip) != 0) {
-                audio_close(f);
+                shut(f);
                 f = nullptr;
                 snprintf(why, sizeof(why), "cannot be read from there");
             }
@@ -144,8 +160,17 @@ private:
             cv_.wait(g, [&] { return stop_ || have_.size() - at_ < most; });
             if (stop_) break;
         }
-        if (f) audio_close(f);
+        if (f) shut(f);
         cv_.notify_all();
+    }
+
+    void shut(audio_file *f)
+    {
+        {
+            const std::lock_guard<std::mutex> g(m_);
+            f_ = nullptr;       /* ~ahead() must not reach for it any more */
+        }
+        audio_close(f);
     }
 
     static constexpr double AHEAD_BUFFER_S = 8.0;
@@ -158,6 +183,7 @@ private:
     std::condition_variable cv_;
     state state_ = opening;
     bool stop_ = false, done_ = false, broken_ = false;
+    audio_file *f_ = nullptr;       /* the file while the thread has it open, for ~ahead() to give up */
     std::vector<uint8_t> have_;
     size_t at_ = 0;          /* of have_: what has been given */
     std::thread thread_;     /* the last member: it uses the others */
@@ -237,6 +263,7 @@ void play_queue::look(int ms)
         if (fd >= 0) {
             drop(nullptr);
             taken_ = true;
+            player_++;
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 #ifdef SO_NOSIGPIPE
             const int on = 1;
@@ -263,12 +290,23 @@ bool play_queue::line(std::string &out)
     return true;
 }
 
-/* The file that was opened is the one that plays from here on. False if it cannot be played. */
+/* The file that is being opened is the one that plays from here on. False if it cannot be played, or
+ * if its player went, or another came, before it was open. */
 bool play_queue::take(std::unique_ptr<ahead> f)
 {
-    if (!f->open()) {
-        drop(("error " + f->path() + ": " + f->err).c_str());
-        return false;
+    /* Opening can last: a folder on the network, and a file that still arrives and is to begin at a
+     * place that is not here yet. The player is looked at meanwhile, so that it can go or give way
+     * to another, which gives the file up, and is not held for as long as that lasts. */
+    const unsigned player = player_;
+    for (;;) {
+        const ahead::opened o = f->open(OPEN_STEP_MS);
+        if (o == ahead::yes) break;
+        if (o == ahead::no) {
+            drop(("error " + f->path() + ": " + f->err).c_str());
+            return false;
+        }
+        look(0);
+        if (client_ < 0 || player_ != player) return false;
     }
     const std::string &l = f->path();
     rate_hz_ = f->info.rate_hz;

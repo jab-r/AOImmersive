@@ -6,6 +6,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * where the streams have it, and files that cannot be played must be refused.
  * The files are made here. With FILE, says what each is and reads all of it. */
 
+#include "arriving_writer.h"
 #include "audio_file.h"
 #include "dsd_file.h"
 
@@ -286,6 +287,30 @@ int main(int argc, char **argv)
         struct audio_file *a = audio_open(p, &info, err, sizeof(err));
         check("DST is refused there too, with the reason", !a && strstr(err, "compressed"));
         audio_close(a);
+    }
+
+    printf("while another thread still writes the file\n");
+    {
+        char q[sizeof(dir) + 16];
+        snprintf(q, sizeof(q), "%s/arriving", dir);
+        struct writer w = { p, q, 1, 40, 5, 0, 0, 0, 0 };
+        write_dsf(p, 2, 2, 2822400, 1, 40000, 320000, 4096, 0);
+        begin_writing(&w);
+        check("a DSF file comes out whole, as DoP", same_dop(q, 2, 2822400, 40000, 333, 0));
+        pthread_join(w.thread, NULL);
+        begin_writing(&w);
+        check("and from a place that is not there yet", same_dop(q, 2, 2822400, 40000, 64, 12345));
+        pthread_join(w.thread, NULL);
+        w.says_length = 0;
+        begin_writing(&w);
+        check("and without its length said", same_dop(q, 2, 2822400, 40000, 64, 12345));
+        pthread_join(w.thread, NULL);
+        write_dff(p, 6, six, six_ours, 5644800, 9000, "DSD ", 0);
+        w.says_length = 1;
+        begin_writing(&w);
+        check("a DSDIFF file", same_dop(q, 6, 5644800, 9000, 77, 0));
+        pthread_join(w.thread, NULL);
+        unlink(q);
     }
 
     printf("others\n");
