@@ -98,12 +98,17 @@ def main():
         s.bind(('127.0.0.1', 0))
         port = s.getsockname()[1]
     env = dict(os.environ, RAVENNA_DISCOVER_PORT='5199', RAVENNA_ROOM_HELPER=os.path.join(tmp, 'driver'))
-    proc = subprocess.Popen([sys.executable, os.path.join(HERE, '../ravenna_control.py'), '--port', str(port),
-                             '--tx', os.path.join(tmp, 'tx'), '--devices', os.path.join(tmp, 'devices'),
-                             '--play', os.path.join(tmp, 'play'),
-                             '--settings', os.path.join(tmp, 'kept'), '--tx-option=--ttl', '--tx-option=1'],
-                            stdout=subprocess.PIPE, text=True, env=env)
-    proc.stdout.readline()
+
+    def start():
+        p = subprocess.Popen([sys.executable, os.path.join(HERE, '../ravenna_control.py'), '--port', str(port),
+                              '--tx', os.path.join(tmp, 'tx'), '--devices', os.path.join(tmp, 'devices'),
+                              '--play', os.path.join(tmp, 'play'),
+                              '--settings', os.path.join(tmp, 'kept'), '--tx-option=--ttl', '--tx-option=1'],
+                             stdout=subprocess.PIPE, text=True, env=env)
+        p.stdout.readline()
+        return p
+
+    proc = start()
     base = 'http://127.0.0.1:%d' % port
 
     def ask(path, body=None, headers=None, raw=None):
@@ -157,6 +162,14 @@ def main():
               and ask('/api/browse?path=')[1]['folders'] == [] and ask('/api/mac/music/remove', {'folder': album})[0] == 409)
         ask('/api/mac/music/add', {'folder': album})
         check('it is kept', json.load(open(os.path.join(tmp, 'kept', 'control.json')))['music'] == [album])
+        # A share that goes away and comes back.
+        os.rename(album, album + ' away')
+        b = until(lambda b: not b['folders'], 10, '/api/browse?path=')
+        check('a folder that is no longer there is not shown, and stays chosen',
+              b['folders'] == [] and ask('/api/mac/state')[1]['music'] == [{'folder': album, 'there': False}])
+        os.rename(album + ' away', album)
+        b = until(lambda b: b['folders'], 10, '/api/browse?path=')
+        check('and is shown again by itself when it is back', b['folders'] == [{'name': 'music', 'path': '0'}])
 
         check('a page of another site is refused', ask('/api/mac/state', headers={'Host': 'example.com'})[0] == 403)
         check('a form is refused', ask('/api/mac/network', raw=b'a=1', headers={'Content-Type': 'application/x-www-form-urlencoded'})[0] == 415)
@@ -376,6 +389,28 @@ def main():
         s = until(lambda s: not s['installed'])
         check('without the driver this Mac\'s page says so, and the player offers no room to make',
               not s['installed'] and not ask('/api/rooms')[1]['can_make'])
+    finally:
+        proc.terminate()
+        proc.wait()
+
+    # A folder that was chosen and is not there when the page starts, as on a share that is mounted later.
+    late = os.path.join(tmp, 'late')
+    with open(os.path.join(kept, 'control.json')) as f:
+        was = json.load(f)
+    was['music'] = [late, album]
+    with open(os.path.join(kept, 'control.json'), 'w') as f:
+        json.dump(was, f)
+    proc = start()
+    try:
+        check('a folder that is not there when the page starts is not shown, and stays chosen',
+              ask('/api/browse?path=')[1]['folders'] == [{'name': 'music', 'path': '1'}]
+              and ask('/api/mac/state')[1]['music'] == [{'folder': late, 'there': False}, {'folder': album, 'there': True}])
+        os.makedirs(os.path.join(late, 'Another Album'))
+        b = until(lambda b: len(b['folders']) == 2, 10, '/api/browse?path=')
+        check('it is shown by itself once it is there, and the other keeps its place',
+              b['folders'] == [{'name': 'late', 'path': '0'}, {'name': 'music', 'path': '1'}])
+        check('and can be looked into', [f['name'] for f in ask('/api/browse?path=0')[1]['folders']] == ['Another Album'])
+        check('still chosen after all that', json.load(open(os.path.join(kept, 'control.json')))['music'] == [late, album])
     finally:
         proc.terminate()
         proc.wait()
