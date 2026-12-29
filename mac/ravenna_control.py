@@ -772,6 +772,11 @@ def main():
     ap.add_argument('--tx-option', action='append', default=[], metavar='OPTION',
                     help='another option for every ravenna-tx, such as --tx-option=--ttl --tx-option=1')
     ap.add_argument('--settings', metavar='FOLDER', help='where to keep what was chosen')
+    ap.add_argument('--upnp', choices=('on', 'off'), default='off',
+                    help='on: each room is a UPnP renderer, so that apps on the network can play to it. That is '
+                         'the whole network, whatever --bind says of the page (default: off)')
+    ap.add_argument('--upnp-port', type=int, default=8092, metavar='N',
+                    help='where the renderers answer the apps (default: 8092)')
     a = ap.parse_args()
 
     def program(given, name):
@@ -843,10 +848,17 @@ def main():
     threading.Thread(target=library.watch, daemon=True).start()
     print('ravenna-control: http://%s:%d' % ('localhost' if a.bind == '127.0.0.1' else a.bind or host,
                                              server.server_address[1]), flush=True)
+    upnp = None
+    if a.upnp == 'on':
+        # The rooms as renderers (player/upnp_renderer.py). Apps are told of the page only if they can reach it.
+        upnp = P.start_upnp(server, a.upnp_port, folder,
+                            None if server.server_address[0].startswith('127.') else server.server_address[1])
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    if upnp:
+        upnp.stop()
     player.stop()
     library.save()
     made.stop()

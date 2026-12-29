@@ -12,6 +12,7 @@ Needs only Python 3.8 and ravenna-play.
 
 import argparse
 import collections
+import importlib.util
 import ipaddress
 import json
 import os
@@ -43,6 +44,7 @@ BUFFERS = (50, 100, 200, 300, 500, 750, 1000)        # ms of link offset that th
 ORDER = ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Lw', 'Rw', 'Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
 MAX_FOLDERS = 32     # of music, chosen on the page
 HELPER = os.environ.get('RAVENNA_ROOM_HELPER', '/run/aoimmersive-rooms.sock')
+UPNP = None          # upnp_renderer.py, once start_upnp() has loaded it
 # Where each card's sender reads how much headroom a mix gets; see docs/player.md.
 LEVEL_DIR = os.environ.get('RAVENNA_LEVEL_DIR', '/run/aoimmersive')
 LEVELS = (None, 9.0, 6.0, 3.0, 0.0)      # None: the automatic one, which cannot clip
@@ -1117,8 +1119,14 @@ class Player:
         self.proc = None
         self.run = 0             # which ravenna-play is the one that counts
         self.handed = None       # id of the entry it was told to play next
+        self.ends = 0            # times that a queue was played to its end
+        self.watchers = []       # called when what plays has changed, with the lock held: they must not wait
 
     # Everything below is called with the lock held, except the two readers.
+
+    def _tell(self):
+        for watcher in self.watchers:
+            watcher()
 
     def _stop_proc(self):
         proc, self.proc = self.proc, None
@@ -1157,6 +1165,7 @@ class Player:
         self.current, self.state = index, 'playing'
         self.position, self.position_at = max(0.0, seconds), time.monotonic()
         self.since = self.position_at
+        self._tell()
         device = self.device or device_of(self.card)
         try:
             self.proc = subprocess.Popen([self.play, '--device', device, '--start', '%.3f' % self.position,
@@ -1207,10 +1216,13 @@ class Player:
                             self._start(self.current + 1 if self.current + 1 < len(self.queue) else -1)
                             return
                         self.current, self.position, self.position_at = at, 0.0, time.monotonic()
+                        self._tell()
                     elif word[:1] == [b'at'] and self.handed is None:
                         self.position, self.position_at = float(word[2]), time.monotonic()
                     elif word[:1] == [b'end']:
                         self.current, self.state, self.position = None, 'stopped', 0.0
+                        self.ends += 1
+                        self._tell()
         except (OSError, ValueError, IndexError):
             pass
         code = proc.wait()
@@ -1224,6 +1236,7 @@ class Player:
                 self.state = 'paused' if code else 'stopped'
                 if code:
                     self.error = (said[-1] if said else 'ravenna-play stopped').replace('ravenna-play: ', '', 1)
+            self._tell()
 
     def _changed(self):
         self.version += 1
@@ -1294,6 +1307,7 @@ class Player:
             self._stop_proc()
             self.queue, self.current, self.state, self.position, self.error = [], None, 'stopped', 0.0, ''
             self.version += 1
+            self._tell()
 
     def start(self, ident=None):
         """Play the entry with this id, or go on where it was paused, or begin the queue."""
@@ -1313,11 +1327,13 @@ class Player:
                 self.position = self._now()
                 self.state = 'paused'
                 self._stop_proc()
+                self._tell()
 
     def stop(self):
         with self.lock:
             self._stop_proc()
             self.current, self.state, self.position, self.error = None, 'stopped', 0.0, ''
+            self._tell()
 
     def skip(self, by):
         with self.lock:
@@ -1376,8 +1392,20 @@ class Player:
                 out['warning'] = 'Nothing is sent: no sender takes the sound of the card %s. ' \
                                  'See: journalctl -u ravenna-tx@%s' % (self.card, self.card)
             if have != self.version:
-                out['queue'] = [{k: v for k, v in e.items() if k != 'file'} for e in self.queue]
+                out['queue'] = [{k: v for k, v in e.items() if k not in ('file', 'art_from')} for e in self.queue]
             return out
+
+    def where(self):
+        """In short, for the renderers of upnp_renderer.py: what plays, and what the queue holds."""
+        with self.lock:
+            return {'state': self.state, 'position': self._now(), 'error': self.error, 'ends': self.ends,
+                    'current': self.queue[self.current]['id'] if self.current is not None else None,
+                    'ids': [e['id'] for e in self.queue], 'files': [e['file'] for e in self.queue]}
+
+    def art_from(self, ident):
+        """Where the cover of a track is that an app named, on its media server; None if it named none."""
+        with self.lock:
+            return next((e.get('art_from') for e in self.queue if e['id'] == ident), None)
 
 
 # ---- The web page and what it asks ----------------------------------------
@@ -1492,6 +1520,15 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(200, found)
         elif url.path == '/api/cover':
             cover = library.cover(path)
+            if cover:
+                self.answer(200, cover[0], cover[1], 'max-age=3600')
+            else:
+                self.answer(404, b'', 'text/plain', 'max-age=300')
+        elif url.path == '/api/art':
+            # Of a track that an app named: handed on from its media server, so that the page asks only here.
+            ident = q.get('id', [''])[0]
+            where = player.art_from(int(ident)) if ident.isdigit() and UPNP else None
+            cover = UPNP.picture(where) if where else None
             if cover:
                 self.answer(200, cover[0], cover[1], 'max-age=3600')
             else:
@@ -1695,6 +1732,32 @@ class Options(argparse.ArgumentParser):
         return [option, value.strip()] if option.startswith('--') and value.strip() else [line]
 
 
+def start_upnp(server, port, folder, page=None, bind=''):
+    """The rooms as UPnP renderers, for apps on the network to play to (upnp_renderer.py). `folder` is where
+    it keeps its files, `page` the port of this page if apps may be told of it, `bind` the one address of the
+    machine that apps are answered at, if not all. What runs, or None with the reason said."""
+    global UPNP
+    here = os.path.dirname(os.path.realpath(__file__))
+    found = next((p for p in (os.path.join(here, 'upnp_renderer.py'), os.path.join(SHARE, 'upnp_renderer.py'))
+                  if os.path.exists(p)), None)
+    if not found:
+        print('ravenna-player: UPnP: upnp_renderer.py not found beside this program or in ' + SHARE, file=sys.stderr)
+        return None
+    if UPNP is None:
+        spec = importlib.util.spec_from_file_location('upnp_renderer', found)
+        UPNP = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(UPNP)
+    player, library = server.player, server.library
+    upnp = UPNP.Upnp(player, lambda: [player.card] if player.device else [c['name'] for c in sound_cards()],
+                     lambda path: library.info([path])[0], read_tags, folder, port, page, bind)
+    why = upnp.start()
+    if why:
+        print('ravenna-player: UPnP: ' + why, file=sys.stderr)
+        return None
+    print('ravenna-player: UPnP: apps on the network can play to the rooms, at port %d' % upnp.port, flush=True)
+    return upnp
+
+
 def main():
     ap = Options(prog='ravenna-player', description=__doc__.split('\n')[0], fromfile_prefix_chars='@',
                  epilog='@FILE reads options from a file, one on each line, such as: --music /srv/My Music')
@@ -1716,6 +1779,11 @@ def main():
                     help='another name that browsers reach this machine by')
     ap.add_argument('--play', metavar='PROGRAM', help='ravenna-play, if it is not found by itself')
     ap.add_argument('--cache', metavar='FILE', help='where to keep what the files were found to be')
+    ap.add_argument('--upnp', choices=('on', 'off'), default='off',
+                    help='on: each room is a UPnP renderer, so that apps on the network can play to it; whoever '
+                         'is on the network can then play to the rooms (default: off)')
+    ap.add_argument('--upnp-port', type=int, default=8092, metavar='N',
+                    help='where the renderers answer the apps (default: 8092)')
     a = ap.parse_args()
 
     here = os.path.dirname(os.path.realpath(__file__))
@@ -1763,10 +1831,18 @@ def main():
     print('ravenna-player: http://%s:%d plays %s into %s' % (a.bind or host, server.server_address[1],
                                                            ', '.join(library.roots) or 'no folder yet',
                                                            player.device or 'the sound card ' + player.card), flush=True)
+    upnp = None
+    if a.upnp == 'on':
+        # At the address the page answers at, in numbers whatever --bind called it; upnp_renderer.py has what
+        # it makes of all addresses and of this machine alone.
+        upnp = start_upnp(server, a.upnp_port, os.path.dirname(cache), server.server_address[1],
+                          server.server_address[0])
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    if upnp:
+        upnp.stop()
     player.stop()
     library.save()
 

@@ -4,7 +4,11 @@
 """control_test.py: runs ravenna-control with stand-ins for ravenna-tx,
 ravenna-play and sound-devices, and asks it what its two pages ask. Nothing is
 sent and no device is made or changed. The cases that run senders need this
-Mac to be on a network, and are left out without one."""
+Mac to be on a network, and are left out without one.
+
+With --upnp on it is also the app and the media server, with what
+player/test/upnp_test.py has for that, on ports of its own. Its searches go to
+this Mac itself, or to the group with a TTL of 0, which stays on the Mac."""
 
 import json
 import os
@@ -17,6 +21,9 @@ import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'player', 'test'))
+import upnp_test as U      # noqa: E402  an app's side of UPnP, and a media server
+
 fails = 0
 
 TX = r'''#!/bin/sh
@@ -84,6 +91,29 @@ def check(what, ok, more=''):
     fails += not ok
 
 
+def search(port, address, tries=3, patience=3.0):
+    """Search for the renderers as an app does, at the group, from this address of the Mac and with a TTL of 0,
+    which keeps the search on the Mac: the lines of the first answer by name, in capitals, or {} if there is none."""
+    ask = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ask.settimeout(patience)
+    try:
+        ask.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 0)
+        ask.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(address))
+        for _ in range(tries):
+            ask.sendto(('M-SEARCH * HTTP/1.1\r\nHOST: %s:%d\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: %s\r\n\r\n'
+                        % (U.GROUP, port, U.RENDERER)).encode(), (U.GROUP, port))
+            try:
+                answer = ask.recv(2048).decode()
+            except socket.timeout:
+                continue
+            return {k.strip().upper(): v.strip() for k, _, v in (ln.partition(':') for ln in answer.split('\r\n')[1:])}
+        return {}
+    except OSError:
+        return {}
+    finally:
+        ask.close()
+
+
 def main():
     tmp = os.path.realpath(tempfile.mkdtemp())
     for name, text in (('tx', TX), ('devices', DEVICES), ('play', PLAY)):
@@ -99,12 +129,12 @@ def main():
         port = s.getsockname()[1]
     env = dict(os.environ, RAVENNA_DISCOVER_PORT='5199', RAVENNA_ROOM_HELPER=os.path.join(tmp, 'driver'))
 
-    def start():
+    def start(more=(), errors=None):
         p = subprocess.Popen([sys.executable, os.path.join(HERE, '../ravenna_control.py'), '--port', str(port),
                               '--tx', os.path.join(tmp, 'tx'), '--devices', os.path.join(tmp, 'devices'),
                               '--play', os.path.join(tmp, 'play'),
-                              '--settings', os.path.join(tmp, 'kept'), '--tx-option=--ttl', '--tx-option=1'],
-                             stdout=subprocess.PIPE, text=True, env=env)
+                              '--settings', os.path.join(tmp, 'kept'), '--tx-option=--ttl', '--tx-option=1'] + list(more),
+                             stdout=subprocess.PIPE, stderr=errors, text=True, env=env)
         p.stdout.readline()
         return p
 
@@ -414,6 +444,149 @@ def main():
     finally:
         proc.terminate()
         proc.wait()
+
+    # With --upnp on each room is a renderer that apps on the network play to (player/upnp_renderer.py). The
+    # test is the app and the media server here.
+    check('without --upnp nothing of it is there', not os.path.exists(os.path.join(kept, 'upnp'))
+          and not os.path.exists(os.path.join(kept, 'upnp-rooms')))
+    os.remove(os.path.join(tmp, 'no-driver'))
+    open(os.path.join(tmp, 'driver'), 'w').close()
+    with open(os.path.join(tmp, 'rooms'), 'w') as f:
+        f.write('den=5.1\n')
+    for name in ('play.args', 'play.file'):
+        if os.path.exists(os.path.join(tmp, name)):
+            os.remove(os.path.join(tmp, name))
+    media = os.path.join(tmp, 'media')
+    os.makedirs(media)
+    U.wav(os.path.join(media, 'a.wav'), 2, 48000, 0.25, 1)
+    with open(os.path.join(media, 'cover.png'), 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + bytes(64))
+    served = U.serve(U.Media, folder=media, asked=[])
+    there = 'http://127.0.0.1:%d' % served.server_address[1]
+    ssdp = U.free_port(socket.SOCK_DGRAM)
+    env.update(RAVENNA_SSDP_PORT=str(ssdp), RAVENNA_SSDP_TTL='0')
+    upnp = ['--upnp', 'on', '--upnp-port', '0']
+    sock = os.path.join(kept, 'play-den.sock')
+    address = ''
+
+    def found_by(search, seconds=12.0):
+        """What a search gives, asked again until one answers: a room is a renderer within a few seconds."""
+        end = time.time() + seconds
+        while time.time() < end:
+            got = search()
+            if got:
+                return got
+        return {}
+
+    def read(name, how='r'):
+        try:
+            with open(name, how) as f:
+                return f.read()
+        except OSError:
+            return b'' if 'b' in how else ''
+
+    proc = start(upnp)
+    try:
+        found = found_by(lambda: U.find(ssdp, tries=1, patience=1.0))
+        said, of = U.services(found['LOCATION']) if found.get('LOCATION') else ({}, {})
+        check('with --upnp on a room is a renderer, which an app finds by asking this Mac',
+              found.get('LOCATION', '').startswith('http://127.0.0.1:') and found.get('ST') == U.RENDERER
+              and 'den' in said.get('friendlyName', '') and sorted(of) == ['AVTransport', 'ConnectionManager', 'RenderingControl'],
+              '%s %s' % (found, said.get('friendlyName')))
+        check('which is not told of a page that is for this Mac alone', bool(said) and 'presentationURL' not in said)
+        s = ask('/api/mac/state')[1] if of else {'interfaces': []}
+        if not of:
+            pass
+        elif not s['interfaces']:
+            print('  a search sent to the group: left out, this Mac is on no network')
+        else:
+            address = s['interfaces'][0]['address']
+            heard = search(ssdp, address)
+            check('and by asking the group, as apps do: it is answered at the address of the network',
+                  heard.get('LOCATION', '').startswith('http://%s:' % address) and heard.get('USN') == found.get('USN'), str(heard))
+        if of:
+            avt = of['AVTransport']['control']
+            was = room(ask('/api/mac/source', {'name': 'den', 'source': 'mac'})[1], 'den')['source']
+            url = there + '/plain/a.wav'
+            bad = [U.call(avt, 'AVTransport', 'SetAVTransportURI', InstanceID=0, CurrentURI=url,
+                          CurrentURIMetaData=U.metadata('A Track', url, there + '/plain/cover.png'))[1],
+                   U.call(avt, 'AVTransport', 'Play', InstanceID=0, Speed=1)[1]]
+            s = until(lambda s: s['state'] == 'playing' and s['position'] >= 0.5, path='/api/state')
+            handed = read(os.path.join(tmp, 'play.file')).strip()
+            check('a track that an app names is fetched, and played to the room through its sender as a file of its kind',
+                  bad == [None, None] and s['state'] == 'playing'
+                  and read(os.path.join(tmp, 'play.args')).split()[:2] == ['--device', sock]
+                  and os.path.dirname(handed) == os.path.join(kept, 'upnp') and handed.endswith('.wav')
+                  and read(handed, 'rb') == read(os.path.join(media, 'a.wav'), 'rb') != b'', '%s %s %s' % (bad, s['state'], handed))
+            q = s.get('queue') or []
+            check('the queue has it as an app\'s, by the title the app gave, and not where it is kept or its cover is',
+                  len(q) == 1 and q[0].get('upnp') == 'den' and q[0].get('title') == 'A Track' and q[0].get('art') is True
+                  and 'file' not in q[0] and 'art_from' not in q[0], str(q)[:300])
+            try:
+                with urllib.request.urlopen('%s/api/art?id=%d' % (base, q[0]['id'] if q else 0), timeout=10) as r:
+                    cover = (r.status, r.headers.get_content_type(), r.read()[:4])
+            except urllib.error.HTTPError as e:
+                cover = (e.code, '', b'')
+            check('its cover comes from the media server through the page', cover == (200, 'image/png', b'\x89PNG'), str(cover))
+            s = until(lambda s: s['source'] == 'library', path='/api/mac/source')
+            check('the room sends it in place of this Mac\'s sound, which it sent until then',
+                  was == 'mac' and s == {'card': 'den', 'source': 'library'} and os.path.exists(sock + '.files'), '%s %s' % (was, s))
+            told = U.call(avt, 'AVTransport', 'GetTransportInfo', InstanceID=0)[0] or {}
+            bad = U.call(avt, 'AVTransport', 'Stop', InstanceID=0)[1]
+            s = until(lambda s: s['state'] == 'stopped', path='/api/state')
+            check('the app is told that it plays, and stops it', told.get('CurrentTransportState') == 'PLAYING' and bad is None
+                  and s['state'] == 'stopped', '%s %s %s' % (told, bad, s['state']))
+    finally:
+        proc.terminate()
+        code = proc.wait()
+    try:
+        ids = json.loads(read(os.path.join(kept, 'upnp-rooms')) or '{}')
+    except ValueError:
+        ids = {}
+    check('the page ends when asked to, keeps no fetched file, and keeps what apps know the room by',
+          code == 0 and not os.path.exists(os.path.join(kept, 'upnp')) and 'den' in ids, '%s %s' % (code, ids))
+
+    # Another program may have the port where apps search, which is UDP 1900 outside a test.
+    held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    held.bind(('', ssdp))
+    with open(os.path.join(tmp, 'errors'), 'w') as f:
+        proc = start(upnp, f)
+    try:
+        end, why = time.time() + 5.0, ''
+        while time.time() < end and 'UPnP' not in why:
+            time.sleep(0.05)
+            why = read(os.path.join(tmp, 'errors'))
+        check('with the port where apps search held by another program the page runs without the renderers, and says why',
+              ask('/api/mac/state')[0] == 200 and 'where apps look for renderers' in why, why[-200:])
+    finally:
+        proc.terminate()
+        proc.wait()
+        held.close()
+    if not address:
+        print('  a port that is shared: left out, this Mac is on no network or no renderer was found')
+    else:
+        other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        other.bind(('', ssdp))
+        other.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(U.GROUP) + socket.inet_aton(address))
+        other.settimeout(0.2)
+        proc = start(upnp)
+        try:
+            heard, too = found_by(lambda: search(ssdp, address, tries=1, patience=1.0)), 0
+            try:
+                while True:
+                    too += other.recv(2048).startswith(b'M-SEARCH')
+            except socket.timeout:
+                pass
+            # Not so a search sent to this Mac alone: macOS gives that to one of the two.
+            check('with the port shared by a program that lets it be, a search sent to the group is heard by both',
+                  heard.get('ST') == U.RENDERER and too > 0, '%s %d' % (heard, too))
+        finally:
+            proc.terminate()
+            proc.wait()
+            other.close()
+    served.shutdown()
     print('control-test: %s' % ('FAIL' if fails else 'ALL PASS'))
     return 1 if fails else 0
 

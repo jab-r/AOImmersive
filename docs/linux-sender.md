@@ -126,6 +126,7 @@ The layout is stereo unless `--layout` says otherwise.
 Have the program play to `hw:ravenna`, device 0, with 24 bits.
 
 For files that such programs do not take, or a machine without one, [`player.md`](player.md) has a web page that chooses files and plays them into the card.
+The same player can make each room a UPnP renderer, for an app on a phone or another computer to play to; see "Playing from a UPnP app" there.
 
 The settings are in `/etc/aoimmersive/ravenna-tx-ravenna.conf`, and `journalctl -fu ravenna-tx@ravenna` shows the log.
 Run `install-tx.sh` without options after building a new version; programs can go on using the card, unless its driver is new too.

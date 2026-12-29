@@ -167,6 +167,7 @@ check-input: $(BUILD)/ravenna-tx $(BUILD)/card-play $(TOOLS)
 # The web player, with the sound going into a file. Needs python3.
 check-player: $(PLAY)
 	../player/test/player_test.py
+	../player/test/upnp_test.py
 
 # The network checking tool, against logs and packets whose figures are known.
 check-network:
