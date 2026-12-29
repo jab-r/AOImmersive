@@ -29,6 +29,7 @@ It holds these:
    A web page on the sender that plays files into a room and sets the receivers up, so that nobody logs in to a receiver: a new box shows up on the page, a tone tells which box it is, and its name, its room, the speaker on each output of its DAC and its buffer are chosen there and kept by the box.
    A room can be one receiver or several, such as two of eight channels for 7.1.6, or one for each speaker.
    The page also says how each receiver is doing: audio that did not arrive, a DAC that ran out, how late packets come, and how far the DAC is from its time.
+   If asked to, it makes each room a UPnP renderer as well, so that an app on a phone plays to it from a media server.
    See [`docs/player.md`](docs/player.md).
 
 The target is the same as AOEther's multichannel scope: standard Atmos arrays, 7.1.6 (14 channels) and 9.1.6 (16 channels), in a home listening room.

@@ -235,8 +235,10 @@ function kind(t) {
 /* The second click of a double click is not another wish to play. */
 function once(what) { return e => { if (!e || e.detail < 2) what(); }; }
 function cover(path) { return '/api/cover?path=' + encodeURIComponent(path); }
-function picture(path, cls) {
-    const img = el('img', { src: cover(path), alt: '', loading: 'lazy', class: cls || '' });
+/* A track that an app named (UPnP) has its cover on a media server: the player hands it on. */
+function from(t) { return t.upnp ? 'from a UPnP app' : null; }
+function picture(path, cls, src) {
+    const img = el('img', { src: src || cover(path), alt: '', loading: 'lazy', class: cls || '' });
     img.addEventListener('error', () => {
         const blank = el('div', { class: 'blank ' + (cls || '') });
         if (img.id) { blank.id = img.id; blank.dataset.of = img.dataset.of; }
@@ -383,7 +385,7 @@ function showQueue() {
     const rows = queue.map((t, i) => el('li', { class: t.id === state.current ? 'now' : '' },
         el('span', { class: 'n' }, String(i + 1)),
         el('button', { class: 'what', onclick: once(() => ask('play', { id: t.id })), title: 'Play' },
-            el('b', {}, t.title), el('small', {}, [t.artist, t.album, kind(t)].filter(Boolean).join(' · '))),
+            el('b', {}, t.title), el('small', {}, [t.artist, t.album, kind(t), from(t)].filter(Boolean).join(' · '))),
         el('span', { class: 'time' }, clock(t.seconds)),
         el('button', { class: 'do', 'aria-label': 'Move ' + t.title + ' up', title: 'Move up', disabled: i === 0,
                        onclick: () => ask('move', { id: t.id, to: i - 1 }) }, '↑'),
@@ -717,11 +719,12 @@ function take(said) {
     }
     const t = playing();
     $('title').textContent = t ? t.title : 'Nothing is playing';
-    $('sub').textContent = t ? [t.artist, t.album, kind(t)].filter(Boolean).join(' · ') : '';
+    $('sub').textContent = t ? [t.artist, t.album, kind(t), from(t)].filter(Boolean).join(' · ') : '';
     document.title = t ? t.title + ' · AOImmersive' : 'AOImmersive';
-    const of = t ? t.folder : '';
+    const of = !t ? '' : t.upnp ? 'app ' + t.id : t.folder;
     if ($('art').dataset.of !== of) {
-        const art = t ? picture(t.path) : el('div', { class: 'blank' });
+        const art = !t || (t.upnp && !t.art) ? el('div', { class: 'blank' })
+            : t.upnp ? picture('', '', '/api/art?id=' + t.id) : picture(t.path);
         art.id = 'art';
         art.dataset.of = of;
         $('art').replaceWith(art);

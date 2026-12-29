@@ -131,6 +131,10 @@ Its page is the one of the Linux web player, with the same program behind it; se
 - **Music** and **Queue**: the folders of sound files, played to the room chosen at "Plays to".
   No folder is taken for granted: they are named under "This Mac", or with `--music FOLDER`, and kept.
   The files go to the room's sender as they are, not through the room's sound device: bit for bit, at their own rate, with as many channels as they have, and folded to the room's speakers with the mix headroom chosen beside it.
+- **UPnP apps**: started with `--upnp on`, `ravenna_control.py` makes each room a UPnP renderer that apps on the network play to, as the Linux player does; see "Playing from a UPnP app" in [`player.md`](player.md).
+  Their tracks go to the room's sender as the files of the library do.
+  That is for the whole network, whatever `--bind` says of the page, and off unless asked for; `--upnp-port` is where the apps are answered, 8092.
+  Not yet run on a Mac.
 - **Rooms**: each with its receivers and the speakers nobody plays.
   A room's name is its receivers' to give, and the page has no field for one: a receiver started with `ravenna-rx --room den --speakers L,R` says so on the network, the page lists the room with the smallest layout that has its receivers' speakers, and makes it with one click: the sound device, and its sender.
   It is not made without the click, so that a stray receiver cannot add sound devices to the Mac.

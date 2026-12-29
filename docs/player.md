@@ -36,6 +36,7 @@ The page is then at `http://NAME-OF-THE-MACHINE:8090`, now and after every boot.
 | `--port N` | of the web page | 8090 |
 | `--user NAME` | the account the player runs as, which must be able to read the music | the one that calls `sudo` |
 | `--create-rooms` | let the page make a room that receivers wait for; see [The helper that makes rooms](#the-helper-that-makes-rooms) | off |
+| `--upnp` | make each room a UPnP renderer that apps on the network play to; see [Playing from a UPnP app](#playing-from-a-upnp-app) | off |
 
 The settings are in `/etc/aoimmersive/ravenna-player.conf`, an option of `ravenna-player` and its value on each line.
 `sudo player/install-player.sh` without folders installs a newer build and keeps them, and `--remove` undoes the installation.
@@ -194,11 +195,56 @@ Pause stops playing into the card and remembers the place; the sender then sends
 Only one program can play into a card at a time.
 If another one has it, the page says "Device or resource busy" and pauses where it was.
 
+## Playing from a UPnP app
+
+With `--upnp on` each room is also a UPnP renderer, so that an app on a phone or a computer can play to it: a UPnP or DLNA control point, such as BubbleUPnP, mconnect or JRiver, which calls it a renderer or a player.
+It is off until it is asked for, because whoever is on the network can then play to the rooms:
+
+```sh
+sudo player/install-player.sh --upnp        # --no-upnp turns it off again
+```
+
+An app lists each room as "NAME (AOImmersive on MACHINE)".
+It names a track by its address on a media server; the player fetches the track into a file of its own and plays that file as it plays one of the library, through `ravenna-play`, bit for bit.
+So it plays the files of [What it plays](#what-it-plays) and nothing else.
+An MP3 or AAC track, or a radio station, is not played, and the app is told that an error occurred; the player's log says why.
+An app or a media server that can convert what it sends should be set to send FLAC or WAV.
+
+- **One queue.**
+  A track from an app goes into the queue of the page, which shows it as "from a UPnP app" with its cover, and can pause it, seek in it and stop it; the app is told of each.
+  Playing to a room makes it the room that the page plays to.
+  What the page starts takes the place of what an app started, and the other way round, as between two browsers.
+- **Albums without gaps.**
+  While a track plays, an app names the one that follows, if it is made for gapless playing.
+  That one is fetched meanwhile and put behind the playing one, and tracks of the same rate and channels then follow each other without a gap, as from the library.
+  One that has not arrived when the track before it ends is played once it has.
+- **The wait before a track.**
+  A track is played when all of it has arrived, and the app is told meanwhile that the renderer is getting ready.
+  That is a moment for a FLAC file of a CD from a media server on a wire, and longer for a large DSD file or over Wi-Fi.
+  A server that makes its stream as it goes, no faster than the music, is waited for as long as the track lasts.
+  Only the first track waits, since the following one is fetched while it plays.
+- **No volume.**
+  The renderer has no volume control, since that would change the samples.
+- **Where the tracks are kept.**
+  In the folder of the player's cache, `/var/cache/aoimmersive-player` for the installed service: the track that plays or was named last, and the one that follows.
+  They are removed when another is named and when the player stops.
+  A track larger than what that disk has free, less 1 GiB, is refused, and so is one of more than 4 GiB whose length the server does not say.
+- **The network.**
+  Apps find the renderers by SSDP at UDP port 1900 and speak to them at TCP port 8092 (`--upnp-port`); a firewall on the machine has to let both in.
+  They are answered on every network of the machine, or on that of `--bind ADDRESS` alone.
+
+Not there: OpenHome, which the apps of Linn and Lumin speak; streams of raw PCM (`audio/L16`, `audio/L24`); playing a track while it still arrives.
+
 ## Who can use it
 
 The page has no password: whoever can reach the port can choose the music, and can see the names of the files in the folders given to it.
 It reads no file outside those folders, and changes none.
 Keep it to a network of your own, and to one address of the machine with `--bind ADDRESS` if the machine has several networks.
+
+With `--upnp on` whoever is on the network can also play to the rooms, without the page: UPnP has no password either.
+Such a one names an address, and the player fetches what is there: any `http` or `https` address that the machine can reach, but nothing else, and no file of the machine.
+What it fetches it keeps only to play it, and shows to nobody.
+A page from elsewhere on the web cannot give the renderers commands through a visitor's browser: they take them only as XML, which such a page cannot send unasked.
 
 A browser must reach it by an address, by a name without a dot, or by a name that ends in `.local`, `.lan` or `.home.arpa`; other names are refused unless given with `--name`.
 That, and taking commands only as JSON, keeps a page from elsewhere on the web from giving it commands through a visitor's browser.
@@ -215,6 +261,8 @@ That, and taking commands only as JSON, keeps a page from elsewhere on the web f
 | `--name NAME` | another name that browsers reach this machine by | |
 | `--play PROGRAM` | `ravenna-play`, if it is not beside the player or on the path | |
 | `--cache FILE` | where to keep what the files were found to be | `~/.cache/aoimmersive/player.json` |
+| `--upnp on` | each room is a UPnP renderer; see [Playing from a UPnP app](#playing-from-a-upnp-app) | `off` |
+| `--upnp-port N` | where the renderers answer the apps | 8092 |
 | `@FILE` | read options from a file, one on each line | |
 
 What a file holds is read when its folder is first opened, and kept in the cache until the file changes; a folder of large files on a network disk takes a few seconds the first time.
@@ -242,6 +290,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `GET /api/browse?path=P` | | the folders and tracks of a folder; `P` is empty for the list of music folders |
 | `GET /api/find?q=WORDS` | | folders and tracks, 200 at most |
 | `GET /api/cover?path=P` | | the picture of a folder or of a track's folder |
+| `GET /api/art?id=N` | | the cover of a track of the queue that a UPnP app named, handed on from its media server |
 | `GET /api/rooms` | | the rooms with the receivers heard on the network, what is amiss in each and the speakers proposed for receivers that have none, the rooms that receivers wait for, the receivers in no room, and the receivers of other senders |
 | `POST /api/room` | `name`, `layout` | make a room that a receiver waits for, if the helper is installed |
 | `POST /api/receiver` | `id`, and any of `room`, `speakers` (a list, one for each output, `"-"` for a silent one), `label`, `one_dac` | tell a receiver what is its own from now on; `id` is the one it announces |
@@ -268,6 +317,14 @@ On one machine, Ubuntu 24.04:
 - `make -C sender check-player`: the player on a folder of files made for the test, asked what the page asks, with the sound going into a file instead of a card.
   Two twelve-channel tracks arrive there whole, in order and without a gap, bit for bit.
   It also covers the queue, pause, seek, a track of another rate, files and requests that must be refused, a DSF file with its tag and picture, and FLAC tags and pictures if the `flac` program is there.
+- `make -C sender check-player` also runs `upnp_test.py`: the player with `--upnp on`, and the test as the app and the media server, on ports of its own on the one machine.
+  The renderer is found by a search, read, and subscribed to.
+  A WAV, a FLAC, an Apple Lossless and a DSF file arrive in the file that stands for the card bit for bit, as `ravenna-play` gives them from the disk, and two tracks of one kind without a gap.
+  It also covers a track that arrives too late to follow, another address while one plays, pause, seek and stop, the page taking over from the app and the app from the page, the events an app is sent, and renderers that follow the rooms.
+  Refused, as they must be: an MP3, a file that is not there, one that arrives in part, a server that stops sending, an address that is not of the web, and requests that declare entities, are too long, or come as a web page would send them.
+  By hand on the same Linux PC: the page with a track from an app, in a headless Firefox, showed "from a UPnP app" in the queue and in the bar, and the cover from the media server.
+  A search at the real port 1900 was answered, sent from the machine itself and with nothing leaving it.
+  `install-player.sh` with `--upnp`, `--no-upnp` and neither was run in a container with a stand-in for `systemctl`, and wrote and kept the option as said above.
 - `make -C sender check`: leaving out the start of a file, which seek and pause rest on, gives the right samples for every kind of file.
 - `ravenna-play` into the real card with silent files: stereo at 48 kHz and then 96 kHz played in the time they last, and the sender followed both.
 - `make -C sender check`: the fold-down without a room file is the same as with the example room file, for every layout in every other.
@@ -288,6 +345,8 @@ On one machine, Ubuntu 24.04:
 
 Not checked:
 
+- Any UPnP app: nothing but the test has played to the renderers, and no sound has gone through them to a room.
+  Nor the installed service with `--upnp`, a machine on several networks, or a firewall.
 - The buffer control of the Rooms tab changed by hand in a browser; its request was sent by a script.
 - How a receiver is doing as said by one that plays to a real DAC: the figures of a receiver without trouble, in step, were not seen on the page.
 - Music through it to speakers has not been confirmed by ear.

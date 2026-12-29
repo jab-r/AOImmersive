@@ -21,8 +21,9 @@ play="$here/../sender/build/ravenna-play"
 
 usage() {
     cat <<EOF
-usage: sudo $0 [--card NAME] [--port N] [--user NAME] [--create-rooms] FOLDER...
+usage: sudo $0 [--card NAME] [--port N] [--user NAME] [--create-rooms] [--upnp] FOLDER...
        sudo $0              again, to install a newer build
+       sudo $0 --upnp       the same, and turn that on; --no-upnp turns it off
        sudo $0 --remove     undo all of it
 
 FOLDER      where the music is; several may be given
@@ -34,6 +35,8 @@ FOLDER      where the music is; several may be given
             let the page make a room that receivers ask for and this machine
             does not have: a helper that runs as root, and that only the
             player can ask, for that one thing
+--upnp      each room is a UPnP renderer, so that apps on the network can
+            play to it; whoever is on the network can then (default: off)
 EOF
 }
 
@@ -47,6 +50,7 @@ port=8090
 user=${SUDO_USER:-}
 remove=0
 rooms=0
+upnp=
 while [ $# -gt 0 ]; do
     case "$1" in
         --card) [ $# -ge 2 ] || { usage >&2; exit 2; }; card=$2; shift 2 ;;
@@ -54,6 +58,8 @@ while [ $# -gt 0 ]; do
         --user) [ $# -ge 2 ] || { usage >&2; exit 2; }; user=$2; shift 2 ;;
         --remove) remove=1; shift ;;
         --create-rooms) rooms=1; shift ;;
+        --upnp) upnp=on; shift ;;
+        --no-upnp) upnp=off; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
         -*) usage >&2; exit 2 ;;
@@ -64,7 +70,8 @@ done
 
 if [ "$remove" -eq 1 ]; then
     systemctl disable --now ravenna-player.service aoimmersive-rooms.socket 2>/dev/null || true
-    rm -f "$UNIT" "$CONF" "$BIN/ravenna-player" "$BIN/ravenna-play" "$SHARE/index.html"
+    rm -f "$UNIT" "$CONF" "$BIN/ravenna-player" "$BIN/ravenna-play" "$SHARE/index.html" "$SHARE/upnp_renderer.py"
+    rm -rf "$SHARE/__pycache__"
     rm -f "$ROOMS.socket" "$ROOMS@.service" "$LIB/room-helper" /run/aoimmersive-rooms.sock
     rmdir "$SHARE" "${SHARE%/*}" "$LIB" "$DIR" 2>/dev/null || true
     rm -rf /var/cache/aoimmersive-player
@@ -100,6 +107,7 @@ install -d "$DIR" "$SHARE"
 install -m 0755 "$play" "$BIN/ravenna-play"
 install -m 0755 "$here/ravenna_player.py" "$BIN/ravenna-player"
 install -m 0644 "$here/index.html" "$SHARE/index.html"
+install -m 0644 "$here/upnp_renderer.py" "$SHARE/upnp_renderer.py"
 if [ $# -gt 0 ]; then
     {
         echo "# Settings of the web player: an option of ravenna-player and its value on"
@@ -109,6 +117,7 @@ if [ $# -gt 0 ]; then
         echo "--port $port"
         for f in "$@"; do echo "--music $f"; done
     } > "$CONF"
+    [ -n "$upnp" ] || upnp=off
     sed "s|@USER@|$user|" "$here/ravenna-player.service" > "$UNIT"
     if [ "$rooms" -eq 1 ]; then
         sed "s|@USER@|$user|" "$here/aoimmersive-rooms.socket" > "$ROOMS.socket"
@@ -122,6 +131,12 @@ if [ $# -eq 0 ]; then
     user=$(sed -n 's/^User=//p' "$UNIT")
     [ -n "$user" ] || die "$UNIT names no account; give the folders again"
     sed "s|@USER@|$user|" "$here/ravenna-player.service" > "$UNIT"
+fi
+# The rooms as UPnP renderers: as it was, unless it is said now.
+if [ -n "$upnp" ]; then
+    sed '/^--upnp /d' "$CONF" > "$CONF.new"
+    [ "$upnp" = off ] || echo "--upnp on" >> "$CONF.new"
+    mv "$CONF.new" "$CONF"
 fi
 # The helper, if it was asked for now or before.
 if [ -e "$ROOMS.socket" ]; then
@@ -141,4 +156,7 @@ systemctl restart ravenna-player.service
 
 port=$(sed -n 's/^--port //p' "$CONF")
 echo "the web player is at http://$(hostname):${port:-8090}"
+if grep -q '^--upnp on$' "$CONF"; then
+    echo "apps on the network can play to the rooms by UPnP (ports 1900/udp and 8092/tcp)"
+fi
 echo "it shows what it does with: journalctl -u ravenna-player"
