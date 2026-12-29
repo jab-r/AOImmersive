@@ -25,7 +25,8 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  * end, so that a folder on the network can stall without being heard.
  *
  * A player that closes the connection stops its files at once; one that
- * connects takes the place of the one before.
+ * connects takes the place of the one before. Both also while a file is being
+ * opened, or waits for bytes of its own that are still to come (arriving.h).
  *
  * While there is a file named as the socket with ".files" after it, only
  * files are sent: what programs play is left out, and between the files
@@ -71,6 +72,7 @@ private:
     std::string path_;
     live_source *inner_;
     int listen_ = -1, client_ = -1;
+    unsigned player_ = 0;            /* counts the players that came: another one since, if it differs */
     std::string in_;                 /* what the player has said and is not read yet */
     bool asked_ = false, started_ = false;
     double start_s_ = 0.0;

@@ -136,9 +136,14 @@ Its page is the one of the Linux web player, with the same program behind it; se
   That is for the whole network, whatever `--bind` says of the page, and off unless asked for; `--upnp-port` is where the apps are answered, 8092.
   A track from an app takes a room over from this Mac's sound, as music played from the page does.
   If another program has UDP port 1900, where apps search, the page runs without the renderers and says why; if that program lets the port be shared, both hear the searches.
-  On a Mac this has run in `control_test.py` only: with stand-ins for the sender and for `ravenna-play`, the test as the app and the media server, a port of its own in place of 1900, and nothing leaving the Mac.
-  There a room is found by a search sent to the Mac and by one sent to the group, a track is fetched and handed to the room's sender, and its cover is on the page.
-  No real app has played to a Mac, nothing was fetched from a real media server, the real `ravenna-play` was not given a fetched file there, and a page that the network can reach was not run with it.
+  A track is played while it still arrives, as `player.md` says.
+  On a Mac it is the room's `ravenna-tx` that reads the file, and the page asks its `ravenna-play` once, when it starts, whether files are read while they arrive: restart the page after a build, so that the page, its `ravenna-play` and the senders it starts are of one build.
+  On a Mac the page has run with this in `control_test.py` only: with stand-ins for the sender and for `ravenna-play`, the test as the app and the media server, a port of its own in place of 1900, and nothing leaving the Mac.
+  There a room is found by a search sent to the Mac and by one sent to the group, a track is fetched and handed to the room's sender, and its cover is on the page; with the stand-in a track is handed over when all of it is here.
+  Files that still arrive were run on a Mac beneath the page: `audio-file-test` and `dsd-file-test` read them while a thread writes them, and `play-queue-test` plays them through the sender's file queue.
+  With the real `ravenna-tx` and `ravenna-play`, once, on a sender of its own that no receiver played: a WAV file of 12 s that came at one and a half times the speed it plays at was begun when 3 s of it were there and played to its end in 11.8 s without the sender running short; one whose bytes stopped for 4 s was waited for and played to its end; of one that came no more the player was stopped, and the next file began 0.07 s later; and the sender, told to stop while a file waited for its bytes, ended in 0.4 s.
+  Not run on a Mac: the page with the real `ravenna-play` and a track that arrives, a FLAC, Apple Lossless or DSD file that arrives through the real sender, and what a receiver gets of any of it.
+  No real app has played to a Mac, nothing was fetched from a real media server, and a page that the network can reach was not run with it.
 - **Rooms**: each with its receivers and the speakers nobody plays.
   A room's name is its receivers' to give, and the page has no field for one: a receiver started with `ravenna-rx --room den --speakers L,R` says so on the network, the page lists the room with the smallest layout that has its receivers' speakers, and makes it with one click: the sound device, and its sender.
   It is not made without the click, so that a stray receiver cannot add sound devices to the Mac.
@@ -190,6 +195,9 @@ How the files get to the sender: `ravenna-tx --play-socket PATH` listens at a so
 `mac/build/ravenna-play` is that player for the page, called as the `ravenna-play` of Linux is.
 A file is read only as fast as the streams take it, so none of it is lost while the sender still waits for PTP.
 It is read up to 8 s ahead of what is sent, and the file that follows is opened while the last seconds of the one before play, so that a folder on the network, over Wi-Fi even, can stall without a gap.
+A file that another program still writes, as a track from a UPnP app is (`sender/src/arriving.h`), is waited for where it has not come yet, by the thread that reads ahead and by nobody else: a player that goes, or another that comes, is seen meanwhile and the file is given up at once, also while it is being opened, and so it is when the sender is told to stop.
+Without that the wait for its bytes, up to 30 s, held the room: `play-queue-test` has a player that goes, another that comes, and the queue's end, each within a moment where they took the whole wait before.
+A wait inside the opening of a file itself, before its kind is known, is not ended that way; the page hands a track over only when that much of it is here.
 While a file named as the socket with `.files` after it exists, the sender sends nothing but the player's files, and between them it is as with an input that nobody plays to: silence for 30 seconds, then nothing, while it stays on PTP time and answers receivers; that is how the page's choice of the library reaches it.
 
 ### Another loopback device
@@ -341,7 +349,9 @@ Not verified: that each channel is the speaker it is taken for, which takes a ro
 
 ```sh
 mac/build/ptp-track-test      # clock tracker against a simulated crystal
-mac/build/audio-file-test sender/test   # every sample value through the WAV, W64, AIFF, FLAC and M4A readers
+mac/build/audio-file-test sender/test   # every sample value through the WAV, W64, AIFF, FLAC and M4A readers, and files read while they are written
+mac/build/dsd-file-test       # the DSF and DSDIFF readers, the same
+mac/build/play-queue-test     # the sender's file queue with the test as the player: files that are there, that still arrive, and that arrive no more
 mac/build/speakers-test       # file channels reach the right speakers
 mac/build/mix-test sender/rooms/example.conf   # room file and fold-down arithmetic
 mac/build/find-card-test      # receivers find a sender's rooms, by its address and by asking the network
