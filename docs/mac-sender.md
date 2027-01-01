@@ -243,7 +243,7 @@ The layout is stereo unless `--layout` or a room file says otherwise.
 ### Room correction
 
 A room file can also name correction filters: see [`room-correction.md`](room-correction.md).
-This has not been built on a Mac yet.
+On a Mac it is built and its test passes (`mac/build/correct-test`); it has not played through a DAC.
 
 ## How it works
 

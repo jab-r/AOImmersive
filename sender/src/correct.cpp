@@ -164,6 +164,9 @@ std::unique_ptr<block_filter> correct_make(const room_config &cfg, const std::ve
         }
     }
     if (!filters_load(fc, m, err)) return nullptr;
+    /* Filters for the rate of the music are the first choice. Without them
+     * those for another rate are resampled, and a note says so. */
+    if (!filters_resample(m, tracks[0].info.rate_hz, err)) return nullptr;
 
     /* From file channels, through the fold-down, to room speakers. */
     filter_matrix all;
