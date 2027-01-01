@@ -10,10 +10,13 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *                                    interleaved L24 as sent to each speaker
  *                                    of the room, on stdout; with
  *                                    AUDIO_DUMP_HEADROOM=dB, a mix gets that
- *                                    in place of the automatic headroom
+ *                                    in place of the automatic headroom; for
+ *                                    a room file for headphones, the two
+ *                                    ears as the renderer gives them
  *   audio-dump raw SECONDS PATH...   interleaved L24 in file channel order,
  *                                    on stdout; 0 seconds means everything */
 
+#include "binaural.hpp"
 #include "mix.hpp"
 #include "player.hpp"
 #include "speakers.hpp"
@@ -22,6 +25,53 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+#include <unistd.h>
+
+/* AUDIO_DUMP_HEADROOM: the dB that a mix gets in place of the automatic headroom. */
+static fold_level level;
+
+/* Headphones: what the player hands to the sending thread. */
+static int ears(const room_config &cfg, const std::vector<track> &tracks, uint64_t left)
+{
+    auto speakers = mask_speakers(tracks[0].info.mask, tracks[0].info.channels);
+    if (speakers.empty()) speakers = speakers_of_count(tracks[0].info.channels);
+    std::vector<std::string> notes;
+    std::string err;
+    const auto filter = binaural_make(cfg, tracks, speakers, &level, notes, err);
+    if (!filter) {
+        fprintf(stderr, "audio-dump: %s\n", err.c_str());
+        return 1;
+    }
+    for (const auto &n : notes) fprintf(stderr, "%s\n", n.c_str());
+    /* As far as the sound goes: the player fills its last answer up with silence. */
+    uint64_t all = filter->tail();
+    for (const auto &t : tracks) all += t.info.frames;
+    left = std::min(left, all);
+    /* The player says what it plays on stdout, where the samples go. */
+    fflush(stdout);
+    FILE *to = fdopen(dup(1), "wb");
+    if (!to || dup2(2, 1) < 0) return 1;
+    {
+        player pl(tracks, false, filter.get());
+        uint8_t b[480 * 6];
+        while (left > 0) {
+            const auto got = pl.read(b, 480);
+            if (got == player::END) break;
+            if (got == player::UNDERRUN) {
+                usleep(1000);
+                continue;
+            }
+            const size_t n = left < 480 ? (size_t)left : 480;
+            if (fwrite(b, 6, n, to) != n) return 1;
+            left -= n;
+        }
+    }
+    if (fclose(to) != 0) return 1;
+    fprintf(stderr, "clipped %llu\n", (unsigned long long)filter->clipped());
+    if (filter->lowered_db() > 0.0) fprintf(stderr, "turned down by %.1f dB for a peak\n", filter->lowered_db());
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -56,6 +106,8 @@ int main(int argc, char **argv)
     }
     uint64_t left = raw ? (uint64_t)(atof(argv[2]) * tracks[0].info.rate_hz) : 0;
     if (left == 0) left = UINT64_MAX;
+    if (const char *h = getenv("AUDIO_DUMP_HEADROOM")) level.headroom_db.store(atof(h));
+    if (mixed && !cfg.binaural.empty() && tracks[0].info.channels > 2) return ears(cfg, tracks, left);
     mix_plan plan;
     const auto room = layout_speakers(layout);
     if (mixed && !mix_make(cfg, mask_speakers(tracks[0].info.mask, tracks[0].info.channels),
@@ -66,9 +118,6 @@ int main(int argc, char **argv)
     for (const auto &n : plan.notes) fprintf(stderr, "%s\n", n.c_str());
     if (!cfg.correction.empty()) fprintf(stderr, "audio-dump: without the room correction\n");
     if (mixed) fprintf(stderr, "level %+.2f dB\n", plan.level_db);
-    /* AUDIO_DUMP_HEADROOM: the dB that a mix gets in place of the automatic headroom. */
-    static fold_level level;
-    if (const char *h = getenv("AUDIO_DUMP_HEADROOM")) level.headroom_db.store(atof(h));
     mixer mix(plan.rows, tracks[0].info.channels, plan.spare_db, &level);
     double lowered = 0.0;
     for (const auto &t : tracks) {

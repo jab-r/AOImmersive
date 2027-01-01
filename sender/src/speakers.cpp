@@ -65,6 +65,15 @@ std::vector<std::string> mask_speakers(uint32_t mask, int channels)
     return v;
 }
 
+std::vector<std::string> speakers_of_count(int channels)
+{
+    for (const char *layout : {"quad", "5.1", "7.1", "7.1.4", "7.1.6", "9.1.6"}) {
+        const auto v = layout_speakers(layout);
+        if ((int)v.size() == channels) return v;
+    }
+    return {};
+}
+
 std::vector<std::string> in_stream_order(const std::vector<std::string> &speakers)
 {
     std::vector<std::string> v;

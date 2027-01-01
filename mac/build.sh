@@ -49,11 +49,26 @@ done
 VCPKG_DISABLE_METRICS=1
 export VCPKG_DISABLE_METRICS
 
+# Headphones are rendered by the Open Audio Renderer, if it is checked out
+# beside this project, or where OAR says; OAR= builds without. It has its own
+# build, which needs cmake 3.28 and, the first time, the network for what it
+# depends on. Built without its lines of what it does, which it would write to
+# stderr.
+oar=${OAR-$root/../oar}
+if [ -n "$oar" ] && [ -f "$oar/include/oar.h" ]; then
+    cmake -S "$oar" -B "$here/build/oar" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DOAR_BUILD_SHARED_LIBRARY=OFF -DCMAKE_CXX_FLAGS=-DABSL_MIN_LOG_LEVEL=2
+    cmake --build "$here/build/oar" --target oar
+else
+    oar=
+fi
+
 cmake -S "$here" -B "$here/build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$vcpkg/scripts/buildsystems/vcpkg.cmake" \
     -DVCPKG_MANIFEST_DIR="$here" \
     -DVCPKG_INSTALLED_DIR="$here/build/vcpkg_installed" \
     -DVCPKG_OVERLAY_TRIPLETS="$rk/triplets" \
-    -DVCPKG_TARGET_TRIPLET="$triplet"
+    -DVCPKG_TARGET_TRIPLET="$triplet" \
+    -DOAR="$oar"
 cmake --build "$here/build"

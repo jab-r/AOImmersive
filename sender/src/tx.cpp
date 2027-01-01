@@ -15,6 +15,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 #include "tx.hpp"
 
 #include "arriving.h"
+#include "binaural.hpp"
 #include "correct.hpp"
 #include "host_time.h"
 #include "dop.hpp"
@@ -198,7 +199,7 @@ void usage(FILE *f, const tx_platform &pf)
         "                     or 9.1.6 for a tone\n"
         "  --room FILE        a room file: the layout, and where to send the sound of\n"
         "                     speakers the room lacks (see rooms/example.conf), and\n"
-        "                     room correction filters.\n"
+        "                     room correction filters, or headphones.\n"
         "                     Without one, the rules of the example are used\n"
         "  --rate HZ          tone sample rate (default 48000)\n"
         "  --group ADDR       multicast group of the first channel; the rest follow\n"
@@ -655,9 +656,9 @@ bool numbered(const std::string &layout)
     return !layout.empty() && layout.find_first_not_of("0123456789") == std::string::npos;
 }
 
-/* Which file channels go to which speaker, and the room correction. If `room`
- * is empty, these files decide it. False with a reason in `err` if they
- * cannot be played. */
+/* Which file channels go to which speaker, and the room correction or the
+ * renderer for headphones. If `room` is empty, these files decide it. False
+ * with a reason in `err` if they cannot be played. */
 bool make_plan(const options &o, const room_config &cfg, const part &tracks,
                std::vector<std::string> &room, mix_plan &plan, std::unique_ptr<block_filter> &filter,
                std::string &err)
@@ -669,6 +670,22 @@ bool make_plan(const options &o, const room_config &cfg, const part &tracks,
         return false;
     }
     std::vector<std::string> from = mask_speakers(info.mask, info.channels);
+    /* Headphones: more speakers than two are rendered for two ears. A stereo
+     * or mono album goes the usual way, which leaves stereo as it is. */
+    if (!cfg.binaural.empty() && info.channels > 2) {
+        if (from.empty()) {
+            from = speakers_of_count(info.channels);
+            if (from.empty()) {
+                err = where + "has " + std::to_string(info.channels) + " channels and does not say which "
+                    "speakers they are; headphones need to know";
+                return false;
+            }
+            plan.notes.push_back("the speakers are not named; assuming the order of the streams");
+        }
+        plan.rows = {{{0, 1.0}}, {{1, 1.0}}};
+        filter = binaural_make(cfg, tracks, from, &g_level, plan.notes, err);
+        return filter != nullptr;
+    }
     if (from.empty()) {
         /* The file does not name its speakers. */
         if (room.empty()) room = layout_speakers(std::to_string(info.channels));
@@ -748,6 +765,7 @@ struct playing {
     }
 
     uint64_t clipped() const { return (mix ? mix->clipped() : 0) + (filter ? filter->clipped() : 0); }
+    double lowered_db() const { return filter ? filter->lowered_db() : 0.0; }
 };
 
 /* The channels of a program that plays into the input, where the input has
@@ -828,6 +846,8 @@ part wait_for_input(const options &o, const room_config &cfg, live_source &in,
         /* Without the filters, which take long to load and cannot be used. */
         room_config plain = cfg;
         if (p.dsd) plain.correction.clear();
+        if (p.dsd) plain.binaural.clear();
+        p.filter = nullptr;
         if (make_plan(o, plain, one, room, p.plan, p.filter, err)) {
             if (!p.dsd || untouched(cfg, p.plan)) return one;
             err = "a program plays DSD, which can only be sent as it is: without the room file's "
@@ -874,6 +894,8 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     now->idle_stop_s = o.idle_stop_s;
     if (!cfg_room.correction.empty() && numbered(o.layout) && (input || !o.paths.empty()))
         tx_die("room correction needs a layout with speaker names, not a channel count");
+    if (!cfg_room.binaural.empty() && room != layout_speakers("stereo"))
+        tx_die("the room file is for headphones (binaural), which are stereo; --layout says " + o.layout);
     if (input) {
         if (room.empty()) room = layout_speakers("stereo");
     } else if (!o.paths.empty()) {
@@ -1029,6 +1051,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
 
     totals sum;
     uint64_t clipped = 0;
+    double lowered_db = 0.0;
     if (!parts.empty()) now->start(parts[0], o.loop && parts.size() == 1, nullptr);
     for (size_t i = 0; now; i++) {
         if (input && i == 0) {
@@ -1074,6 +1097,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         }
         sender.join();
         clipped += now->clipped();
+        lowered_db = std::max(lowered_db, now->lowered_db());
         const bool enough = o.seconds > 0.0 && sum.seconds >= o.seconds;
         now = g_stop.load() || enough ? nullptr : std::move(next);
     }
@@ -1089,6 +1113,9 @@ int tx_main(int argc, char **argv, tx_platform &pf)
                strerror(out.copy_errno));
     if (clipped)
         printf("ravenna-tx: %llu samples clipped; raise headroom in the room file\n", (unsigned long long)clipped);
+    if (lowered_db > 0.05)
+        printf("ravenna-tx: headphones: turned down by %.1f dB, where a peak would have clipped; with that much more "
+               "headroom in the room file the level stays the same\n", lowered_db);
     rtp_out_close(&out);
     return 0;
 }

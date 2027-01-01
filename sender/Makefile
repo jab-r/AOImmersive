@@ -17,7 +17,6 @@ ALAC  := ../third_party/alac
 DEFS  := -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Isrc -Ilinux -I$(RX) -MMD -MP
 C     := $(CC) $(CFLAGS) $(WARN) -std=c11 $(DEFS)
 CPP   := $(CXX) $(CXXFLAGS) $(WARN) -std=c++17 -pthread $(DEFS)
-LIBS  := -lFLAC -lm -pthread
 
 # ALSA= builds without sound cards.
 ALSA ?= $(wildcard /usr/include/alsa/asoundlib.h)
@@ -51,10 +50,28 @@ CORRECT := $(BUILD)/correct-none.o
 CORRECT_TEST := correct_test-none
 endif
 
+# Headphones are rendered by the Open Audio Renderer, if it is checked out
+# beside this one. It is built by its own build, which needs cmake 3.28, a
+# compiler for C++20 and, the first time, the network for what it depends on.
+# OAR= builds without, OAR=DIR finds it elsewhere.
+OAR ?= $(wildcard ../../oar)
+ifneq ($(strip $(OAR)),)
+OAR_DIR := $(abspath $(BUILD))/oar
+OAR_LIB := $(OAR_DIR)/liboar.a
+BINAURAL := $(BUILD)/binaural-oar.o $(OAR_LIB)
+BINAURAL_TEST := binaural_test-oar
+# It is some sixty libraries, which need each other in no one order.
+OAR_LIBS := -Wl,--start-group $$(find $(OAR_DIR) -name '*.a') -Wl,--end-group
+else
+BINAURAL := $(BUILD)/binaural-none.o
+BINAURAL_TEST := binaural_test-none
+endif
+LIBS  := -lFLAC $(OAR_LIBS) -lm -pthread
+
 CORE  := $(addprefix $(BUILD)/,audio_file.o arriving.o dsd_file.o m4a.o ptp_track.o rtp_out.o rtp.o unicast.o discover.o mix.o player.o speakers.o) \
          $(addprefix $(BUILD)/alac/,ALACDecoder.o ALACBitUtilities.o EndianPortable.o ag_dec.o dp_dec.o matrix_dec.o) \
-         $(CORRECT)
-TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test dsd-file-test speakers-test mix-test correct-test dop-test live-test play-queue-test find-card-test announce-test)
+         $(CORRECT) $(BINAURAL)
+TESTS := $(addprefix $(BUILD)/,ptp-track-test audio-file-test dsd-file-test speakers-test mix-test correct-test binaural-test dop-test live-test play-queue-test find-card-test announce-test)
 TOOLS := $(addprefix $(BUILD)/,audio-dump rtp-check clock-shim.so)
 
 vpath %.c   src linux test $(RX)
@@ -79,6 +96,7 @@ $(BUILD)/dsd-file-test: $(BUILD)/dsd_file_test.o $(CORE)
 $(BUILD)/speakers-test: $(BUILD)/speakers_test.o $(CORE)
 $(BUILD)/mix-test: $(BUILD)/mix_test.o $(CORE)
 $(BUILD)/correct-test: $(BUILD)/$(CORRECT_TEST).o $(CORE)
+$(BUILD)/binaural-test: $(BUILD)/$(BINAURAL_TEST).o $(CORE)
 $(BUILD)/find-card-test: $(BUILD)/find_card_test.o $(BUILD)/find_card.o $(BUILD)/unicast_server.o $(BUILD)/host_time_linux.o $(CORE)
 $(BUILD)/dop-test: $(BUILD)/dop_test.o
 $(BUILD)/live-test: $(BUILD)/live_test.o $(BUILD)/live.o $(BUILD)/host_time_linux.o $(CORE)
@@ -97,7 +115,7 @@ $(BUILD)/card-play: test/card_play.c | $(BUILD)
 $(BUILD)/clock-shim.so: test/clock_shim.c test/test_clock.h | $(BUILD)
 	$(C) -shared -fPIC $< -o $@ -ldl -lm
 
-# Named apart, so that changing CONVOLVER, ALSA or AVAHI rebuilds them.
+# Named apart, so that changing CONVOLVER, OAR, ALSA or AVAHI rebuilds them.
 $(BUILD)/%-alsa.o: %.cpp | $(BUILD)
 	$(CPP) -DHAVE_ALSA -c $< -o $@
 $(BUILD)/%-avahi.o: %.cpp | $(BUILD)
@@ -108,6 +126,16 @@ $(BUILD)/%-none.o: %.cpp | $(BUILD)
 	$(CPP) -c $< -o $@
 $(FIR_LIB): FORCE
 	$(MAKE) -C $(CONVOLVER) BUILD=$(FIR_DIR) $@
+ifneq ($(strip $(OAR)),)
+$(BUILD)/%-oar.o: %.cpp | $(BUILD)
+	$(CPP) -DHAVE_OAR -isystem $(OAR)/include -c $< -o $@
+# Without its lines of what it does, which it would write to stderr.
+$(OAR_DIR)/CMakeCache.txt:
+	cmake -S $(OAR) -B $(OAR_DIR) -DCMAKE_BUILD_TYPE=Release -DOAR_BUILD_SHARED_LIBRARY=OFF \
+	    -DCMAKE_CXX_FLAGS=-DABSL_MIN_LOG_LEVEL=2
+$(OAR_LIB): FORCE $(OAR_DIR)/CMakeCache.txt
+	cmake --build $(OAR_DIR) --target oar
+endif
 FORCE:
 
 # Apple's decoder, as it came: without our warnings.
@@ -133,6 +161,7 @@ check: $(TESTS) all
 	$(BUILD)/speakers-test
 	$(BUILD)/mix-test rooms/example.conf
 	$(BUILD)/correct-test
+	$(BUILD)/binaural-test
 	$(BUILD)/dop-test
 	$(BUILD)/live-test
 	$(BUILD)/play-queue-test
@@ -147,6 +176,9 @@ check: $(TESTS) all
 # Real streams on this machine, every sample compared; no PTP needed.
 check-stream: $(BUILD)/ravenna-tx $(TOOLS)
 	test/linux_stream_test.sh
+ifneq ($(strip $(OAR)),)
+	HEADPHONES=ambient test/linux_stream_test.sh
+endif
 
 # The sender into ../receiver's ravenna-rx, recording instead of playing.
 # Also needs libasound2-dev.

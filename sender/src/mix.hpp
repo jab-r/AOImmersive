@@ -34,6 +34,7 @@ struct room_config {
     std::vector<std::pair<std::string, std::vector<option>>> folds;
     std::string correction;                    /* filters, see correct.hpp; may be empty */
     std::vector<std::string> correction_order; /* speakers of its channels, if given */
+    std::string binaural;                      /* headphones: which filters, see binaural.hpp; may be empty */
 };
 
 /* See rooms/example.conf for the format. */

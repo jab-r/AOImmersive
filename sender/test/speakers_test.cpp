@@ -38,6 +38,8 @@ static void check_route(const char *what, uint32_t mask, int ch, const char *lay
 
 int main()
 {
+    check("14 channels without names", join(speakers_of_count(14)), join(layout_speakers("7.1.6")));
+    check("13 channels without names", join(speakers_of_count(13)), "");
     check("7.1.4 file", join(mask_speakers(0x2D63F, 12)), "L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltr Rtr");
     check("7.1 file", join(mask_speakers(0x63F, 8)), "L R C LFE Lrs Rrs Lss Rss");
     check("5.1 file, back", join(mask_speakers(0x3F, 6)), "L R C LFE Lss Rss");
