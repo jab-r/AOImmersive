@@ -23,5 +23,10 @@ std::vector<std::string> layout_speakers(const std::string &layout);
  * Empty if the mask does not describe `channels` known speakers. */
 std::vector<std::string> mask_speakers(uint32_t mask, int channels);
 
+/* The speakers of channels that nothing names, where no room can say either
+ * (headphones): those of the layout with as many, "quad" to "9.1.6", in
+ * stream order. Empty if there is none. */
+std::vector<std::string> speakers_of_count(int channels);
+
 /* A file's speakers in stream order. */
 std::vector<std::string> in_stream_order(const std::vector<std::string> &speakers);

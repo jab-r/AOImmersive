@@ -98,6 +98,12 @@ bool room_load(const std::string &path, room_config &out, std::string &err)
             }
             /* A relative name is beside the room file. */
             out.correction = (std::filesystem::path(path).parent_path() / value).string();
+        } else if (key == "binaural") {
+            if (value != "direct" && value != "ambient" && value != "reverberant") {
+                err = at + "binaural must be direct, ambient or reverberant";
+                return false;
+            }
+            out.binaural = value;
         } else if (key == "correction-order") {
             std::istringstream names(value);
             out.correction_order.clear();
@@ -134,6 +140,18 @@ bool room_load(const std::string &path, room_config &out, std::string &err)
             out.folds.emplace_back(key, options);
         } else {
             err = at + "unknown setting or speaker '" + key + "'";
+            return false;
+        }
+    }
+    if (!out.binaural.empty()) {
+        /* Headphones are two speakers, and no room. */
+        if (out.layout.empty()) out.layout = "stereo";
+        if (out.layout != "stereo") {
+            err = path + ": binaural is for headphones, whose layout is stereo, not " + out.layout;
+            return false;
+        }
+        if (!out.correction.empty()) {
+            err = path + ": binaural is for headphones, which have no room to correct; take out correction";
             return false;
         }
     }

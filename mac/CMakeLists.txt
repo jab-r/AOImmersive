@@ -21,7 +21,7 @@ set(TX ${CMAKE_CURRENT_SOURCE_DIR}/../sender)   # shared with the Linux sender
 
 add_library(txcore STATIC ${TX}/src/ptp_track.c ${RX_SRC}/unicast.c ${RX_SRC}/discover.c ${TX}/src/audio_file.c ${TX}/src/arriving.c ${TX}/src/dsd_file.c ${TX}/src/m4a.cpp ${TX}/src/rtp_out.c
     ${TX}/src/player.cpp ${TX}/src/live.cpp ${TX}/src/play_queue.cpp ${TX}/src/speakers.cpp ${TX}/src/mix.cpp ${TX}/src/tx.cpp ${TX}/src/unicast_server.cpp
-    ${TX}/src/correct.cpp
+    ${TX}/src/correct.cpp ${TX}/src/binaural.cpp
     src/host_time_mac.c ${RX_SRC}/rtp.c)
 target_include_directories(txcore PUBLIC ${TX}/src ${RX_SRC})
 target_compile_options(txcore PRIVATE ${WARN})
@@ -45,6 +45,22 @@ if(EXISTS ${CONVOLVER}/src/convolver.cpp)
     target_include_directories(convolver SYSTEM PRIVATE ${CONVOLVER}/third_party/pocketfft)
     target_compile_definitions(convolver INTERFACE HAVE_CONVOLVER)
     target_link_libraries(txcore PUBLIC convolver)
+endif()
+
+# Headphones, if the Open Audio Renderer is checked out beside this project
+# and build.sh has built it, by its own build, into oar/ here. It is some
+# sixty libraries. -DOAR= builds without.
+set(OAR ${CMAKE_CURRENT_SOURCE_DIR}/../../oar CACHE PATH "Open Audio Renderer checkout")
+set(OAR_LIBS "")
+if(OAR AND EXISTS ${OAR}/include/oar.h)
+    file(GLOB_RECURSE OAR_LIBS ${CMAKE_BINARY_DIR}/oar/*.a)
+endif()
+if(OAR_LIBS)
+    add_library(oar INTERFACE)
+    target_include_directories(oar SYSTEM INTERFACE ${OAR}/include)
+    target_compile_definitions(oar INTERFACE HAVE_OAR)
+    target_link_libraries(oar INTERFACE ${OAR_LIBS} "-framework CoreFoundation")
+    target_link_libraries(txcore PUBLIC oar)
 endif()
 
 add_executable(ravenna-tx src/ravenna_tx.cpp src/coreaudio_input.cpp)
@@ -101,6 +117,9 @@ target_link_libraries(mix-test PRIVATE txcore)
 add_executable(correct-test ${TX}/test/correct_test.cpp)
 target_compile_options(correct-test PRIVATE ${WARN})
 target_link_libraries(correct-test PRIVATE txcore)
+add_executable(binaural-test ${TX}/test/binaural_test.cpp)
+target_compile_options(binaural-test PRIVATE ${WARN})
+target_link_libraries(binaural-test PRIVATE txcore)
 add_executable(play-queue-test ${TX}/test/play_queue_test.cpp)
 target_compile_options(play-queue-test PRIVATE ${WARN})
 target_link_libraries(play-queue-test PRIVATE txcore)

@@ -5,7 +5,11 @@
 # every sample it sends, all on this Mac. Packets have TTL 0 and nothing is
 # announced, so the network does not see the test.
 #
-# usage: test/loopback_test.sh [IFACE [CHANNELS RATE SECONDS BITS PPM]]
+# HEADPHONES=direct (or ambient, reverberant) plays the file to a room file
+# for headphones with those filters: its two streams must carry what
+# audio-dump says the renderer gives, sample for sample.
+#
+# usage: [HEADPHONES=FILTERS] test/loopback_test.sh [IFACE [CHANNELS RATE SECONDS BITS PPM]]
 
 set -eu
 
@@ -30,14 +34,29 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 "$build/rtp-check" gen "$tmp/noise.wav" "$channels" "$rate" "$seconds" "$bits"
+streams="$channels"
+want="$bits"
+room=
+if [ -n "${HEADPHONES:-}" ]; then
+    room="$tmp/room.conf"
+    printf 'layout: stereo\nbinaural: %s\n' "$HEADPHONES" > "$room"
+    "$build/audio-dump" mix "$room" stereo 0 "$tmp/noise.wav" > "$tmp/ears.raw" 2> "$tmp/dump.log" || {
+        cat "$tmp/dump.log"
+        exit 1
+    }
+    cat "$tmp/dump.log"
+    streams=2
+    want="$tmp/ears.raw"
+    seconds=$(awk -v s="$seconds" 'BEGIN { print s + 1 }')    # and the end of the filters
+fi
 "$build/ptp-test-master" "$iface" "$domain" "$ppm" > "$tmp/master.log" 2>&1 &
 master=$!
 DYLD_INSERT_LIBRARIES="$build/libloopback-shim.dylib" \
     "$build/ravenna-tx" --iface "$iface" --domain "$domain" \
-    --group "$group" --ttl 0 --loopback --no-announce "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 &
+    --group "$group" --ttl 0 --loopback --no-announce ${room:+--room "$room"} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 &
 tx=$!
 rc=0
-"$build/rtp-check" run "$iface" "$group" "$channels" "$rate" "$seconds" "$ppm" "$bits" || rc=$?
+"$build/rtp-check" run "$iface" "$group" "$streams" "$rate" "$seconds" "$ppm" "$want" || rc=$?
 grep '^ravenna-tx' "$tmp/tx.log" || true
 [ "$rc" -eq 0 ] || cat "$tmp/master.log"
 exit "$rc"

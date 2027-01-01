@@ -23,8 +23,8 @@ It holds these:
    Hardware for a one-per-speaker endpoint running that receiver, in a start-today tier and a PTP-clock-slaved reference tier.
    See [`docs/mono-receiver.md`](docs/mono-receiver.md).
 4. **Senders without a kernel module, `ravenna-tx`.**
-   For Linux and for macOS, each a sound card per room that any program plays into, with a fold-down for files that have more speakers than the room, and room correction by convolution with filters from a measurement program.
-   See [`docs/linux-sender.md`](docs/linux-sender.md), [`docs/mac-sender.md`](docs/mac-sender.md) and [`docs/room-correction.md`](docs/room-correction.md).
+   For Linux and for macOS, each a sound card per room that any program plays into, with a fold-down for files that have more speakers than the room, room correction by convolution with filters from a measurement program, and rendering for headphones.
+   See [`docs/linux-sender.md`](docs/linux-sender.md), [`docs/mac-sender.md`](docs/mac-sender.md), [`docs/room-correction.md`](docs/room-correction.md) and [`docs/headphones.md`](docs/headphones.md).
 5. **A player and set-up page, `ravenna-player`.**
    A web page on the sender that plays files into a room and sets the receivers up, so that nobody logs in to a receiver: a new box shows up on the page, a tone tells which box it is, and its name, its room, the speaker on each output of its DAC and its buffer are chosen there and kept by the box.
    A room can be one receiver or several, such as two of eight channels for 7.1.6, or one for each speaker.

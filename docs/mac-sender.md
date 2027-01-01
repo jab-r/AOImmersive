@@ -240,6 +240,10 @@ The layout is stereo unless `--layout` or a room file says otherwise.
 - Ltm and Rtm, the middle height pair of 7.1.6 and 9.1.6, cannot be sent from an input yet; where they are the only height speakers, they are sent as the front pair.
 - `--card NAME` gives the sender a room's name for receivers to find it by; the device's name is not used for that.
 
+### Headphones
+
+A room file can ask for an album with more speakers than two to be rendered for headphones: see [`headphones.md`](headphones.md).
+
 ### Room correction
 
 A room file can also name correction filters: see [`room-correction.md`](room-correction.md).

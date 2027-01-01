@@ -79,6 +79,7 @@ sender/build/ravenna-tx --help
 Sending starts about a second after the clock is first read.
 
 Room correction filters are set up in the room file: see [`room-correction.md`](room-correction.md).
+So is rendering for headphones: see [`headphones.md`](headphones.md).
 
 ### Announcements for Ravenna equipment
 

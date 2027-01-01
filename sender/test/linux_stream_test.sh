@@ -12,7 +12,11 @@
 # ROOM=FILE plays through a room file, whose correction must not change any
 # sample: unit impulses, with correction-order as the streams.
 #
-# usage: [RESTARTS_OK=1] [ROOM=FILE] test/linux_stream_test.sh [IFACE [CHANNELS RATE SECONDS BITS PPM]]
+# HEADPHONES=direct (or ambient, reverberant) plays the file to a room file
+# for headphones with those filters: its two streams must carry what
+# audio-dump says the renderer gives, sample for sample.
+#
+# usage: [RESTARTS_OK=1] [ROOM=FILE] [HEADPHONES=FILTERS] test/linux_stream_test.sh [IFACE [CHANNELS RATE SECONDS BITS PPM]]
 
 set -eu
 
@@ -35,13 +39,27 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 "$build/rtp-check" gen "$tmp/noise.wav" "$channels" "$rate" "$seconds" "$bits"
+streams="$channels"
+want="$bits"
+if [ -n "${HEADPHONES:-}" ]; then
+    ROOM="$tmp/room.conf"
+    printf 'layout: stereo\nbinaural: %s\n' "$HEADPHONES" > "$ROOM"
+    "$build/audio-dump" mix "$ROOM" stereo 0 "$tmp/noise.wav" > "$tmp/ears.raw" 2> "$tmp/dump.log" || {
+        cat "$tmp/dump.log"
+        exit 1
+    }
+    cat "$tmp/dump.log"
+    streams=2
+    want="$tmp/ears.raw"
+    seconds=$(awk -v s="$seconds" 'BEGIN { print s + 1 }')    # and the end of the filters
+fi
 # /dev/null stands in for a PTP device: the shim answers for it.
 TEST_PPM="$ppm" LD_PRELOAD="$build/clock-shim.so" \
     "$build/ravenna-tx" --iface "$iface" --ptp-clock /dev/null \
     --group "$group" --ttl 0 --loopback ${ROOM:+--room "$ROOM"} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 &
 tx=$!
 rc=0
-"$build/rtp-check" run "$iface" "$group" "$channels" "$rate" "$seconds" "$ppm" "$bits" \
+"$build/rtp-check" run "$iface" "$group" "$streams" "$rate" "$seconds" "$ppm" "$want" \
     ${RESTARTS_OK:+restarts-ok} > "$tmp/check.log" || rc=$?
 cat "$tmp/check.log"
 wait "$tx" || rc=1

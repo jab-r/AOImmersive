@@ -41,6 +41,8 @@ public:
     /* block() frames of interleaved L24: the file's channels in, outputs() out. */
     virtual void run(const uint8_t *in, uint8_t *out) = 0;
     virtual uint64_t clipped() const = 0;  /* may be called from another thread */
+    /* The most that it has turned its level down for a peak, in dB; the same. */
+    virtual double lowered_db() const { return 0.0; }
 };
 
 /* Where the sending thread gets its packets from. */
