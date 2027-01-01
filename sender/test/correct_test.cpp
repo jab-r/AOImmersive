@@ -7,6 +7,10 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include "correct.hpp"
 #include "speakers.hpp"
+#ifdef HAVE_CONVOLVER
+#include "filter_cfg.hpp"
+#include "filters.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -85,6 +89,7 @@ static std::vector<double> noise(size_t n, double amp)
 struct result {
     std::unique_ptr<block_filter> filter;
     std::vector<std::vector<double>> out;     /* [speaker][frame], in LSB */
+    std::vector<std::string> notes;
     std::string err;
 };
 
@@ -101,9 +106,8 @@ static result play(const std::string &room_text, const std::vector<std::string> 
     folds.auto_headroom = false;
     folds.headroom_db = 0.0;
     mix_plan p;
-    std::vector<std::string> notes;
     if (!mix_make(folds, mask_speakers(tracks[0].info.mask, tracks[0].info.channels), room, p, r.err)) return r;
-    r.filter = correct_make(c, tracks, p.rows, room, notes, r.err);
+    r.filter = correct_make(c, tracks, p.rows, room, r.notes, r.err);
     if (!r.filter) return r;
     r.out.resize(room.size());
     fflush(stdout);
@@ -243,10 +247,67 @@ int main()
     printf("  automatic headroom: %+.1f dB\n", 20.0 * std::log10(ratio));
     check("automatic headroom turns down and never clips", r.filter && ratio < 1.0 && r.filter->clipped() == 0);
 
+    /* Filters for another sample rate than the music's are resampled. A
+     * filter of one sample stays one, so this album is still bit for bit,
+     * each speaker as much later in time as before. */
+    const size_t N2 = 20011;
+    const auto song96 = noise(N2 * 8, 8388607);
+    r = play("layout: 7.1\ncorrection: delay.cfg\n", {wav("d.wav", 96000, 8, 0x63F, 1, song96)});
+    if (!r.err.empty()) printf("  %s\n", r.err.c_str());
+    bool moved = r.out.size() == 8 && r.out[0].size() >= N2 + 8 * 96, told = false;
+    for (size_t s = 0; moved && s < 8; s++)
+        for (size_t i = 0; moved && i < r.out[s].size(); i++) {
+            const size_t d = (from[s] + 1) * 96;
+            moved = r.out[s][i] == (i >= d && i - d < N2 ? song96[(i - d) * 8 + from[s]] : 0.0);
+        }
+    for (const auto &n : r.notes) {
+        if (n.find("48000 Hz") == std::string::npos) continue;
+        printf("  %s\n", n.c_str());
+        told = true;
+    }
+    check("delays for 48000 Hz on an album at 96000 Hz: bit for bit, and as long in time", moved);
+    check("a note says that the filters were made for another rate", told);
+
+    /* Filters of many samples: the same sound at 48000 and at 96000 Hz,
+     * through the filters made for 48000 Hz, comes out the same. */
+    const size_t H = 24000;
+    std::vector<double> tones48(H * 6), tones96(2 * H * 6);
+    for (size_t i = 0; i < 2 * H; i++)
+        for (size_t ch = 0; ch < 6; ch++) {
+            const double t = (double)i / 96000.0;
+            const double v = std::round(1048576.0 * (std::sin(2.0 * M_PI * 400.0 * (double)(ch + 1) * t)
+                                                   + std::sin(2.0 * M_PI * (3100.0 + 1700.0 * (double)ch) * t)));
+            tones96[i * 6 + ch] = v;
+            if (i % 2 == 0) tones48[i / 2 * 6 + ch] = v;
+        }
+    const std::string room51 = "layout: 5.1\ncorrection: six.cfg\nheadroom: 18\n";
+    const result at48 = play(room51, {wav("t48.wav", 48000, 6, 0x3F, 1, tones48)});
+    const result at96 = play(room51, {wav("t96.wav", 96000, 6, 0x3F, 1, tones96)});
+    filter_cfg fc;
+    filter_matrix fm;
+    filter_resampling done;
+    std::string why;
+    if (!at48.err.empty() || !at96.err.empty()) printf("  %s %s\n", at48.err.c_str(), at96.err.c_str());
+    if (!cfg_find((dir / "six.cfg").string(), 96000, 6, fc, why) || !filters_load(fc, fm, why)
+        || !filters_resample(fm, 96000, why, &done))
+        printf("  %s\n", why.c_str());
+    for (const auto &n : at96.notes)
+        if (n.find("48000 Hz") != std::string::npos) printf("  %s\n", n.c_str());
+    worst = sq = 0.0;
+    n = 0;
+    for (size_t s = 0; s < at48.out.size() && s < at96.out.size(); s++)
+        for (size_t i = 4000; i < H - 4000 && 2 * i + done.shift < at96.out[s].size() && i < at48.out[s].size(); i++, n++) {
+            const double e = at96.out[s][2 * i + done.shift] - at48.out[s][i];
+            worst = std::max(worst, std::fabs(e));
+            sq += e * e;
+        }
+    printf("  filters for 48000 Hz on the same sound at 96000 Hz, %zu samples later: %.3f LSB RMS apart, %.3f at most, "
+           "of %zu samples\n", done.shift, std::sqrt(sq / (double)std::max<size_t>(n, 1)), worst, n);
+    check("resampled filters do the same to the music", n == 6 * (H - 8000) && done.shift > 0 && worst <= 3.0
+          && std::sqrt(sq / (double)n) < 0.8);
+
     /* What must be refused. */
     const std::string order = "correction-order: ";
-    check("no filter for the sample rate",
-          refused("layout: 7.1\ncorrection: delay.cfg\n", wav("d.wav", 96000, 8, 0x63F, 1, noise(800, 9)), "96000"));
     check("wrong channel count", refused("layout: 7.1.4\ncorrection: delay.cfg\n", a, "12 input"));
     check("middle heights need an order", refused("layout: 7.1.6\ncorrection: delay.cfg\n", a, "correction-order"));
     check("incomplete order", refused("layout: 7.1\ncorrection: delay.cfg\n" + order + "L R C\n", a, "every speaker"));
