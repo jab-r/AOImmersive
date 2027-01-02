@@ -54,14 +54,18 @@ CORRECT := $(BUILD)/correct-none.o $(BUILD)/binaural-none.o
 CORRECT_TEST := correct_test-none
 endif
 
-# Convolver renders for headphones with the Open Audio Renderer, if that is
-# checked out beside this project as well. Convolver's Makefile has it built,
-# by the renderer's own build, which needs cmake 3.28, a compiler for C++20
-# and, the first time, the network for what it depends on.
-# OAR= builds without, OAR=DIR finds it elsewhere.
-OAR ?= $(wildcard ../../oar)
+# Convolver renders for headphones with the Open Audio Renderer, which is its
+# submodule third_party/oar. Convolver's Makefile has it built, by the
+# renderer's own build, which needs cmake 3.28, a compiler for C++20 and, the
+# first time, the network for what it depends on.
+# OAR= builds without, OAR=DIR takes another checkout of the renderer.
 ifeq ($(strip $(CONVOLVER)),)
 override OAR :=
+else ifeq ($(origin OAR),undefined)
+OAR := $(if $(wildcard $(CONVOLVER)/third_party/oar/include/oar.h),$(CONVOLVER)/third_party/oar)
+ifeq ($(OAR),)
+$(info no renderer in $(CONVOLVER)/third_party/oar, so no headphones: git -C $(CONVOLVER) submodule update --init third_party/oar)
+endif
 endif
 ifneq ($(strip $(OAR)),)
 OAR_DIR := $(abspath $(BUILD))/oar

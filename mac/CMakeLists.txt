@@ -40,11 +40,10 @@ target_link_libraries(txcore PRIVATE alac)
 # headphones, if the Convolver project is checked out beside this one.
 # -DCONVOLVER= builds without.
 set(CONVOLVER ${CMAKE_CURRENT_SOURCE_DIR}/../../Convolver CACHE PATH "Convolver checkout")
-# Convolver renders for headphones with the Open Audio Renderer, if that is
-# checked out beside this project as well and build.sh has had it built, by
-# its own build, into oar/ here. It is some sixty libraries. -DOAR= builds
-# without.
-set(OAR ${CMAKE_CURRENT_SOURCE_DIR}/../../oar CACHE PATH "Open Audio Renderer checkout")
+# Convolver renders for headphones with the Open Audio Renderer, which is its
+# submodule third_party/oar, once build.sh has had it built, by its own
+# build, into oar/ here. It is some sixty libraries. -DOAR= builds without.
+set(OAR ${CONVOLVER}/third_party/oar CACHE PATH "Open Audio Renderer checkout")
 if(CONVOLVER AND EXISTS ${CONVOLVER}/src/convolver.cpp)
     if(NOT EXISTS ${CONVOLVER}/src/headphones.cpp)
         message(FATAL_ERROR "${CONVOLVER} is older than this sender needs, it has no src/headphones.cpp: "

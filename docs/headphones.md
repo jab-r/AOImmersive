@@ -21,18 +21,21 @@ Set that renderer to two channels and play to a stereo room with no `binaural` l
 
 ## Build
 
-Check out Convolver and the renderer beside this project:
+Check out Convolver beside this project, with the renderer, which is a submodule of it:
 
 ```sh
-git clone https://github.com/jab-r/Convolver ../Convolver
-git clone https://github.com/AOMediaCodec/oar ../oar
-make -C sender                  # Linux: finds ../Convolver and ../oar
-make -C sender OAR=/some/where  # or elsewhere, and CONVOLVER=/some/where likewise
+git clone --recurse-submodules https://github.com/jab-r/Convolver ../Convolver
+git -C ../Convolver submodule update --init third_party/oar    # or this, in a Convolver that is there already
+make -C sender                  # Linux: finds ../Convolver and the renderer in it
+make -C sender OAR=/some/where  # another checkout of the renderer, and CONVOLVER=/some/where likewise
 make -C sender OAR=             # without the renderer
 mac/build.sh                    # the Mac: finds them, or where CONVOLVER and OAR say; OAR= builds without
 ```
 
+The submodule fixes which commit of the renderer is used: the one that the figures below were made with.
+A Convolver whose submodule has not been fetched gives a build without the renderer, and the build says so in a line.
 Convolver's Makefile has the renderer built, by the renderer's own build, into `sender/build/oar` or `mac/build/oar`.
+A `build/oar` from when the renderer was checked out beside the projects is set up anew by itself, which builds the renderer once more.
 That needs cmake 3.28 or later, a compiler for C++20 and, the first time, the network: it fetches Abseil, Eigen, PFFFT and GoogleTest.
 `ravenna-tx` itself is still built as C++17, and the renderer's libraries are linked into it, so nothing else has to be installed where it runs.
 
@@ -40,8 +43,10 @@ Without the renderer everything else works, and a room file that asks for it is 
 Without Convolver (`CONVOLVER=`) there is no rendering for headphones either, whether the renderer is there or not.
 A Convolver from before it had the rendering (no `src/headphones.hpp`) is refused by the build, which says so.
 
-The renderer has its own licence, the BSD 3-Clause Clear License, and a patent licence beside it (`LICENSE` and `PATENTS` in its folder).
-Read both before giving a `ravenna-tx` that contains it to anyone else.
+The renderer is under the BSD 3-Clause Clear License, which allows it to be part of a GPL program: the Free Software Foundation lists that licence as compatible with version 3 of the GPL.
+So a `ravenna-tx` that contains it is passed on under the GPL like any other, with the renderer's copyright notice and disclaimer beside it (`LICENSE` in its folder), which its licence asks of a binary.
+That licence grants no patent rights of itself; those come from the Alliance's patent licence beside it (`PATENTS`), which is royalty-free and has conditions of its own.
+What the renderer's build fetches and links in has licences of its own: Abseil the Apache License 2.0 and Eigen mostly the MPL 2.0, both on that list as compatible with version 3 of the GPL, and PFFFT a BSD-style licence.
 
 ## Use
 
