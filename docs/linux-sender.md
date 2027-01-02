@@ -249,6 +249,7 @@ In the streams it goes to native only where a stream starts or in the silence be
 ### Receivers on Wi-Fi
 
 A sender of a sound card reads the headroom that a mix gets from `/run/aoimmersive/level-CARD`, if the web player has put it there (`--level-file` names another file); see "Mix headroom" in [`player.md`](player.md).
+A sender of a stereo room reads from `/run/aoimmersive/headphones-CARD` whether albums with more speakers are rendered for headphones, and ends to be started anew when the player's page changes that (`--headphones-file` names another file); see [`headphones.md`](headphones.md).
 
 `--unicast` also serves `ravenna-rx --from`: receivers that ask, on UDP port 5104 (`--unicast-port`), get their own copy of the channels they name, and the time.
 The multicast streams go out as before.

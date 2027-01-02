@@ -181,6 +181,7 @@ check-stream: $(BUILD)/ravenna-tx $(TOOLS)
 	test/linux_stream_test.sh
 ifneq ($(strip $(OAR)),)
 	HEADPHONES=ambient test/linux_stream_test.sh
+	test/headphones_file_test.sh
 endif
 
 # The sender into ../receiver's ravenna-rx, recording instead of playing.

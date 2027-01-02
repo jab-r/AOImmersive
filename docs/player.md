@@ -166,6 +166,17 @@ This is the receivers' link offset, see "A room's buffer, set from a sender's pa
   The Rooms tab shows the buffer of each receiver, and sets it for any room.
 - Equipment of other makers has its own setting and does not hear this one.
 
+**Surround albums**, under a stereo room in **Rooms**, says what becomes of an album with more speakers than two in that room: **folded down**, or **for headphones** with the direct, ambient or reverberant filters.
+For headphones such an album is rendered for two ears, and a stereo album is sent as it is; see [`headphones.md`](headphones.md) for what the filters are and what the rendering costs.
+It is the choice that a Mac's page has for its rooms, and does the same.
+
+- Changing it starts the room's sender anew, which takes some seconds; if the player plays to that room, it is paused first.
+- It is kept for each room, and holds for whatever plays into its card, not only what this page plays.
+- It is there only for a stereo room whose sender has no room file of its own, and only when the machine's `ravenna-tx` was built with the renderer and takes the choice from the player: its `--help` names `--headphones-file` and ends with `headphones yes`.
+  The player asks the `ravenna-tx` that `install-tx.sh` installed, and again when another is installed.
+- The player says it to the room's sender in a file, `/run/aoimmersive/headphones-CARD`, which holds the name of the filters, or nothing for folded down; so, like the headroom, it is there only when the player runs as a service on the sender's machine.
+- **Mix headroom** holds for an album that is rendered too: it starts that many dB lower, and is turned down further where a peak would clip; see "Level" in [`headphones.md`](headphones.md).
+
 Title, artist, album and track number come from the tags of FLAC and Apple Lossless files, and from the ID3 tag of a DSD file (DSF, or DSDIFF with an `ID3 ` chunk).
 A picture in such a tag is used for the folder where the folder has none of its own.
 Other files have their name for a title, a number at its start for a track number, and their folder for an album.
@@ -265,6 +276,7 @@ That, and taking commands only as JSON, keeps a page from elsewhere on the web f
 | `--bind ADDRESS` | answer only at this address of the machine | all |
 | `--name NAME` | another name that browsers reach this machine by | |
 | `--play PROGRAM` | `ravenna-play`, if it is not beside the player or on the path | |
+| `--tx PROGRAM` | the `ravenna-tx` that sends the cards, which is asked whether it renders for headphones | `/usr/local/bin/ravenna-tx`, or the one beside `ravenna-play` |
 | `--cache FILE` | where to keep what the files were found to be | `~/.cache/aoimmersive/player.json` |
 | `--upnp on` | each room is a UPnP renderer; see [Playing from a UPnP app](#playing-from-a-upnp-app) | `off` |
 | `--upnp-port N` | where the renderers answer the apps | 8092 |
@@ -297,7 +309,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `GET /api/find?q=WORDS` | | folders and tracks, 200 at most |
 | `GET /api/cover?path=P` | | the picture of a folder or of a track's folder |
 | `GET /api/art?id=N` | | the cover of a track of the queue that a UPnP app named, handed on from its media server |
-| `GET /api/rooms` | | the rooms with the receivers heard on the network, what is amiss in each and the speakers proposed for receivers that have none, the rooms that receivers wait for, the receivers in no room, and the receivers of other senders |
+| `GET /api/rooms` | | the rooms with the receivers heard on the network, what is amiss in each and the speakers proposed for receivers that have none, the rooms that receivers wait for, the receivers in no room, and the receivers of other senders; `renders` and `filters` say whether a stereo room can be one for headphones, and each room's `headphones` is its filters, `""` for folded down, or `null` where there is no such choice |
 | `POST /api/room` | `name`, `layout` | make a room that a receiver waits for, if the helper is installed |
 | `POST /api/receiver` | `id`, and any of `room`, `speakers` (a list, one for each output, `"-"` for a silent one), `label`, `one_dac` | tell a receiver what is its own from now on; `id` is the one it announces |
 | `POST /api/identify` | `id` | have a receiver play a tone on each of its outputs in turn |
@@ -309,6 +321,7 @@ The page speaks to the player in JSON, and another remote control can do the sam
 | `POST /api/card` | `name` | play into another card, from the same place |
 | `POST /api/buffer` | `ms`, and `room` or nothing | the buffer of the receivers of that room, or of the card that plays: 50, 100, 200, 300, 500, 750 or 1000 |
 | `POST /api/level` | `db` | the headroom of a mix into the card that plays: 9, 6, 3, 0, or `null` for the automatic one |
+| `POST /api/headphones` | `name`, `filters` | what becomes of an album with more speakers than two in the stereo room `name`: `direct`, `ambient` or `reverberant` for headphones, `""` for folded down |
 | `POST /api/move` | `id`, `to` | put a track of the queue at another place |
 | `POST /api/remove` | `id` | |
 | `POST /api/clear` | | empty the queue |
@@ -354,9 +367,13 @@ On one machine, Ubuntu 24.04:
   `player_test.py` has what is said for each kind of trouble, the counts across a receiver's new start, a receiver of before, and the receivers that are missed.
 - The buffer of a room from the Rooms tab, on a Linux PC with a test room of two receivers that played into nothing: asked for the room by name, both started again with the new value and kept it, and the tab showed it; looked at in Firefox.
   `player_test.py` has the messages: to each receiver by its id, to one of before by its room, to one that names no room, and to nobody in a room without receivers.
+- The choice for headphones, with a stand-in for the sender's `--help`: `player_test.py` has what is written for the sender and when, what is kept, the player paused where it plays to the room, a sender that is installed later, and the requests that must be refused.
+  The whole test passes on a Linux PC; on a Mac that part does, and the rest does not run there, a Mac having no `ravenna-play` that plays into a file.
+- The same choice on that Linux PC, with the player and the senders installed as services, once: picked under a stereo room in a browser, followed by the room's sender, and an album of 12 channels heard through it on headphones; see "Measured" in [`headphones.md`](headphones.md).
 
 Not checked:
 
+- The choice for headphones beyond that one trial: the direct and reverberant filters, the way back to folded down, and a room whose receiver is not a Mac's.
 - Any UPnP app: nothing but the test has played to the renderers, and no sound has gone through them to a room.
   Nor the installed service with `--upnp`, a machine on several networks, or a firewall.
 - A track that arrives slowly over a real network, and whether a sound card then runs dry: the tests send to a file, on the one machine.

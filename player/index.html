@@ -108,6 +108,7 @@ main { flex: 1; overflow-y: auto; padding: 14px 16px 24px; }
 .set .pill, .fill .pill { margin: 0; padding: 4px 12px; }
 .set .pill:disabled, .fill .pill:disabled { color: var(--dim); background: none; border-color: var(--line); cursor: default; }
 .fill { margin: 8px 8px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--dim); }
+.ears select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; max-width: 100%; }
 .plan { margin: 8px 8px 0; display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .plan span { border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; color: var(--dim); }
 .plan span b { color: var(--text); font-weight: 600; }
@@ -612,6 +613,24 @@ function bufferRow(r) {
     };
     return el('p', { class: 'fill', title: $('buf').title }, el('label', {}, 'Buffer ', pick));
 }
+/* A stereo room is for speakers or for headphones: what becomes of an album with more speakers than two.
+   As on a Mac's page (mac/control.html), and in its words. */
+function earsRow(r, d) {
+    if (!d.renders || r.headphones == null) return [];
+    const pick = el('select', { 'aria-label': 'Albums with more speakers than two, in ' + r.name,
+                                title: 'Changing this starts the room\'s sender anew, which takes some seconds.' },
+        el('option', { value: '' }, 'Surround albums: folded down'),
+        ...(d.filters || []).map(f => el('option', { value: f }, 'Surround albums: for headphones, ' + f)));
+    pick.value = r.headphones;
+    pick.addEventListener('change', async () => {
+        pick.blur();
+        await ask('headphones', { name: r.name, filters: pick.value });
+        if (tab === 'rooms') showRooms();
+    });
+    return [el('p', { class: 'fill ears' }, pick),
+            r.headphones ? el('p', { class: 'fill' }, 'For headphones: an album with more speakers than two is rendered for two ears, with the '
+                                                      + r.headphones + ' filters; stereo is sent as it is.') : null];
+}
 /* A room that receivers wait for and this machine does not have. */
 let making = '';
 function wantedRoom(r, canMake) {
@@ -658,6 +677,7 @@ async function showRooms() {
         if (r.endpoints.length) out.push(el('ul', { class: 'rows' }, ...r.endpoints.map(e => endpointRow(e, r))));
         else out.push(el('p', { class: 'note' }, 'No receiver has been heard from.'));
         out.push(fill(r));
+        out.push(...earsRow(r, d));
         out.push(bufferRow(r));
         for (const w of r.warnings || []) out.push(el('p', { class: 'lack' }, w));
         for (const g of r.gone || []) out.push(goneRow(g));

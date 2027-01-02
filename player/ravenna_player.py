@@ -49,6 +49,11 @@ UPNP = None          # upnp_renderer.py, once start_upnp() has loaded it
 LEVEL_DIR = os.environ.get('RAVENNA_LEVEL_DIR', '/run/aoimmersive')
 LEVELS = (None, 9.0, 6.0, 3.0, 0.0)      # None: the automatic one, which cannot clip
 LEVEL = 3.0                              # until the user says another
+# The filters that a stereo room can render albums of more speakers with, for headphones (docs/headphones.md).
+FILTERS = ('direct', 'ambient', 'reverberant')
+BUILT_FOR_EARS = re.compile(r'^Built in:.*\bheadphones yes\b', re.M)
+# The sender that install-tx.sh installs and that runs for each card: it is asked what it can do.
+TX = '/usr/local/bin/ravenna-tx'
 ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
 SPEAKER = re.compile(r'[A-Za-z0-9]{1,7}$')
 # Speakers that make an image between them: best on one box, or on boxes that keep the same time.
@@ -600,19 +605,33 @@ def sound_cards():
     except OSError:
         names = []
     for name in names:
-        layout, group = None, None
+        layout, group, room_file = None, None, False
         try:
             with open('/etc/aoimmersive/ravenna-tx-%s.conf' % name, encoding='utf-8', errors='replace') as f:
                 options = ' '.join(re.findall(r'^TX_OPTIONS=(.*)$', f.read(), re.M))
             m = re.search(r'--layout[ =]([\w.]+)', options)
-            layout = m.group(1) if m else 'its room file' if '--room' in options else 'stereo'
+            room_file = '--room' in options
+            layout = m.group(1) if m else 'its room file' if room_file else 'stereo'
             m = re.search(r'--group[ =]([\d.]+)', options)
             group = m.group(1) if m else '239.69.1.10'
             findable = '--unicast' in options
         except OSError:
             findable = False
-        out.append({'name': name, 'layout': layout, 'group': group, 'findable': findable})
+        out.append({'name': name, 'layout': layout, 'group': group, 'findable': findable, 'room_file': room_file})
     return out
+
+
+def help_of(tx):
+    """What a ravenna-tx says of itself: its options, and in the last line what it was built with."""
+    try:
+        return subprocess.run([tx, '--help'], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, TypeError, subprocess.SubprocessError):
+        return ''
+
+
+def renders(tx):
+    """Whether this ravenna-tx can render for headphones: the last line of its help says what it was built with."""
+    return bool(BUILT_FOR_EARS.search(help_of(tx)))
 
 
 # ---- The receivers on the network -----------------------------------------
@@ -1090,6 +1109,115 @@ class Levels:
         self.tell(cards)
 
 
+def for_ears(card):
+    """Whether a card's room can be one for headphones: a stereo one whose sender has no room file of its own,
+    which would say what becomes of an album."""
+    return card.get('layout') == 'stereo' and not card.get('room_file')
+
+
+class Ears:
+    """What becomes of an album with more speakers than two in a stereo room: folded down, or rendered for
+    headphones with one of the FILTERS. Remembered here, and said to the card's sender in a file, as the level
+    is; the sender starts anew when the file says another (docs/headphones.md). A Mac does the same by starting
+    the sender itself: mac/ravenna_control.py."""
+
+    def __init__(self, remember, tx):
+        self.remember, self.tx = remember, tx
+        self.lock = threading.Lock()
+        self.said = {}
+        self.asked, self.able = None, False         # which sender was asked, by its file, and what it said
+        try:
+            with open(remember, encoding='utf-8') as f:
+                kept = json.load(f)
+            self.said = {str(k): v for k, v in kept.items() if v in FILTERS}
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def of(self, card):
+        return self.said.get(card, '')
+
+    def renders(self):
+        """Whether the sender renders for headphones and takes the choice from the file: its help says both.
+        It is asked again when another has been installed."""
+        try:
+            at = os.stat(self.tx)
+            now = (at.st_ino, at.st_mtime_ns, at.st_size)
+        except (OSError, TypeError):
+            now = None
+        with self.lock:
+            if now is None:
+                self.asked, self.able = None, False
+            elif now != self.asked:
+                said = help_of(self.tx)
+                self.asked, self.able = now, bool(BUILT_FOR_EARS.search(said)) and '--headphones-file' in said
+            return self.able
+
+    def can(self):
+        return self.renders() and os.access(LEVEL_DIR, os.W_OK)
+
+    def tell(self, cards):
+        """Write what each sender is to read, where the file does not say so yet: the filters, or nothing for
+        folded down, which is also what no file means. `cards` are those of sound_cards()."""
+        with self.lock:
+            for c in cards:
+                path = os.path.join(LEVEL_DIR, 'headphones-' + c['name'])
+                want = self.said.get(c['name'], '') if for_ears(c) else ''
+                text = want + '\n' if want else ''
+                try:
+                    with open(path, encoding='utf-8', errors='replace') as f:
+                        there = f.read()
+                except OSError:
+                    there = ''
+                if there == text:
+                    continue
+                try:
+                    with open(path + '.new', 'w', encoding='utf-8') as f:
+                        f.write(text)
+                    os.chmod(path + '.new', 0o644)
+                    os.replace(path + '.new', path)
+                except OSError:
+                    pass
+
+    def set(self, card, filters, cards):
+        with self.lock:
+            if filters:
+                self.said[card] = filters
+            else:
+                self.said.pop(card, None)
+            try:
+                os.makedirs(os.path.dirname(self.remember), exist_ok=True)
+                with open(self.remember, 'w', encoding='utf-8') as f:
+                    json.dump(self.said, f)
+            except OSError:
+                pass
+        self.tell(cards)
+
+
+def set_headphones(ears, player, cards, name, filters):
+    """What the page asks with a room's choice for headphones: '' for folded down, or the filters. Returns ''
+    or why not. As /api/mac/headphones of mac/ravenna_control.py, and in its words."""
+    card = next((c for c in cards if c['name'] == name), None) if isinstance(name, str) else None
+    if not card:
+        return 'which room?'
+    if filters != '' and filters not in FILTERS:
+        return 'folded down, or for headphones with direct, ambient or reverberant filters'
+    if filters and card['layout'] != 'stereo':
+        return 'headphones are a stereo room, and %s is %s' % (name, card['layout'] or 'without a sender')
+    if filters and card.get('room_file'):
+        return 'the sender of %s has a room file of its own, which says what becomes of an album' % name
+    if filters and not ears.renders():
+        return 'the ravenna-tx of this machine was built without the renderer for headphones, or is one from ' \
+               'before it took this from the page; see docs/headphones.md'
+    if not os.access(LEVEL_DIR, os.W_OK):
+        return 'this is said to the sender in %s, which this player cannot write' % LEVEL_DIR
+    if filters != ears.of(name):
+        # The room's sender starts anew with it, so what the page plays there stops; it is paused instead.
+        if not player.device and player.card == name and player.state == 'playing':
+            player.pause()
+        ears.set(name, filters, cards)
+    return ''
+
+
 class Player:
     """The queue, and the one ravenna-play that plays from it."""
 
@@ -1455,6 +1583,8 @@ class Handler(BaseHTTPRequestHandler):
         out['scanning'] = self.server.library.indexing
         levels = self.server.levels
         levels.tell([c['name'] for c in out['cards']])
+        if getattr(self.server, 'ears', None):
+            self.server.ears.tell(out['cards'])
         out['level'] = {'db': levels.of(out['card']), 'can': bool(out['card']) and levels.can()}
         out['buffer'] = buffer_of(out['card'], self.server.endpoints.now()) if out['card'] else {'ms': None, 'can': False}
         if out['cards']:
@@ -1498,10 +1628,19 @@ class Handler(BaseHTTPRequestHandler):
             have = q.get('have', [''])[0]
             self.answer(200, self.state(int(have) if have.isdigit() else -1))
         elif url.path == '/api/rooms':
-            heard = self.server.endpoints.now()
-            shown = add_health(rooms(sound_cards(), heard), heard, self.server.endpoints.gone())
+            heard, cards = self.server.endpoints.now(), sound_cards()
+            shown = add_health(rooms(cards, heard), heard, self.server.endpoints.gone())
             shown['why'] = self.server.endpoints.why
             shown['can_make'] = os.path.exists(HELPER)
+            # Whether a stereo room can be one for headphones, with which filters, and what each is now;
+            # None for a room that cannot. On a Mac its own page has this: mac/ravenna_control.py.
+            ears = getattr(self.server, 'ears', None)
+            shown['renders'], shown['filters'] = bool(ears and ears.can()), list(FILTERS)
+            for r in shown['rooms']:
+                r['headphones'] = None
+            for c, r in zip(cards, shown['rooms']):
+                if shown['renders'] and for_ears(c):
+                    r['headphones'] = ears.of(c['name'])
             self.answer(200, shown)
         elif url.path == '/api/browse':
             shown = library.browse(path)
@@ -1603,6 +1742,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.refuse(409, 'the level is said to the sender in %s, which this player cannot write' % LEVEL_DIR)
                     return
                 self.server.levels.set(card, db, [c['name'] for c in sound_cards()])
+            elif what == '/api/headphones' and getattr(self.server, 'ears', None):
+                why = set_headphones(self.server.ears, player, sound_cards(), ask.get('name'), ask.get('filters'))
+                if why:
+                    self.refuse(409, why)
+                    return
             elif what == '/api/buffer':
                 ms = ask['ms']
                 card = str(ask['room']) if 'room' in ask else player.says(-1)['card']
@@ -1778,6 +1922,9 @@ def main():
     ap.add_argument('--name', action='append', default=[], metavar='NAME',
                     help='another name that browsers reach this machine by')
     ap.add_argument('--play', metavar='PROGRAM', help='ravenna-play, if it is not found by itself')
+    ap.add_argument('--tx', metavar='PROGRAM',
+                    help='the ravenna-tx that sends the cards, which is asked whether it renders for headphones '
+                         '(default: %s, or the one beside ravenna-play)' % TX)
     ap.add_argument('--cache', metavar='FILE', help='where to keep what the files were found to be')
     ap.add_argument('--upnp', choices=('on', 'off'), default='off',
                     help='on: each room is a UPnP renderer, so that apps on the network can play to it; whoever '
@@ -1806,6 +1953,10 @@ def main():
     player = Player(os.path.realpath(play), a.device, a.card, os.path.join(os.path.dirname(cache), 'card'))
     levels = Levels(os.path.join(os.path.dirname(cache), 'levels'))
     levels.tell([c['name'] for c in sound_cards()])
+    tx = a.tx or next((p for p in (TX, os.path.join(os.path.dirname(os.path.realpath(play)), 'ravenna-tx'))
+                       if os.access(p, os.X_OK)), None)
+    ears = Ears(os.path.join(os.path.dirname(cache), 'headphones'), tx)
+    ears.tell(sound_cards())
     try:
         server = Server((a.bind, a.port), Handler)
     except OSError as e:
@@ -1818,7 +1969,7 @@ def main():
     except OSError:
         pass
     server.endpoints = Endpoints()
-    server.levels = levels
+    server.levels, server.ears = levels, ears
     if server.endpoints.why:
         print('ravenna-player: the receivers of the network cannot be listed: ' + server.endpoints.why, file=sys.stderr)
     host = socket.gethostname().lower()

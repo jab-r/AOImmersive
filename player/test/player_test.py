@@ -327,6 +327,80 @@ def main():
           told('den') == '0\n' and told('attic') == '' and lv.of('den') == 0.0 and lv.of('attic') is None)
     again = rp.Levels(os.path.join(tmp, 'keep', 'levels'))
     check('which is remembered', again.of('den') == 0.0 and again.of('attic') is None and again.of('new') == 3.0)
+    # A stereo room for headphones: said to the card's sender in a file too, where the sender takes it from one.
+    tx = os.path.join(tmp, 'ravenna-tx')
+
+    def sender(*says):
+        """In place of the sender that is installed: what its help says."""
+        with open(tx + '.new', 'w') as f:
+            f.write('#!/bin/sh\n' + ''.join('echo "%s"\n' % line for line in says))
+        os.chmod(tx + '.new', 0o755)
+        os.replace(tx + '.new', tx)
+
+    def chosen(card):
+        try:
+            with open(os.path.join(rp.LEVEL_DIR, 'headphones-' + card)) as f:
+                return f.read()
+        except OSError:
+            return None
+    check('no sender, no headphones', not rp.renders(tx) and not rp.Ears(os.path.join(tmp, 'keep', 'none'), tx).can()
+          and not rp.Ears(os.path.join(tmp, 'keep', 'none'), None).can())
+    sender('  --level-file FILE  a file', 'Built in: room correction yes, headphones yes')
+    ears = rp.Ears(os.path.join(tmp, 'keep', 'headphones'), tx)
+    check('a sender that renders and does not take the choice from a file is not offered it', rp.renders(tx) and not ears.can())
+    sender('  --headphones-file FILE  a file', 'Built in: room correction yes, headphones no')
+    check('nor one that was built without the renderer', not rp.renders(tx) and not ears.can())
+    sender('  --headphones-file FILE  a file with the filters', 'Built in: room correction no, headphones yes')
+    check('one that does both is, once it is installed', rp.renders(tx) and ears.can() and ears.renders())
+    house = [{'name': 'den', 'layout': 'stereo', 'group': '239.69.1.10'}, {'name': 'attic', 'layout': '7.1.4', 'group': '239.69.2.10'},
+             {'name': 'study', 'layout': 'stereo', 'group': '239.69.3.10', 'room_file': True}]
+    check('a stereo room whose sender has no room file of its own can be one for headphones',
+          [rp.for_ears(c) for c in house] == [True, False, False])
+    ears.tell(house)
+    check('nothing is written for a room that is folded down', [chosen(c['name']) for c in house] == [None, None, None])
+
+    class Plays:
+        device, card, state, paused = None, 'den', 'playing', 0
+
+        def pause(self):
+            self.state, self.paused = 'paused', self.paused + 1
+    plays = Plays()
+    check('refused: a room that is not here, filters that there are not, a room of more speakers, one with a room file',
+          rp.set_headphones(ears, plays, house, 'cellar', 'ambient') == 'which room?'
+          and rp.set_headphones(ears, plays, house, None, 'ambient') == 'which room?'
+          and rp.set_headphones(ears, plays, house, 'den', 'loud').startswith('folded down, or for headphones')
+          and rp.set_headphones(ears, plays, house, 'den', None).startswith('folded down, or for headphones')
+          and rp.set_headphones(ears, plays, house, 'attic', 'ambient') == 'headphones are a stereo room, and attic is 7.1.4'
+          and 'room file of its own' in rp.set_headphones(ears, plays, house, 'study', 'ambient')
+          and plays.paused == 0 and chosen('den') is None)
+    why = rp.set_headphones(ears, plays, house, 'den', 'ambient')
+    check('the choice is said to the room\'s sender, and the player is paused if it plays there',
+          why == '' and chosen('den') == 'ambient\n' and ears.of('den') == 'ambient' and plays.paused == 1
+          and os.stat(os.path.join(rp.LEVEL_DIR, 'headphones-den')).st_mode & 0o777 == 0o644, why)
+    plays.state = 'playing'
+    check('the same again changes nothing, and the player plays on',
+          rp.set_headphones(ears, plays, house, 'den', 'ambient') == '' and plays.paused == 1 and chosen('den') == 'ambient\n')
+    plays.card = 'attic'
+    check('other filters, while the player plays to another room',
+          rp.set_headphones(ears, plays, house, 'den', 'direct') == '' and plays.paused == 1 and chosen('den') == 'direct\n')
+    again = rp.Ears(os.path.join(tmp, 'keep', 'headphones'), tx)
+    os.remove(os.path.join(rp.LEVEL_DIR, 'headphones-den'))
+    with open(os.path.join(rp.LEVEL_DIR, 'headphones-attic'), 'w') as f:
+        f.write('ambient\n')
+    again.tell(house)
+    check('which is remembered and said again, as after a new start of the machine; a room of more speakers is told nothing',
+          again.of('den') == 'direct' and chosen('den') == 'direct\n' and chosen('attic') == '' and chosen('study') is None)
+    check('folded down again: the file is empty', rp.set_headphones(again, plays, house, 'den', '') == ''
+          and chosen('den') == '' and again.of('den') == '' and rp.Ears(os.path.join(tmp, 'keep', 'headphones'), tx).of('den') == '')
+    sender('Built in: room correction yes, headphones no')
+    check('a sender without the renderer, installed since, is asked again',
+          not again.renders() and 'built without the renderer' in rp.set_headphones(again, plays, house, 'den', 'ambient')
+          and rp.set_headphones(again, plays, house, 'den', '') == '')
+    sender('  --headphones-file FILE  a file with the filters', 'Built in: room correction no, headphones yes')
+    run, rp.LEVEL_DIR = rp.LEVEL_DIR, os.path.join(tmp, 'no-such')
+    check('and nothing is chosen where the player cannot write the sender\'s file',
+          again.renders() and not again.can() and 'cannot write' in rp.set_headphones(again, plays, house, 'den', 'ambient'))
+    rp.LEVEL_DIR = run
     check('the layouts are those of the sender', rp.LAYOUTS['7.1.6'][8:] == ['Ltf', 'Rtf', 'Ltm', 'Rtm', 'Ltr', 'Rtr']
           and rp.LAYOUTS['7.1.4'][8:] == ['Ltf', 'Rtf', 'Ltr', 'Rtr'] and len(rp.LAYOUTS['9.1.6']) == 16)
 
@@ -350,10 +424,10 @@ def main():
             c.close()
     threading.Thread(target=help_them, daemon=True).start()
     env = dict(os.environ, RAVENNA_PLAY_PACE='1', RAVENNA_DISCOVER_PORT=str(hear),
-               RAVENNA_ROOM_HELPER=os.path.join(tmp, 'rooms.sock'))
+               RAVENNA_ROOM_HELPER=os.path.join(tmp, 'rooms.sock'), RAVENNA_LEVEL_DIR=rp.LEVEL_DIR)
     server = subprocess.Popen([sys.executable, os.path.join(HERE, '../ravenna_player.py'), '--music', music,
                                '--device', 'file:FILE=%s,FORMAT=raw' % out, '--port', '0', '--bind', '127.0.0.1',
-                               '--cache', os.path.join(tmp, 'cache', 'player.json'), '--play', play],
+                               '--cache', os.path.join(tmp, 'cache', 'player.json'), '--play', play, '--tx', tx],
                               stdout=subprocess.PIPE, env=env)
     base = server.stdout.readline().decode().split()[1]
 
@@ -468,6 +542,12 @@ def main():
               post('receiver', {'id': 'none-such', 'room': 'den'})[0] == 404 and post('identify', {'id': 'none-such'})[0] == 404
               and post('receiver', {'room': 'den'})[0] == 400 and post('identify', {})[0] == 400)
         check('the rooms are listed with the receivers that are in none', get('/api/rooms')[1].get('new') is not None)
+        code, r = get('/api/rooms')
+        check('they say whether a stereo room can be one for headphones, and with which filters',
+              code == 200 and r['renders'] is True and r['filters'] == ['direct', 'ambient', 'reverberant']
+              and all(x['headphones'] is None for x in r['rooms'] if x.get('wanted')))
+        check('which is refused for a room that is not a card here', post('headphones', {'name': 'den', 'filters': 'ambient'})[0] == 409
+              and post('headphones', {})[0] == 409)
         check('no level without a card to set it for', post('level', {'db': 3})[0] == 400
               and post('level', {'db': 'loud'})[0] == 400 and get('/api/state')[1]['level']['can'] is False)
 

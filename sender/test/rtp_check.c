@@ -5,7 +5,9 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 /* rtp-check: receive ravenna-tx's streams on the same machine and check every
  * bit, every sequence number and the timing.
  *
- *   rtp-check gen FILE CHANNELS RATE SECONDS BITS     write a noise WAV
+ *   rtp-check gen FILE CHANNELS RATE SECONDS BITS [MASK]
+ *                                 write a noise WAV; with MASK, such as 0x2D63F
+ *                                 for 7.1.4, one that says which speakers it has
  *   rtp-check run IFACE GROUP CHANNELS RATE SECONDS PPM BITS|RAW [restarts-ok]
  *   rtp-check rec FILE CHANNELS FRAMES [restarts-ok]
  *
@@ -59,16 +61,22 @@ static void le(FILE *f, uint32_t v, int n)
     while (n--) { fputc((int)(v & 0xFF), f); v >>= 8; }
 }
 
-static int gen(char **a)
+static int gen(char **a, const char *speakers)
 {
     FILE *f = fopen(a[0], "wb");
     const uint32_t ch = (uint32_t)atoi(a[1]), rate = (uint32_t)atoi(a[2]);
     const uint32_t frames = (uint32_t)(atof(a[3]) * rate), b = (uint32_t)atoi(a[4]) / 8;
+    const uint32_t mask = speakers ? (uint32_t)strtoul(speakers, NULL, 0) : 0;
     if (!f) { perror(a[0]); return 1; }
     const uint32_t bytes = frames * ch * b;
-    fwrite("RIFF", 1, 4, f); le(f, 36 + bytes, 4); fwrite("WAVEfmt ", 1, 8, f);
-    le(f, 16, 4); le(f, 1, 2); le(f, ch, 2); le(f, rate, 4); le(f, rate * ch * b, 4);
-    le(f, ch * b, 2); le(f, b * 8, 2); fwrite("data", 1, 4, f); le(f, bytes, 4);
+    fwrite("RIFF", 1, 4, f); le(f, (mask ? 60 : 36) + bytes, 4); fwrite("WAVEfmt ", 1, 8, f);
+    le(f, mask ? 40 : 16, 4); le(f, mask ? 0xFFFE : 1, 2); le(f, ch, 2); le(f, rate, 4); le(f, rate * ch * b, 4);
+    le(f, ch * b, 2); le(f, b * 8, 2);
+    if (mask) {     /* WAVE_FORMAT_EXTENSIBLE: the speakers, and that it is PCM */
+        le(f, 22, 2); le(f, b * 8, 2); le(f, mask, 4);
+        fwrite("\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71", 1, 16, f);
+    }
+    fwrite("data", 1, 4, f); le(f, bytes, 4);
     for (uint32_t i = 0; i < frames; i++)
         for (uint32_t c = 0; c < ch; c++) le(f, noise(c, i) >> (b == 2 ? 8 : 0), (int)b);
     return fclose(f) != 0;
@@ -282,7 +290,7 @@ static int run(char **a, int restarts_ok)
 
 int main(int argc, char **argv)
 {
-    if (argc == 7 && strcmp(argv[1], "gen") == 0) return gen(argv + 2);
+    if ((argc == 7 || argc == 8) && strcmp(argv[1], "gen") == 0) return gen(argv + 2, argc == 8 ? argv[7] : NULL);
     const int restarts_ok = argc > 2 && strcmp(argv[argc - 1], "restarts-ok") == 0;
     argc -= restarts_ok;
     if (argc == 9 && strcmp(argv[1], "run") == 0) return run(argv + 2, restarts_ok);
