@@ -97,6 +97,8 @@ ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
 IFACE_NAME = re.compile(r'[a-z]+[0-9]+$')
 LOG_LINES = 200
 GROUP = re.compile(r'\d+\.\d+\.\d+\.\d+:\d+$')
+# The filters that a stereo room can render albums of more speakers with, for headphones (docs/headphones.md).
+FILTERS = ('direct', 'ambient', 'reverberant')
 STATS = re.compile(r'packets=(\d+) late=(\d+) .*restarts=(\d+) underruns=(\d+) send_errors=(\d+)')
 
 
@@ -114,6 +116,15 @@ def interfaces():
         if m and name and IFACE_NAME.match(name):
             found.append({'name': name, 'address': m.group(1)})
     return found
+
+
+def renders(tx):
+    """Whether this ravenna-tx can render for headphones: the last line of its help says what it was built with."""
+    try:
+        out = subprocess.run([tx, '--help'], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(re.search(r'^Built in:.*\bheadphones yes\b', out, re.M))
 
 
 class Devices:
@@ -273,13 +284,14 @@ class Rooms:
 
     def __init__(self, tx, more, folder, devices):
         self.tx, self.more, self.folder, self.devices = tx, more, folder, devices
+        self.renders = renders(tx)
         self.lock = threading.Lock()         # of the settings
         self.making = threading.Lock()       # one change of the rooms at a time
         self.senders = {}
         self.player = None                   # the player, once there is one
         self.running, self.ended = threading.Lock(), False
         self.file = os.path.join(folder, 'control.json')
-        self.settings = {'iface': '', 'domain': 0, 'numbers': {}, 'music': [], 'sources': {}}
+        self.settings = {'iface': '', 'domain': 0, 'numbers': {}, 'music': [], 'sources': {}, 'headphones': {}}
         try:
             with open(self.file) as f:
                 kept = json.load(f)
@@ -290,6 +302,7 @@ class Rooms:
             self.settings['sources'] = {str(k): 'mac' for k, v in list(kept.get('sources', {}).items())[:1] if v == 'mac'}
             self.settings['music'] = [m for m in kept.get('music', []) if isinstance(m, str)][:MAX_FOLDERS]
             self.settings['numbers'] = {str(k): v for k, v in kept.get('numbers', {}).items() if type(v) is int and 1 <= v <= NUMBERS}
+            self.settings['headphones'] = {str(k): v for k, v in kept.get('headphones', {}).items() if v in FILTERS}
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         threading.Thread(target=self.keep_running, daemon=True).start()
@@ -333,10 +346,46 @@ class Rooms:
         with self.lock:
             n = self.number_of(name)
             s = self.settings
-            return [self.tx, '--iface', s['iface'], '--layout', layout, '--group', '239.69.%d.10' % (GROUPS_FROM + n),
+            args = [self.tx, '--iface', s['iface'], '--layout', layout, '--group', '239.69.%d.10' % (GROUPS_FROM + n),
                     '--domain', str(s['domain']), '--level-file', self.level_file(name), '--input', UID + name,
                     '--play-socket', self.socket_of(name),
-                    '--unicast-port', str(PORTS_FROM + n), '--card', name] + self.more
+                    '--unicast-port', str(PORTS_FROM + n), '--card', name]
+            filters = s['headphones'].get(name) if layout == 'stereo' and self.renders else None
+        # Another room file is another sender: look() starts the room's anew when this changes.
+        return args + (['--room', self.room_file(filters)] if filters else []) + self.more
+
+    def headphones(self, name):
+        """The filters with which a stereo room renders an album of more speakers for headphones; '' where it
+        folds them down to its two."""
+        with self.lock:
+            return self.settings['headphones'].get(name, '')
+
+    def set_headphones(self, name, filters):
+        with self.lock:
+            if filters:
+                self.settings['headphones'][name] = filters
+            else:
+                self.settings['headphones'].pop(name, None)
+            self.keep()
+
+    def room_file(self, filters):
+        """A room file for headphones with these filters, as sender/rooms/headphones.conf; written if it is not
+        there as it should be. The level is the page's, which the sender follows (level_file)."""
+        path = os.path.join(self.folder, 'headphones-%s.conf' % filters)
+        text = '# Written by ravenna-control; see docs/headphones.md.\nlayout: stereo\nbinaural: %s\n' % filters
+        try:
+            with open(path) as f:
+                if f.read() == text:
+                    return path
+        except OSError:
+            pass
+        try:
+            with open(path + '.new', 'w') as f:
+                f.write(text)
+            os.replace(path + '.new', path)
+        except OSError:
+            pass
+        return path
 
     def source(self, name):
         """What the room sends: 'library', only the files of the page; or 'mac', what the Mac's programs play to
@@ -429,6 +478,7 @@ class Rooms:
                 with self.lock:
                     self.settings['numbers'].pop(name, None)
                     self.settings['sources'].pop(name, None)
+                    self.settings['headphones'].pop(name, None)
                     self.keep()
             return why
 
@@ -457,7 +507,8 @@ class Rooms:
             sender = self.senders.get(name)
             said, log = sender.now() if sender else ({'state': 'stopped'}, [])
             out.append({'name': name, 'layout': layout, 'said': said, 'log': log, 'plays': output == UID + name,
-                        'source': self.source(name)})
+                        'source': self.source(name),
+                        'headphones': self.headphones(name) if layout == 'stereo' and self.renders else ''})
         return out
 
 
@@ -627,6 +678,8 @@ class Handler(P.Handler):
                           'receivers': [e['name'] or e['address'] for e in r['endpoints']]}
                          for r in shown if r.get('wanted')]
         out['layouts'] = list(LAYOUTS)
+        # Whether a stereo room can be one for headphones, and with which filters.
+        out['renders'], out['filters'] = made.renders, list(FILTERS)
         with made.lock:
             out['settings'] = {k: made.settings[k] for k in ('iface', 'domain')}
         out['installed'] = devices.rooms() is not None
@@ -728,6 +781,21 @@ class Handler(P.Handler):
                 return self.answer(200, self.mac_state())
             if not why:
                 return self.answer(200, {'card': card, 'source': made.source(card)})
+        elif path == '/api/mac/headphones':
+            filters, layouts = q.get('filters'), dict(devices.rooms() or [])
+            if not isinstance(name, str) or name not in layouts:
+                why = 'which room?'
+            elif filters != '' and filters not in FILTERS:
+                why = 'folded down, or for headphones with direct, ambient or reverberant filters'
+            elif filters and layouts[name] != 'stereo':
+                why = 'headphones are a stereo room, and %s is %s' % (name, layouts[name])
+            elif filters and not made.renders:
+                why = 'this ravenna-tx was built without the renderer for headphones; see docs/headphones.md'
+            elif filters != made.headphones(name):
+                # The room's sender starts anew with it, so what the page plays there stops; it is paused instead.
+                if self.server.player.card == name and self.server.player.state == 'playing':
+                    self.server.player.pause()
+                made.set_headphones(name, filters)
         elif path == '/api/mac/network':
             iface, domain = q.get('iface'), q.get('domain', 0)
             if iface not in [i['name'] for i in interfaces()]:

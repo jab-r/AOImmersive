@@ -177,6 +177,18 @@ function receiver_lines(r) {
     return out;
 }
 
+/* A stereo room is for speakers or for headphones: what becomes of an album with more speakers than two. */
+function ears_pick(r) {
+    if (r.layout !== "stereo" || !last.renders) return null;
+    const pick = el("select", { "aria-label": "Albums with more speakers than two, in " + r.name, style: "width:auto",
+                                title: "Changing this starts the room's sender anew, which takes some seconds." },
+        el("option", { value: "", text: "Surround albums: folded down" }),
+        ...last.filters.map(f => el("option", { value: f, text: "Surround albums: for headphones, " + f })));
+    pick.value = r.headphones;
+    pick.addEventListener("change", () => act("headphones", { name: r.name, filters: pick.value }));
+    return pick;
+}
+
 function room_card(r) {
     const [line, bad] = sender_line(r);
     return el("div", { class: "room" }, ...[
@@ -193,7 +205,10 @@ function room_card(r) {
         el("div", { class: bad ? "bad" : "dim", style: "margin-top:4px", text: line }),
         r.said.input ? el("div", { class: "dim", style: "font-size:13px", text: "Now: " + r.said.input }) : null,
         ...receiver_lines(r),
-        el("div", { class: "line" }, el("span", { style: "flex:1" }),
+        r.headphones ? el("div", { class: "dim", style: "font-size:13px",
+            text: "For headphones: an album with more speakers than two is rendered for two ears, with the " + r.headphones
+                + " filters; stereo is sent as it is." + (r.source === "mac" ? " This Mac's sound comes to the room as stereo." : "") }) : null,
+        el("div", { class: "line" }, ears_pick(r), el("span", { style: "flex:1" }),
             el("button", { class: "link", type: "button", text: "Remove room", onclick: () => { if (confirm("Remove the room " + r.name + "? Its sound device goes away.")) act("room/remove", { name: r.name }); } })),
     ].filter(Boolean));
 }

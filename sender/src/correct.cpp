@@ -6,6 +6,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #ifndef HAVE_CONVOLVER
 
+bool correct_built()
+{
+    return false;
+}
+
 std::unique_ptr<block_filter> correct_make(const room_config &, const std::vector<track> &,
                                            const std::vector<std::vector<mix_term>> &,
                                            const std::vector<std::string> &,
@@ -131,6 +136,11 @@ bool has_dop(const track &t)
 }
 
 }  // namespace
+
+bool correct_built()
+{
+    return true;
+}
 
 std::unique_ptr<block_filter> correct_make(const room_config &cfg, const std::vector<track> &tracks,
                                            const std::vector<std::vector<mix_term>> &rows,

@@ -6,6 +6,11 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #ifndef HAVE_OAR
 
+bool binaural_built()
+{
+    return false;
+}
+
 std::unique_ptr<block_filter> binaural_make(const room_config &, const std::vector<track> &,
                                             const std::vector<std::string> &, fold_level *,
                                             std::vector<std::string> &, std::string &err)
@@ -254,6 +259,11 @@ private:
 };
 
 }  // namespace
+
+bool binaural_built()
+{
+    return true;
+}
 
 std::unique_ptr<block_filter> binaural_make(const room_config &cfg, const std::vector<track> &tracks,
                                             const std::vector<std::string> &speakers, fold_level *level,

@@ -248,7 +248,11 @@ void usage(FILE *f, const tx_platform &pf)
         "  --lead-in S        silence sent first, so receivers are in sync before\n"
         "                     the audio starts (default 2)\n"
         "  --seconds S        stop after S seconds of audio\n"
-        "%s", pf.usage_line(), UNICAST_PORT, pf.options_help());
+        "%s"
+        "\n"
+        "Built in: room correction %s, headphones %s\n",
+        pf.usage_line(), UNICAST_PORT, pf.options_help(), correct_built() ? "yes" : "no",
+        binaural_built() ? "yes" : "no");
 }
 
 double parse_double(const char *opt, const char *s, double lo, double hi)
@@ -874,6 +878,10 @@ int tx_main(int argc, char **argv, tx_platform &pf)
     if (!o.room.empty()) {
         std::string err;
         if (!room_load(o.room, cfg_room, err)) tx_die(err);
+        /* Said now, and not when the first album of more than two channels comes. */
+        if (!cfg_room.binaural.empty() && !binaural_built())
+            tx_die(o.room + ": it asks for headphones (binaural), but this ravenna-tx was built without the "
+                   "Open Audio Renderer (see docs/headphones.md)");
         if (o.layout.empty()) o.layout = cfg_room.layout;
     }
     std::vector<std::string> room;
