@@ -40,8 +40,10 @@ Without the renderer everything else works, and a room file that asks for it is 
 Without Convolver (`CONVOLVER=`) there is no rendering for headphones either, whether the renderer is there or not.
 A Convolver from before it had the rendering (no `src/headphones.hpp`) is refused by the build, which says so.
 
-The renderer has its own licence, the BSD 3-Clause Clear License, and a patent licence beside it (`LICENSE` and `PATENTS` in its folder).
-Read both before giving a `ravenna-tx` that contains it to anyone else.
+The renderer is under the BSD 3-Clause Clear License, which allows it to be part of a GPL program: the Free Software Foundation lists that licence as compatible with version 3 of the GPL.
+So a `ravenna-tx` that contains it is passed on under the GPL like any other, with the renderer's copyright notice and disclaimer beside it (`LICENSE` in its folder), which its licence asks of a binary.
+That licence grants no patent rights of itself; those come from the Alliance's patent licence beside it (`PATENTS`), which is royalty-free and has conditions of its own.
+What the renderer's build fetches and links in has licences of its own: Abseil the Apache License 2.0 and Eigen mostly the MPL 2.0, both on that list as compatible with version 3 of the GPL, and PFFFT a BSD-style licence.
 
 ## Use
 
