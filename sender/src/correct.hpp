@@ -23,3 +23,6 @@ std::unique_ptr<block_filter> correct_make(const room_config &cfg, const std::ve
                                            const std::vector<std::vector<mix_term>> &rows,
                                            const std::vector<std::string> &room,
                                            std::vector<std::string> &notes, std::string &err);
+
+/* Whether this program was built with the filters. */
+bool correct_built();
