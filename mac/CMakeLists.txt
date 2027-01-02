@@ -36,31 +36,35 @@ target_compile_options(alac PRIVATE -w)
 target_compile_definitions(alac PRIVATE TARGET_RT_LITTLE_ENDIAN=1)
 target_link_libraries(txcore PRIVATE alac)
 
-# Room correction, if the Convolver project is checked out beside this one.
+# The processing of the sound, room correction and the rendering for
+# headphones, if the Convolver project is checked out beside this one.
+# -DCONVOLVER= builds without.
 set(CONVOLVER ${CMAKE_CURRENT_SOURCE_DIR}/../../Convolver CACHE PATH "Convolver checkout")
-if(EXISTS ${CONVOLVER}/src/convolver.cpp)
+# Convolver renders for headphones with the Open Audio Renderer, if that is
+# checked out beside this project as well and build.sh has had it built, by
+# its own build, into oar/ here. It is some sixty libraries. -DOAR= builds
+# without.
+set(OAR ${CMAKE_CURRENT_SOURCE_DIR}/../../oar CACHE PATH "Open Audio Renderer checkout")
+if(CONVOLVER AND EXISTS ${CONVOLVER}/src/convolver.cpp)
+    if(NOT EXISTS ${CONVOLVER}/src/headphones.cpp)
+        message(FATAL_ERROR "${CONVOLVER} is older than this sender needs, it has no src/headphones.cpp: "
+                            "update it, or build with CONVOLVER=")
+    endif()
     file(GLOB FIR_SRC ${CONVOLVER}/src/*.cpp)
     add_library(convolver STATIC ${FIR_SRC})
     target_include_directories(convolver PUBLIC ${CONVOLVER}/src)
     target_include_directories(convolver SYSTEM PRIVATE ${CONVOLVER}/third_party/pocketfft)
     target_compile_definitions(convolver INTERFACE HAVE_CONVOLVER)
     target_link_libraries(txcore PUBLIC convolver)
-endif()
-
-# Headphones, if the Open Audio Renderer is checked out beside this project
-# and build.sh has built it, by its own build, into oar/ here. It is some
-# sixty libraries. -DOAR= builds without.
-set(OAR ${CMAKE_CURRENT_SOURCE_DIR}/../../oar CACHE PATH "Open Audio Renderer checkout")
-set(OAR_LIBS "")
-if(OAR AND EXISTS ${OAR}/include/oar.h)
-    file(GLOB_RECURSE OAR_LIBS ${CMAKE_BINARY_DIR}/oar/*.a)
-endif()
-if(OAR_LIBS)
-    add_library(oar INTERFACE)
-    target_include_directories(oar SYSTEM INTERFACE ${OAR}/include)
-    target_compile_definitions(oar INTERFACE HAVE_OAR)
-    target_link_libraries(oar INTERFACE ${OAR_LIBS} "-framework CoreFoundation")
-    target_link_libraries(txcore PUBLIC oar)
+    set(OAR_LIBS "")
+    if(OAR AND EXISTS ${OAR}/include/oar.h)
+        file(GLOB_RECURSE OAR_LIBS ${CMAKE_BINARY_DIR}/oar/*.a)
+    endif()
+    if(OAR_LIBS)
+        target_include_directories(convolver SYSTEM PRIVATE ${OAR}/include)
+        target_compile_definitions(convolver PRIVATE HAVE_OAR)
+        target_link_libraries(convolver PUBLIC ${OAR_LIBS} "-framework CoreFoundation")
+    endif()
 endif()
 
 add_executable(ravenna-tx src/ravenna_tx.cpp src/coreaudio_input.cpp)

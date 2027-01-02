@@ -3,10 +3,12 @@
 Copyright (c) 2026 Jonathan Borden <jonathan@loxation.com>
 GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 */
-/* Headphones: the speakers of an album rendered for two ears by the Open
- * Audio Renderer (https://github.com/AOMediaCodec/oar), while the files are
- * read ahead. Built only where that project is found; without it
- * binaural_make() always fails, with the reason. */
+/* Headphones: the speakers of an album rendered for two ears while the files
+ * are read ahead. The rendering is the Convolver project's, which has the
+ * Open Audio Renderer (https://github.com/AOMediaCodec/oar) do it; what is
+ * here is the level and the samples that are sent. Built only where both
+ * projects are found; without them binaural_make() always fails, with the
+ * reason. */
 
 #include "mix.hpp"
 #include "player.hpp"
@@ -29,5 +31,7 @@ std::unique_ptr<block_filter> binaural_make(const room_config &cfg, const std::v
                                             const std::vector<std::string> &speakers, fold_level *level,
                                             std::vector<std::string> &notes, std::string &err);
 
-/* Whether this program was built with the renderer. */
+/* Whether this program was built with what renders, and if not, which
+ * project it lacks. */
 bool binaural_built();
+const char *binaural_lacks();

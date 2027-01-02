@@ -880,8 +880,8 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         if (!room_load(o.room, cfg_room, err)) tx_die(err);
         /* Said now, and not when the first album of more than two channels comes. */
         if (!cfg_room.binaural.empty() && !binaural_built())
-            tx_die(o.room + ": it asks for headphones (binaural), but this ravenna-tx was built without the "
-                   "Open Audio Renderer (see docs/headphones.md)");
+            tx_die(o.room + ": it asks for headphones (binaural), but this ravenna-tx was built without "
+                   + binaural_lacks() + " (see docs/headphones.md)");
         if (o.layout.empty()) o.layout = cfg_room.layout;
     }
     std::vector<std::string> room;

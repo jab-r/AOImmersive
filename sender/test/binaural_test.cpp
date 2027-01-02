@@ -50,8 +50,6 @@ static bool room_refused(const std::string &room_text, const char *says)
     return ok;
 }
 
-#ifdef HAVE_OAR
-
 static void le(std::string &s, uint32_t v, int bytes)
 {
     for (int i = 0; i < bytes; i++) s += (char)(v >> (8 * i) & 0xFF);
@@ -228,8 +226,6 @@ static double load(const std::string &room_text, const std::vector<std::string> 
     return took / ((double)(blocks * f->block()) / rate_hz);
 }
 
-#endif
-
 int main()
 {
     std::string name = (fs::temp_directory_path() / "binaural-test-XXXXXX").string();
@@ -246,16 +242,18 @@ int main()
     check("room correction with it is refused",
           room_refused("layout: stereo\nbinaural: direct\ncorrection: filters\n", "correction"));
 
-#ifndef HAVE_OAR
-    {
+    if (const char *lacks = binaural_lacks()) {
         std::vector<std::string> notes;
         track t{"album", {}};
         t.info.rate_hz = 48000;
         t.info.channels = 12;
         const auto f = binaural_make(c, {t}, layout_speakers("7.1.4"), nullptr, notes, err);
-        check("refused when built without the Open Audio Renderer", !f && err.find("built without") != std::string::npos);
+        check((std::string("refused when built without ") + lacks).c_str(),
+              !f && !binaural_built() && err.find(std::string("built without ") + lacks) != std::string::npos);
+        fs::remove_all(dir);
+        printf("binaural-test: %s\n", fails ? "FAIL" : "ALL PASS");
+        return fails != 0;
     }
-#else
     const std::string DIRECT = "layout: stereo\nbinaural: direct\n", AMBIENT = "layout: stereo\nbinaural: ambient\n";
     const size_t SLOT = 24000, BURST = 4800;
     const double QUIET = 8388608.0 / 10.0;      /* -20 dB */
@@ -402,7 +400,6 @@ int main()
     /* The figures are this machine's; only what could not be played at all fails. */
     if (l16 > 0.5 || l192 > 0.5) printf("  more than half a core: too much for this machine to be sure of\n");
     check("faster than the music plays", l12 < 1.0 && l16 < 1.0);
-#endif
 
     fs::remove_all(dir);
     printf("binaural-test: %s\n", fails ? "FAIL" : "ALL PASS");
