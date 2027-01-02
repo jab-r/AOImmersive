@@ -887,7 +887,7 @@ static int find_groups(struct asking *a)
                 snprintf(a->at, sizeof(a->at), "%.*s:%d", n, a->host, a->port);
             }
             a->host = a->at;
-            card_finder_close(&a->find);
+            card_finder_rest(&a->find);
             return 0;
         }
         /* A room whose sender is idle is passed over at first, see above: it is
@@ -976,7 +976,7 @@ static int has_moved(struct asking *a, uint64_t now_ns)
         a->check = a->same = 0;
         a->until_ns = 0;
         a->look_ns = now_ns + LOOK_EVERY_NS;
-        card_finder_close(&a->find);
+        card_finder_rest(&a->find);
     }
     return 0;
 }

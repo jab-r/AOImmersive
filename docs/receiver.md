@@ -664,6 +664,15 @@ The answer also says where the sender is, so neither its address, which can chan
   A sender that plays keeps its receivers: a second one that starts meanwhile is not heard until the first has been silent for those 5 s.
   At its start a receiver waits 1.5 s for a sender of its room that plays before it takes one that does not.
   It also goes to another sender of the room when its own no longer answers.
+- Every look asks from the same UDP port, for as long as the receiver runs.
+  Until 2027-01-01 each look had a port of its own, and a port is a new flow, at every machine that hears the question, for whatever keeps count of flows there.
+  On a Mac with a network content filter (Little Snitch, on the Mac measured) that stopped the music of a sender on it.
+  Three receivers on the network, each looking every 1.6 s, made 15.6 new flows a second on that Mac, 92 % of all that began there.
+  About every eleven seconds the filter was told of the idle ones being closed, one every 10 ms or so, and for the three quarters of a second that took, a send from that Mac through the filter took 7 to 20 ms where it takes microseconds.
+  The sender fell up to half a second behind each time and began again, the packets of a PTP grandmaster on the same Mac were as late, and the receiver's DAC ran out of audio.
+  Measured with timers around the sender's sends beside the filter's own log, three slow moments of three at a burst of closings; that the closings are the cause and not only at the same moment is not shown by that.
+  Not measured yet: the same Mac with every receiver of its network on this build.
+  A receiver older than this asks from a new port at every look, so each one left on a network keeps its part of this up.
 - With `--iface` it is the same: the receiver listens for the streams of the sender it found, goes on asking the network who plays to its room, and goes to another sender of it by the same rule, or when its own has not answered for 3 s.
 - A sender on Wi-Fi can have the room of a receiver with `--iface` too, although its streams do not get there: multicast seldom passes an access point.
   When the receiver's sender has had something to play for 3 s and not one packet has come, the receiver starts itself again as it would be without `--iface`, asks that sender for a copy of the streams and plays by the sender's clock, without PTP.
