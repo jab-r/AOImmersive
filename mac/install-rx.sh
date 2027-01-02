@@ -138,7 +138,14 @@ install -m 0755 "$built" "$BIN"
 agent "$OPTIONS" > "$AGENT"
 plutil -lint "$AGENT" >/dev/null || die "the launch agent came out wrong: $AGENT"
 : > "$LOG"        # a log of one installation; it is not cut short while that runs
-launchctl bootstrap "$me" "$AGENT" || die "the launch agent could not be started: $AGENT"
+# launchd can refuse the new agent right after the one before was sent away
+# ("Bootstrap failed: 5: Input/output error") and take it when asked again.
+n=0
+while ! err=$(launchctl bootstrap "$me" "$AGENT" 2>&1); do
+    n=$((n + 1))
+    [ "$n" -lt 10 ] || die "the launch agent could not be started: $AGENT: $err"
+    sleep 1
+done
 
 sleep 3
 if pgrep -x ravenna-rx >/dev/null; then
