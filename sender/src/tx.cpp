@@ -37,6 +37,7 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <csignal>
@@ -131,6 +132,44 @@ void follow_level(const std::string &path)
     }
 }
 
+/* What the web player's file says of a stereo room: the filters that an album
+ * with more speakers than two is rendered with for headphones (binaural.hpp),
+ * or "" for folding it down, which an empty or absent file says too. */
+std::string headphones_said(const std::string &path)
+{
+    char line[32] = "";
+    if (FILE *f = fopen(path.c_str(), "r")) {
+        if (!fgets(line, sizeof(line), f)) line[0] = '\0';
+        fclose(f);
+    }
+    std::string word(line);
+    while (!word.empty() && isspace((unsigned char)word.back())) word.pop_back();
+    return word == "direct" || word == "ambient" || word == "reverberant" ? word : "";
+}
+
+/* The choice is part of how this sender was set up, as a room file is. When
+ * the file says another, the sender ends and whatever runs it, its service
+ * for one, starts it anew with that: what a page that runs its senders itself
+ * does by starting one with another room file. Looked at four times a second,
+ * and believed at the second look, so that a file that is being replaced is
+ * not taken for an empty one. */
+void follow_headphones(const std::string &path, const std::string &chosen)
+{
+    std::string seen = chosen;
+    while (!g_stop.load()) {
+        usleep(250000);
+        const std::string now = headphones_said(path);
+        if (now != chosen && now == seen) {
+            printf("ravenna-tx: albums with more speakers than two are now to be %s%s (%s); ending, to be started anew\n",
+                   now.empty() ? "folded down" : "rendered for headphones, ", now.empty() ? "" : now.c_str(), path.c_str());
+            fflush(stdout);
+            on_signal(0);
+            return;
+        }
+        seen = now;
+    }
+}
+
 struct options {
     std::string iface;
     std::vector<std::string> paths;
@@ -150,6 +189,7 @@ struct options {
     int unicast_port = 0;    /* 0: off */
     std::string card;        /* that receivers find it by */
     std::string level_file;  /* where the headroom of a mix is said; see follow_level() */
+    std::string headphones_file;     /* where a stereo room's rendering for headphones is said; see follow_headphones() */
     double idle_stop_s = IDLE_STOP_S;    /* an input that nobody plays to is sent as silence for this long; 0: for good */
     std::string play_socket; /* where a player hands over files; see play_queue.hpp */
     bool redundant = false;
@@ -229,6 +269,13 @@ void usage(FILE *f, const tx_platform &pf)
         "                     of the automatic one, read as it changes; where a peak\n"
         "                     would clip, the level is turned down by as much\n"
         "                     (default with --input: " LEVEL_DIR "/level-CARD)\n"
+        "  --headphones-file FILE\n"
+        "                     a file with the filters, direct, ambient or reverberant,\n"
+        "                     that a stereo room renders an album of more speakers\n"
+        "                     with for headphones; empty or absent, it is folded down.\n"
+        "                     When the file says another, this sender ends, for its\n"
+        "                     service to start it anew\n"
+        "                     (default with --input: " LEVEL_DIR "/headphones-CARD)\n"
         "  --play-socket PATH a socket at which a player hands over sound files, which\n"
         "                     are sent in place of the input while there are any; see\n"
         "                     play_queue.hpp\n"
@@ -284,6 +331,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         {"unicast-port", required_argument, nullptr, 'U'},
         {"card", required_argument, nullptr, 'N'},
         {"level-file", required_argument, nullptr, 900},
+        {"headphones-file", required_argument, nullptr, 904},
         {"idle-stop", required_argument, nullptr, 910},
         {"play-socket", required_argument, nullptr, 901},
         {"redundant", no_argument, nullptr, 'd'},
@@ -325,6 +373,7 @@ options parse_args(int argc, char **argv, tx_platform &pf)
         case 'u': if (!o.unicast_port) o.unicast_port = UNICAST_PORT; break;
         case 'U': o.unicast_port = (int)tx_parse_int("--unicast-port", optarg, 1, 65535); break;
         case 900: o.level_file = optarg; break;
+        case 904: o.headphones_file = optarg; break;
         case 920: o.no_format = true; break;
         case 910: o.idle_stop_s = parse_double("--idle-stop", optarg, 0.0, 86400.0); break;
         case 901: o.play_socket = optarg; break;
@@ -897,6 +946,29 @@ int tx_main(int argc, char **argv, tx_platform &pf)
         if (!queue->ok()) tx_die("--play-socket " + err);
         input = queue.get();
     }
+    /* The web player's choice for a stereo room: as if the room file said
+     * binaural. It is not followed where it could not hold. */
+    if (o.headphones_file.empty() && !pf.card().empty())
+        o.headphones_file = std::string(LEVEL_DIR "/headphones-") + pf.card();
+    bool follows = false;
+    if (!o.headphones_file.empty()) {
+        const std::string said = headphones_said(o.headphones_file);
+        const std::string why =
+            !cfg_room.binaural.empty() ? "the room file says binaural itself"
+            : !cfg_room.correction.empty() ? "the room file corrects a room of speakers"
+            : !(room.empty() ? input != nullptr : room == layout_speakers("stereo")) ? "headphones are a stereo room"
+            : !binaural_built() ? std::string("this ravenna-tx was built without ") + binaural_lacks()
+            : "";
+        follows = why.empty();
+        if (follows) cfg_room.binaural = said;
+        if (follows && !said.empty())
+            printf("ravenna-tx: albums with more speakers than two are rendered for headphones, %s (%s)\n",
+                   said.c_str(), o.headphones_file.c_str());
+        else if (!said.empty())
+            printf("ravenna-tx: %s says %s, for headphones, but %s; it is not followed\n",
+                   o.headphones_file.c_str(), said.c_str(), why.c_str());
+        fflush(stdout);
+    }
     std::vector<part> parts;
     auto now = std::make_unique<playing>();
     now->idle_stop_s = o.idle_stop_s;
@@ -976,6 +1048,7 @@ int tx_main(int argc, char **argv, tx_platform &pf)
 
     if (o.level_file.empty() && !pf.card().empty()) o.level_file = std::string(LEVEL_DIR "/level-") + pf.card();
     if (!o.level_file.empty()) std::thread(follow_level, o.level_file).detach();
+    if (follows) std::thread(follow_headphones, o.headphones_file, cfg_room.binaural).detach();
 
     const std::string card = o.card.empty() ? pf.card() : o.card;
     if (o.name.empty()) o.name = card.empty() ? "AOImmersive" : "AOImmersive " + card;
