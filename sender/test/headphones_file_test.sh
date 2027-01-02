@@ -41,9 +41,13 @@ say() {
     mv "$tmp/said.new" "$tmp/said"
 }
 
+# Always started with &: the shell that runs it becomes the sender, so that $!
+# is the sender itself and it can be stopped.
 sender() {
-    TEST_PPM="$ppm" LD_PRELOAD="$build/clock-shim.so" \
-        "$build/ravenna-tx" --iface "$iface" --ptp-clock /dev/null \
+    TEST_PPM="$ppm"
+    LD_PRELOAD="$build/clock-shim.so"
+    export TEST_PPM LD_PRELOAD
+    exec "$build/ravenna-tx" --iface "$iface" --ptp-clock /dev/null \
         --group "$group" --ttl 0 --no-announce --loopback --headphones-file "$tmp/said" "$@"
 }
 
@@ -155,6 +159,26 @@ for how in "--layout 5.1|headphones are a stereo room" "--room $tmp/own.conf|the
     wait "$tx" 2>/dev/null || true
     tx=
 done
+
+# A sender of an input that is given no layout is a stereo room too, as a sound
+# card's is: it has to start with the choice, and stay. The input here is a
+# play socket, which needs no sound card.
+say 'ambient
+'
+sender --play-socket "$tmp/play.sock" > "$tmp/tx.log" 2>&1 &
+tx=$!
+if ended 2; then
+    cat "$tmp/tx.log"
+    bad "an input and no --layout: the sender ended"
+elif grep -q "rendered for headphones, ambient ($tmp/said)" "$tmp/tx.log"; then
+    ok "an input and no --layout: it starts, for headphones"
+else
+    cat "$tmp/tx.log"
+    bad "an input and no --layout: the sender does not say that it renders"
+fi
+kill "$tx" 2>/dev/null || true
+wait "$tx" 2>/dev/null || true
+tx=
 
 [ "$rc" = 0 ] && echo "headphones-file-test: ALL PASS"
 exit "$rc"
