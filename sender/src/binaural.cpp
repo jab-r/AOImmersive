@@ -55,6 +55,15 @@ namespace {
 /* Just under full scale, so that the dither cannot take a peak over it. */
 constexpr double FULL = 8388606.0 / 8388608.0;
 
+/* The level that an album is wanted at, as a factor: the room file's, or in
+ * its place what a level file says now (follow_level() in tx.cpp). */
+double level_wanted(double of_room, const fold_level *level)
+{
+    if (!level) return of_room;
+    const double said = level->headroom_db.load(std::memory_order_relaxed);
+    return std::isnan(said) ? of_room : std::pow(10.0, -std::max(0.0, said) / 20.0);
+}
+
 /* What Convolver's renderer gives for the album's channels, at the level of
  * the room, as the L24 that is sent. */
 class binaural : public block_filter {
@@ -88,11 +97,7 @@ public:
 
         double peak = 0.0;
         for (const float x : ears_) peak = std::max(peak, (double)std::fabs(x));
-        double want = want_;
-        if (level_) {
-            const double said = level_->headroom_db.load(std::memory_order_relaxed);
-            if (!std::isnan(said)) want = std::pow(10.0, -std::max(0.0, said) / 20.0);
-        }
+        const double want = level_wanted(want_, level_);
         if (!started_) gain_ = want;       /* what was said before the music began */
         started_ = true;
         /* A pause between two albums: the next one starts afresh. */
@@ -194,10 +199,11 @@ std::unique_ptr<block_filter> binaural_make(const room_config &cfg, const std::v
      * moment to moment. Here the level only ever goes down for a peak, and
      * says so. */
     const double want = cfg.auto_headroom ? 1.0 : std::pow(10.0, -cfg.headroom_db / 20.0);
+    /* Said as the album will start: at the level of a level file, if one is followed. */
     char line[200];
     snprintf(line, sizeof(line), "headphones: the Open Audio Renderer, %s filters of %.0f ms, %+.1f dB and down "
              "where a peak would clip", cfg.binaural.c_str(), 1e3 * (double)(ears->tail() + 1) / info.rate_hz,
-             20.0 * std::log10(want));
+             20.0 * std::log10(level_wanted(want, level)));
     notes.push_back(line);
     std::string names = "the album's speakers are:";
     for (const auto &s : speakers) names += " " + s;

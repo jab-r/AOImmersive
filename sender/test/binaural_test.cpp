@@ -333,6 +333,8 @@ int main()
     said.headroom_db.store(12.0);
     result told = play(DIRECT, {a}, {}, &said);
     check("the level that a level file says is the same as the room file's", differ(r, told, 0, N + tail) == 0.0);
+    check("and it is the level that is said at the start", !told.notes.empty()
+          && told.notes[0].find("-12.0 dB and down") != std::string::npos);
 
     /* Every speaker with the same loud sound: far more than the ears can take. */
     const auto one = noise(48000, 8388607.0 / 2);
