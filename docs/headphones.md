@@ -11,10 +11,10 @@ The rendering is done by the [Open Audio Renderer](https://github.com/AOMediaCod
 It turns the speakers into third-order Ambisonics and that into two ears, with filters of its own.
 It comes to `ravenna-tx` through the [Convolver](https://github.com/jab-r/Convolver) project, which holds the processing of the sound for this one: Convolver tells the renderer which speakers an album has, and `ravenna-tx` sets the level and sends the two ears.
 
-**Status: works on a Mac and on Linux, by the checks below, and has been heard on the Mac.**
+**Status: works on a Mac and on Linux, by the checks below, and has been heard from a sender of each.**
 The rendering moved into Convolver after those checks, on 2027-01-01: since then it has been built and checked on the Mac only, where what is sent is byte for byte what it was before.
 Linux was checked in a container on a Mac and, on 2027-01-01, on a Linux machine of its own (x86-64, Ubuntu 24.04, GCC 13.3, kernel 6.8): `make -C sender check` with the optional parts and without them, and the stream test with `HEADPHONES=ambient` on its wired interface (60,340 packets, no wrong sample, turned down by 18.8 dB for a peak).
-Nothing has played through a DAC there.
+An album has been played through it from that Linux machine's page to headphones, once; see "Measured".
 
 A renderer that works from the objects of an Atmos mix is the better source where there is one, since the sender only ever gets the channels that a decoder has made.
 Set that renderer to two channels and play to a stereo room with no `binaural` line; the streams carry it bit for bit.
@@ -76,7 +76,16 @@ sender/build/ravenna-tx --iface eth0 --room sender/rooms/headphones.conf "/path/
   The last line of `ravenna-tx --help` says whether it has it.
 
 On a Mac the page writes that room file for a stereo room, at a choice under the room's name; see "Headphones" in [`mac-sender.md`](mac-sender.md).
-On Linux it is named to the room's sender by hand: `--room FILE` in `TX_OPTIONS` of the card's settings file, as in [`linux-sender.md`](linux-sender.md).
+On Linux the web player's page has the same choice for a stereo room, under the room's name in **Rooms**; see "Surround albums" in [`player.md`](player.md).
+There the senders are services that the page does not start, so the page says its choice to the room's sender in a file, and the sender does the rest:
+
+- `--headphones-file FILE` names the file; for a sender of a sound card it is `/run/aoimmersive/headphones-CARD` without being named.
+- The file holds `direct`, `ambient` or `reverberant`, and then a stereo room is as if its room file said `binaural`; empty, absent, or with anything else in it, albums are folded down.
+- When the file says another choice, the sender says so and ends, and its service starts it anew with that, two seconds later.
+  A sender that is run by hand just ends.
+- The file is not followed, and the sender says so once, where the choice could not hold: a room that is not stereo, a room file that says `binaural` itself or corrects a room, or a `ravenna-tx` without the renderer.
+
+A room file by hand still does the same without the page: `--room FILE` in `TX_OPTIONS` of the card's settings file, as in [`linux-sender.md`](linux-sender.md).
 
 ### Which albums are rendered
 
@@ -107,11 +116,13 @@ That is the sender's rule for all that comes in at its input, for speakers as fo
 ### Live sound
 
 What a program plays into the sender's input (`--input`) is rendered as files are, so the input has to have more channels than two.
-**A program's sound has not been tried yet**, on either system.
+**A program's sound has been rendered once, on Linux**: the web player there played an album of 12 channels into a stereo room's sound card; see "Measured".
+On a Mac it has not been tried.
 Files that are handed over at the play socket (`--play-socket`), as the Mac's page hands over the library's, come in the same way and are rendered; that is checked, see "Measured".
 The Linux player plays its files into the room's sound card instead, so there they are a program's sound.
 
-- **Linux:** a sound card of `install-tx.sh` with a room file for headphones, and a program that plays 7.1.4 into it.
+- **Linux:** a sound card of `install-tx.sh` whose stereo room is set to headphones, on the player's page or with a room file, and a program that plays 7.1.4 into it.
+  The card has no names for the channels, so they are taken in the order of a WAV file with as many.
 - **Mac:** a loopback device with more channels, such as BlackHole 16ch set to 7.1.4 in Audio MIDI Setup, as `--input`.
   A room of the project's own virtual audio device has as many channels as the room has speakers, so a room for headphones gets stereo from the programs; a device with more channels than streams is not built yet.
 
@@ -197,11 +208,24 @@ The real page on that Mac offers the choice for its stereo rooms since it was st
 The choice was made there and an album heard through it: a 12-channel album to a stereo room set to `ambient`, played by that Mac's own receiver, with no restart of the sender (2027-01-01).
 The page does not say that an album is being rendered: the sender says which filters it has only when it starts, and the page keeps its last lines.
 
+The choice on the Linux player's page, on a Linux PC (x86-64, Ubuntu 24.04) with the sender and the player installed as services, 2027-01-01, once:
+
+- "For headphones, ambient" was picked under a stereo room on the page.
+  The room's sender said that albums were now to be rendered, ended without an error, and was started anew by its service two seconds later, saying that it renders with those filters.
+- The page's player then played an album of 12 channels, 7.1.4 at 48 kHz, into the room's sound card.
+  The sender took the channels as `L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltr Rtr` and rendered them: 27,951 packets to the end of what was played, none late, no underrun, no restart.
+- The room's receiver was one on a Mac on the same network, with headphones on its DAC.
+  It was sent the two streams a second after the sound began, and the owner heard the album through it.
+- `player_test.py` has what the page writes for the sender and when.
+  `sender/test/headphones_file_test.sh`, part of `make -C sender check-stream`, has what the sender does with it: the two streams of a 7.1.4 album against the renderer's and against the fold's, a sender that ends when the choice changes and not otherwise, and the cases where the file is not followed.
+  It passed on that PC, sent on its loopback interface.
+
+Not tried there: the other two filters, the way back to folded down, an album of 16 channels, another rate than 48 kHz, and whether the samples that arrived are the renderer's, which only the tests compare.
+
 ## Not built
 
 - **A sound device with more channels than its room has streams**, on a Mac, so that a program's surround sound could be rendered there.
   The page's choice for a stereo room renders the library's albums; a program's sound reaches such a room as stereo.
-- **The choice on the Linux player's page**; there the room file is given to the room's sender by hand.
 - **Filters of one's own**, such as a measured set of head-related impulse responses; the renderer's three sets are the choice.
 - **Head tracking**, which the renderer can do and the sender has nothing to feed.
 - **Atmos objects.**

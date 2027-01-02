@@ -97,8 +97,9 @@ ROOM_NAME = re.compile(r'[a-z][a-z0-9]{0,14}$')
 IFACE_NAME = re.compile(r'[a-z]+[0-9]+$')
 LOG_LINES = 200
 GROUP = re.compile(r'\d+\.\d+\.\d+\.\d+:\d+$')
-# The filters that a stereo room can render albums of more speakers with, for headphones (docs/headphones.md).
-FILTERS = ('direct', 'ambient', 'reverberant')
+# The filters that a stereo room can render albums of more speakers with, for headphones (docs/headphones.md),
+# and whether a ravenna-tx can: as in the player of Linux, whose page has the same choice.
+FILTERS, renders = P.FILTERS, P.renders
 STATS = re.compile(r'packets=(\d+) late=(\d+) .*restarts=(\d+) underruns=(\d+) send_errors=(\d+)')
 
 
@@ -116,15 +117,6 @@ def interfaces():
         if m and name and IFACE_NAME.match(name):
             found.append({'name': name, 'address': m.group(1)})
     return found
-
-
-def renders(tx):
-    """Whether this ravenna-tx can render for headphones: the last line of its help says what it was built with."""
-    try:
-        out = subprocess.run([tx, '--help'], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return bool(re.search(r'^Built in:.*\bheadphones yes\b', out, re.M))
 
 
 class Devices:
