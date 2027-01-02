@@ -59,11 +59,15 @@ else
     convolver=
 fi
 
-# Convolver renders for headphones with the Open Audio Renderer, if that is
-# checked out beside this project as well, or where OAR says; OAR= builds
-# without. The renderer has its own build, which Convolver's Makefile runs: it
-# needs cmake 3.28 and, the first time, the network for what it depends on.
-oar=${OAR-$root/../oar}
+# Convolver renders for headphones with the Open Audio Renderer, which is its
+# submodule third_party/oar, or another checkout of the renderer where OAR
+# says; OAR= builds without. The renderer has its own build, which Convolver's
+# Makefile runs: it needs cmake 3.28 and, the first time, the network for what
+# it depends on.
+oar=${OAR-$convolver/third_party/oar}
+if [ -n "$convolver" ] && [ -z "${OAR+set}" ] && [ ! -f "$oar/include/oar.h" ]; then
+    echo "build.sh: no renderer in $oar, so no headphones: git -C $convolver submodule update --init third_party/oar" >&2
+fi
 if [ -n "$convolver" ] && [ -n "$oar" ] && [ -f "$oar/include/oar.h" ]; then
     oar=$(cd "$oar" && pwd)
     CMAKE_GENERATOR=Ninja make -C "$convolver" OAR="$oar" OAR_DIR="$here/build/oar" renderer
