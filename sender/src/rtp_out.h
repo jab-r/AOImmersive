@@ -10,7 +10,10 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
  *
  * Every packet can be sent twice (SMPTE ST 2022-7): the copy has the same
  * RTP header and payload, and goes to another group, from another interface
- * if there is one. A receiver takes whichever arrives. */
+ * if there is one. A receiver takes whichever arrives.
+ *
+ * With a TTL of 0 the packets stay on this machine, for the programs on it
+ * that have joined the groups. */
 
 #include <netinet/in.h>
 #include <stdint.h>
@@ -21,6 +24,8 @@ extern "C" {
 
 #define RTP_OUT_MAX_CH      64
 #define RTP_OUT_MAX_FRAMES  384   /* 1 ms at 384 kHz; twice that is too big for a packet */
+#define RTP_OUT_HOME_GROUPS 16    /* that one socket is a member of (rtp_out.c); Linux allows it 20 */
+#define RTP_OUT_HOMES       (2 * ((RTP_OUT_MAX_CH + RTP_OUT_HOME_GROUPS - 1) / RTP_OUT_HOME_GROUPS))
 
 struct rtp_out {
     int                fd;
@@ -37,6 +42,8 @@ struct rtp_out {
     int                last_errno;    /* of the last failed send */
     uint64_t           copy_errors;   /* the same for the copies */
     int                copy_errno;
+    int                home[RTP_OUT_HOMES];   /* Linux, TTL 0: members of the groups, so that packets stay here */
+    int                homes;         /* how many of them are open */
 };
 
 struct rtp_out_cfg {

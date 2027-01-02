@@ -56,7 +56,7 @@ fi
 # /dev/null stands in for a PTP device: the shim answers for it.
 TEST_PPM="$ppm" LD_PRELOAD="$build/clock-shim.so" \
     "$build/ravenna-tx" --iface "$iface" --ptp-clock /dev/null \
-    --group "$group" --ttl 0 --loopback ${ROOM:+--room "$ROOM"} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 &
+    --group "$group" --ttl 0 --no-announce --loopback ${ROOM:+--room "$ROOM"} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 &
 tx=$!
 rc=0
 "$build/rtp-check" run "$iface" "$group" "$streams" "$rate" "$seconds" "$ppm" "$want" \

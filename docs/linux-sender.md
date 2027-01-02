@@ -328,6 +328,9 @@ make -C sender check-player         # the web player of player.md, with the soun
 `check-receiver` records what `ravenna-rx` hands to ALSA and compares it with the file.
 `check-phase` makes a network namespace and compares when receivers with different clocks and crystals are heard; the pauses of a virtual machine add several hundred microseconds to its figures, and can fail it.
 Both need an interface with an address (`eth0`, or the first argument of the script in `sender/test/`); their packets have TTL 0 and stay on the machine.
+Linux by itself sends a multicast packet with TTL 0 out of the interface whenever no program on the machine has joined its group, so `ravenna-tx` joins its own groups when it is given `--ttl 0`, and `check-stream` counts what the interface sends meanwhile.
+Until 2027-01-01 it did not join them, and these tests put their streams on the network for as long as no receiver of theirs had joined.
+The small packets by which the tests' receivers and senders find each other are not kept back by this: they leave the machine, a few a second, under names of their own.
 
 If the machine stalls, `ravenna-tx` sends what it owes at four times the stream's rate until it has caught up, which a receiver with a buffer longer than the stall does not notice.
 After a stall of more than half a second it restarts on the clock and carries on from the same place in the file; that leaves a hole of the stall and 50 ms.

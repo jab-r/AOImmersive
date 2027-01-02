@@ -44,6 +44,39 @@ static int open_socket(const struct rtp_out_cfg *cfg, struct in_addr if_addr)
     return fd;
 }
 
+#ifdef __linux__
+/* Linux looks at the TTL of a multicast packet only on the packet's way to a
+ * member of its group on this machine. With no such member, a packet with
+ * TTL 0 goes out of the interface like any other, and every machine on that
+ * network gets it; measured on Linux 6.8. (BSD and macOS drop it on the way
+ * out, member or not.) So, for TTL 0 to keep packets on this machine, be a
+ * member of every group on the interface they are sent from: on sockets that
+ * are bound to nothing and therefore get none of the packets.
+ * Returns 0, or -1 with errno set. */
+static int stay_home(struct rtp_out *o, const struct sockaddr_in *dst, struct in_addr if_addr)
+{
+    int n = 0;
+    for (int i = 0; i < o->channels; i++) {
+        if (!IN_MULTICAST(ntohl(dst[i].sin_addr.s_addr))) continue;
+        if (n++ % RTP_OUT_HOME_GROUPS == 0) {
+            if (o->homes == RTP_OUT_HOMES) {
+                errno = ENOBUFS;
+                return -1;
+            }
+            const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+            if (fd < 0) return -1;
+            o->home[o->homes++] = fd;
+        }
+        struct ip_mreq m;
+        memset(&m, 0, sizeof(m));
+        m.imr_multiaddr = dst[i].sin_addr;
+        m.imr_interface = if_addr;
+        if (setsockopt(o->home[o->homes - 1], IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof(m)) != 0) return -1;
+    }
+    return 0;
+}
+#endif
+
 int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg)
 {
     memset(o, 0, sizeof(*o));
@@ -77,6 +110,15 @@ int rtp_out_open(struct rtp_out *o, const struct rtp_out_cfg *cfg)
         o->dst2[i] = o->dst[i];
         o->dst2[i].sin_addr.s_addr = htonl(ntohl(cfg->first_group2.s_addr) + (uint32_t)i);
     }
+#ifdef __linux__
+    /* If the packets cannot be kept here, they are not sent: the caller asked for that. */
+    if (cfg->ttl == 0
+        && (stay_home(o, o->dst, cfg->if_addr) != 0
+            || (o->fd2 >= 0 && stay_home(o, o->dst2, o->fd2 != o->fd ? cfg->if_addr2 : cfg->if_addr) != 0))) {
+        rtp_out_close(o);
+        return -1;
+    }
+#endif
     if (getentropy(o->ssrc, (size_t)o->channels * sizeof(o->ssrc[0])) != 0
         || getentropy(&o->seq, sizeof(o->seq)) != 0) {
         rtp_out_close(o);
@@ -91,6 +133,7 @@ void rtp_out_close(struct rtp_out *o)
     if (o->fd2 >= 0 && o->fd2 != o->fd) close(o->fd2);
     if (o->fd >= 0) close(o->fd);
     o->fd = o->fd2 = -1;
+    while (o->homes > 0) close(o->home[--o->homes]);
     errno = e;
 }
 

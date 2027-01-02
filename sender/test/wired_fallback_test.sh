@@ -27,7 +27,7 @@ w.close()
 P
 
 send() {    # PORT GROUP [--loopback]
-    "$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 --ttl 0 --group "$2" --unicast-port "$1" \
+    "$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 --ttl 0 --no-announce --group "$2" --unicast-port "$1" \
         --card fallback-test ${3:-} --loop "$tmp/noise.wav" > "$tmp/tx$1.log" 2>&1 &
     pids="$pids $!"
     last=$!

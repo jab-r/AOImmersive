@@ -94,7 +94,7 @@ sleep 0.5
 [ "${FROM:-}" = find ] || [ -n "${ROOM:-}" ] && port=5119 || port=5198
 named=${FROM:-${ROOM:-}}
 "$tx/ravenna-tx" --iface "$iface" --ptp-clock system --payload-type 98 ${named:+--unicast-port $port --card find-test} \
-    --group 239.69.252.1 --ttl 0 --loopback ${REDUNDANT:+--redundant} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 || true
+    --group 239.69.252.1 --ttl 0 --no-announce --loopback ${REDUNDANT:+--redundant} "$tmp/noise.wav" > "$tmp/tx.log" 2>&1 || true
 sleep 1
 kill "$pid" "$ears"
 wait "$pid" "$ears" 2>/dev/null || true

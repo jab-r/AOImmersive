@@ -59,7 +59,7 @@ FAKE_DAC_OUT="$tmp/wifi" FAKE_DAC_PPM=40 LD_PRELOAD="$rx/fake-dac.so" \
     2> "$tmp/wifi.log" &
 pids="$pids $!"
 sleep 0.5
-"$tx" --iface aoi0 --ptp-clock system --group 239.69.253.1 --ttl 0 --loopback --unicast \
+"$tx" --iface aoi0 --ptp-clock system --group 239.69.253.1 --ttl 0 --no-announce --loopback --unicast \
     "$tmp/pulses.wav" > "$tmp/tx.log" 2>&1 || true
 sleep 1
 for p in $pids; do kill "$p" || true; wait "$p" || true; done

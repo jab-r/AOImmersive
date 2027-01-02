@@ -60,7 +60,7 @@ ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf:$tmp/asound.conf" \
     "$rx/ravenna-rx" --iface "$iface" --dac rec --group 239.69.251.1,239.69.251.2 \
     --sync none --link-offset-ms 200 --latency-us 400000 2> "$tmp/rx.log" &
 pids=$!
-"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --group 239.69.251.1 --ttl 0 --loopback \
+"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --group 239.69.251.1 --ttl 0 --no-announce --loopback \
     --layout stereo --input "$card" > "$tmp/tx.log" 2>&1 &
 pids="$! $pids"
 sleep 1

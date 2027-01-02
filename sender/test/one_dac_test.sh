@@ -40,7 +40,7 @@ run() {
     pid=$!
     sleep 0.5
     # shellcheck disable=SC2086  # options, split on purpose
-    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5199 \
+    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --no-announce --loopback --unicast-port 5199 \
         ${TX_OPTS:-} "$tmp/a.wav" > "$tmp/tx.log" 2>&1 || true
     sleep 1.5
     kill "$pid"
@@ -179,7 +179,7 @@ room() {
         pid2=$!
     fi
     sleep 0.5
-    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --no-announce --loopback --unicast-port 5119 \
         --card onedactest --lead-in 6 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 || true
     sleep 1.5
     kill "$pid" $pid2
