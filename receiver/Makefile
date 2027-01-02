@@ -59,6 +59,9 @@ $(BUILD)/conceal-test: test/conceal_test.c src/conceal.c src/conceal.h | $(BUILD
 $(BUILD)/watch-test: test/watch_test.c src/discover.c src/discover.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/watch_test.c src/discover.c -o $@ -pthread
 
+$(BUILD)/find-card-test: test/find_card_test.c src/find_card.c src/find_card.h src/discover.c src/discover.h src/unicast.c src/unicast.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) test/find_card_test.c src/find_card.c src/discover.c src/unicast.c -o $@ -pthread
+
 $(BUILD)/clock-test: test/clock_test.c $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/clock_test.c src/rx_clock.c src/unicast.c src/rtp.c -o $@ -lm
 
@@ -100,7 +103,7 @@ check-stream: $(BUILD)/ravenna-rx $(BUILD)/stream-tool
 $(BUILD)/dsd-passthru-bench: test/dsd_passthru_bench.c test/dsd_measure.h $(CORE) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) test/dsd_passthru_bench.c src/dsd_sync.c src/asrc.c -o $@ -lm
 
-check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/copies-test $(BUILD)/clock-test $(BUILD)/conceal-test $(BUILD)/watch-test \
+check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si5345-test $(BUILD)/join-test $(BUILD)/copies-test $(BUILD)/clock-test $(BUILD)/conceal-test $(BUILD)/watch-test $(BUILD)/find-card-test \
        $(BUILD)/dac-pos-test $(BUILD)/rate-find-test $(BUILD)/imxpll-test $(BUILD)/dop-test $(DAC_TEST)
 	$(BUILD)/rtp-ts-test
 	$(BUILD)/join-test
@@ -108,6 +111,7 @@ check: $(BUILD)/sync-bench $(BUILD)/rtp-ts-test $(BUILD)/dsd-bench $(BUILD)/si53
 	$(BUILD)/clock-test
 	$(BUILD)/conceal-test
 	$(BUILD)/watch-test
+	$(BUILD)/find-card-test
 	$(BUILD)/dac-pos-test
 	$(BUILD)/rate-find-test
 	$(BUILD)/dop-test

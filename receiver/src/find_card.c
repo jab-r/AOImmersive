@@ -59,8 +59,15 @@ static void note(struct card_finder *f, const char *name)
 int card_find(struct card_finder *f, uint64_t now_ns, struct unicast_card *c, int *port)
 {
     if (now_ns >= f->next_ns) {
+        const int first = f->next_ns == 0;
         f->next_ns = now_ns + ASK_NS;
         if (f->fd < 0 && (f->fd = discover_socket()) < 0) return 0;
+        if (first) {
+            /* What came after the look before answered that one. */
+            uint8_t late[UNICAST_MAX_CARD + 1];
+            while (recvfrom(f->fd, late, sizeof(late), MSG_DONTWAIT, NULL, NULL) >= 0) {}
+            f->since = f->seq + 1;
+        }
         if (f->host && now_ns >= f->resolve_ns) {
             if (resolve(f) != 0) return 0;
             f->resolve_ns = now_ns + RESOLVE_NS;
@@ -92,8 +99,9 @@ int card_find(struct card_finder *f, uint64_t now_ns, struct unicast_card *c, in
         const int p = ntohs(from.sin_port);
         if ((f->host && from.sin_addr.s_addr != f->addr.s_addr) || p < f->first || p >= f->first + f->ports)
             continue;
-        /* A slow answer to the question before is as good. */
-        if (unicast_get_card(msg, (size_t)n, c) != 0 || f->seq - c->seq > 8) continue;
+        /* A slow answer to the question before is as good, if it was of this look. */
+        if (unicast_get_card(msg, (size_t)n, c) != 0 || f->seq - c->seq > 8
+            || c->seq - f->since >= 0x80000000u) continue;
         if (!f->host) f->addr = from.sin_addr;
         note(f, c->name);
         *port = p;
@@ -105,6 +113,12 @@ int card_find(struct card_finder *f, uint64_t now_ns, struct unicast_card *c, in
 int card_is(const struct card_finder *f, const struct unicast_card *c)
 {
     return !f->card || strcasecmp(f->card, c->name) == 0;
+}
+
+void card_finder_rest(struct card_finder *f)
+{
+    f->seen[0] = 0;
+    f->next_ns = f->resolve_ns = 0;
 }
 
 void card_finder_close(struct card_finder *f)
