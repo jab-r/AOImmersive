@@ -173,6 +173,7 @@ check: $(TESTS) all
 
 # Real streams on this machine, every sample compared; no PTP needed.
 check-stream: $(BUILD)/ravenna-tx $(TOOLS)
+	test/ttl0_test.sh
 	test/linux_stream_test.sh
 ifneq ($(strip $(OAR)),)
 	HEADPHONES=ambient test/linux_stream_test.sh

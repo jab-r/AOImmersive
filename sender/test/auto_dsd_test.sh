@@ -51,7 +51,7 @@ play() {
         pid2=$!
     fi
     sleep 0.5
-    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --no-announce --loopback --unicast-port 5119 \
         --card autodsdtest --lead-in 6 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 || true
     sleep 1.5
     kill $pid $pid2 2>/dev/null || true
@@ -117,7 +117,7 @@ echo "One that starts again in DSD, while the sender still knows of it, is not t
 parts=iiidiii
 "$rx/dop-tool" gen "$tmp/a.wav" "$rate" "$parts"
 rm -f "$tmp"/raw.* "$tmp"/*.log
-"$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+"$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --no-announce --loopback --unicast-port 5119 \
     --card autodsdtest --lead-in 3 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 &
 txp=$!
 sleep 1
@@ -148,7 +148,7 @@ one_goes() {
     "$rx/ravenna-rx" --dac null --iface "$iface" --room autodsdtest 2> "$tmp/rx2.log" &
     pid2=$!
     sleep 0.5
-    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --loopback --unicast-port 5119 \
+    "$tx" --iface "$iface" --ptp-clock system --group 239.69.250.1 --ttl 0 --no-announce --loopback --unicast-port 5119 \
         --card autodsdtest --lead-in 6 "$tmp/a.wav" > "$tmp/tx.log" 2>&1 &
     txp=$!
     sleep 12

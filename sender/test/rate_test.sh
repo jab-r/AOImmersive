@@ -58,7 +58,7 @@ addr=$(ip -4 -o addr show dev "$iface" | awk '{ sub(/\/.*/, "", $4); print $4; e
 pid=$!
 sleep 0.5
 "$tx/ravenna-tx" --iface "$iface" --ptp-clock system ${FROM:+--unicast} \
-    --group 239.69.253.1 --ttl 0 --loopback "$tmp" > "$tmp/tx.log" 2>&1 || true
+    --group 239.69.253.1 --ttl 0 --no-announce --loopback "$tmp" > "$tmp/tx.log" 2>&1 || true
 sleep 1
 kill "$pid"
 wait "$pid" || true

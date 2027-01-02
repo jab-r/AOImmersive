@@ -30,7 +30,7 @@ trap cleanup EXIT INT TERM
 FAKE_DAC_OUT="$tmp/notes" FAKE_DAC_RAW="$tmp/raw" FAKE_DAC_DSD=3072000 LD_PRELOAD="$rx/fake-dac.so" \
     "$rx/ravenna-rx" --iface "$iface" --dac x --one-dac --group 239.69.249.1,239.69.249.2 2> "$tmp/rx.log" &
 pids=$!
-"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --group 239.69.249.1 --ttl 0 --loopback \
+"$tx/ravenna-tx" --iface "$iface" --ptp-clock system --group 239.69.249.1 --ttl 0 --no-announce --loopback \
     --layout stereo --input "$card" > "$tmp/tx.log" 2>&1 &
 pids="$! $pids"
 sleep 1
