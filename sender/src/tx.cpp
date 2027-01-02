@@ -961,6 +961,8 @@ int tx_main(int argc, char **argv, tx_platform &pf)
             : "";
         follows = why.empty();
         if (follows) cfg_room.binaural = said;
+        /* A card without --layout is a stereo room, which is asked of the room below. */
+        if (follows && room.empty()) room = layout_speakers("stereo");
         if (follows && !said.empty())
             printf("ravenna-tx: albums with more speakers than two are rendered for headphones, %s (%s)\n",
                    said.c_str(), o.headphones_file.c_str());
