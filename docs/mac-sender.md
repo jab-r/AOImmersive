@@ -170,6 +170,7 @@ Nothing is restarted for the change and PTP stays locked; receivers follow a cha
   What is played after that starts about two seconds later, after the lead-in, and none of it is left out.
   A room that receivers ask for and this Mac does not have is listed here as well, to be made with one click.
   Its source is chosen there as well.
+  A stereo room also says what becomes of an album with more speakers than two: **folded down**, by the rules of "Albums with more speakers than the room", or rendered **for headphones** with one of the renderer's three sets of filters; see "Headphones" below.
   A room is removed here, and its sound device with it.
 - **Folders of music**: added and removed by their path, in a browser on the Mac itself only, since any folder the Mac can read can be named.
   A folder that is not there, as on a share that is not mounted yet or has gone away, stays chosen and keeps its place; it is left out of **Music** meanwhile and is shown again within a few seconds of being back, without the page being started again.
@@ -243,6 +244,16 @@ The layout is stereo unless `--layout` or a room file says otherwise.
 ### Headphones
 
 A room file can ask for an album with more speakers than two to be rendered for headphones: see [`headphones.md`](headphones.md).
+
+On the page a stereo room has that choice under its name, at **This Mac**: "Surround albums: folded down", or "for headphones" with the `direct`, `ambient` or `reverberant` filters.
+It is offered only where `ravenna-tx` was built with the renderer, which the last line of `ravenna-tx --help` says.
+
+- The choice is kept, in `control.json`, and the room's sender is started anew with a room file that `ravenna-control` writes beside it, `headphones-ambient.conf` for one.
+  That takes as long as any start, some seconds and the wait for PTP, and music that the page was playing to the room is paused meanwhile: press play again.
+- It is for the **library**: an album of the music page with more speakers than two is rendered, and a stereo album is sent as it is.
+- **This Mac's sound** comes to a stereo room as two channels, because its sound device has the room's speakers, so a program's surround sound is not rendered; the program, or macOS, has made stereo of it before.
+  A device with more channels than the room has streams is not built; see "Live sound" in [`headphones.md`](headphones.md) for a loopback device in its place.
+- The headroom on the music page is where an album starts, and the level goes down from there where a peak would clip, as it does for a fold.
 
 ### Room correction
 

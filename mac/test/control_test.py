@@ -27,6 +27,11 @@ import upnp_test as U      # noqa: E402  an app's side of UPnP, and a media serv
 fails = 0
 
 TX = r'''#!/bin/sh
+if [ "$1" = --help ]; then
+    if [ -e "$(dirname "$0")/no-renderer" ]; then echo "Built in: room correction yes, headphones no"
+    else echo "Built in: room correction no, headphones yes"; fi
+    exit 0
+fi
 echo "$@" > "$(dirname "$0")/tx.args"
 echo "AOImmersive 01 L     239.69.100.10:5004"
 echo "AOImmersive desk 02 R 239.69.100.11:5004 and 239.69.101.11:5004  file channel 2"
@@ -307,7 +312,51 @@ def main():
             s = until(lambda s: (room(s, 'porch') or {}).get('said', {}).get('state') == 'quiet', 10)
             check('a sender that sends nothing until something plays is said to be idle',
                   room(s, 'porch')['said']['state'] == 'quiet' and room(s, 'porch')['said'].get('idle') is True)
+
+            # A stereo room for headphones (docs/headphones.md): its sender gets a room file that says so.
+            s = ask('/api/mac/state')[1]
+            check('a stereo room folds albums of more speakers down unless it is told otherwise, and the page can offer headphones',
+                  s.get('renders') is True and s.get('filters') == ['direct', 'ambient', 'reverberant']
+                  and room(s, 'porch')['headphones'] == '' and '--room' not in open(os.path.join(tmp, 'tx.args')).read().split())
+            code, s = ask('/api/mac/headphones', {'name': 'porch', 'filters': 'ambient'})
+            conf = os.path.join(kept, 'headphones-ambient.conf')
+
+            def porch_args():
+                a = open(os.path.join(tmp, 'tx.args')).read().split()
+                return a if '--card porch' in ' '.join(a) else []
+            until(lambda s: '--room' in porch_args(), 10)
+            a = porch_args()
+            check('for headphones: the room says so, and its sender is started anew with a room file',
+                  code == 200 and room(s, 'porch')['headphones'] == 'ambient' and a[a.index('--room') + 1:][:1] == [conf]
+                  and a[a.index('--layout') + 1] == 'stereo' and a[-2:] == ['--ttl', '1'], ' '.join(a))
+            check('which asks for those filters in a stereo room', os.path.exists(conf)
+                  and [ln for ln in open(conf).read().split('\n') if ln and not ln.startswith('#')] == ['layout: stereo', 'binaural: ambient'])
+            check('it is kept', json.load(open(os.path.join(kept, 'control.json'))).get('headphones') == {'porch': 'ambient'})
+            code, s = ask('/api/mac/headphones', {'name': 'porch', 'filters': 'direct'})
+            until(lambda s: os.path.join(kept, 'headphones-direct.conf') in porch_args(), 10)
+            check('other filters are another room file', code == 200 and room(s, 'porch')['headphones'] == 'direct'
+                  and os.path.join(kept, 'headphones-direct.conf') in porch_args(), ' '.join(porch_args()))
+            check('headphones are a stereo room, with filters that there are, in a room that there is',
+                  ask('/api/mac/headphones', {'name': 'den', 'filters': 'ambient'})[0] == 409
+                  and ask('/api/mac/headphones', {'name': 'porch', 'filters': 'loud'})[0] == 409
+                  and ask('/api/mac/headphones', {'name': 'nowhere', 'filters': 'ambient'})[0] == 409
+                  and ask('/api/mac/headphones', {'name': ['porch'], 'filters': 'ambient'})[0] == 409
+                  and room(ask('/api/mac/state')[1], 'den')['headphones'] == '')
+            ask('/api/card', {'name': 'porch'})
+            ask('/api/play', {})
+            until(lambda s: s['state'] == 'playing', path='/api/state')
+            code, s = ask('/api/mac/headphones', {'name': 'porch', 'filters': ''})
+            until(lambda s: porch_args() and '--room' not in porch_args(), 10)
+            check('folded down again: no room file, and what the page played there is paused while the sender starts anew',
+                  code == 200 and room(s, 'porch')['headphones'] == '' and '--room' not in porch_args()
+                  and ask('/api/state')[1]['state'] == 'paused'
+                  and 'headphones' in json.load(open(os.path.join(kept, 'control.json')))
+                  and json.load(open(os.path.join(kept, 'control.json')))['headphones'] == {}, ' '.join(porch_args()))
+            ask('/api/stop', {})
+            ask('/api/card', {'name': 'den'})
+            ask('/api/mac/headphones', {'name': 'porch', 'filters': 'reverberant'})
             ask('/api/mac/room/remove', {'name': 'porch'})
+            check('a room that is removed leaves no choice behind', json.load(open(os.path.join(kept, 'control.json')))['headphones'] == {})
 
             # Receivers that a page sets up (docs/player.md, "Setting receivers up from the page"): this Mac's page
             # is the player's, and its rooms have to say of them what that page asks.
@@ -430,8 +479,12 @@ def main():
     was['music'] = [late, album]
     with open(os.path.join(kept, 'control.json'), 'w') as f:
         json.dump(was, f)
+    open(os.path.join(tmp, 'no-renderer'), 'w').close()
     proc = start()
+    os.remove(os.path.join(tmp, 'no-renderer'))
     try:
+        check('a ravenna-tx that was built without the renderer: the page offers no headphones',
+              ask('/api/mac/state')[1].get('renders') is False)
         check('a folder that is not there when the page starts is not shown, and stays chosen',
               ask('/api/browse?path=')[1]['folders'] == [{'name': 'music', 'path': '1'}]
               and ask('/api/mac/state')[1]['music'] == [{'folder': late, 'there': False}, {'folder': album, 'there': True}])

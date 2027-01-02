@@ -11,7 +11,8 @@ The rendering is done by the [Open Audio Renderer](https://github.com/AOMediaCod
 It turns the speakers into third-order Ambisonics and that into two ears, with filters of its own.
 
 **Status: works on a Mac and on Linux, by the checks below. Nobody has judged the sound yet.**
-Linux was checked in a container on a Mac; it has not run on a Linux machine of its own or played through a DAC there.
+Linux was checked in a container on a Mac and, on 2027-01-01, on a Linux machine of its own (x86-64, Ubuntu 24.04, GCC 13.3, kernel 6.8): `make -C sender check` with the optional parts and without them, and the stream test with `HEADPHONES=ambient` on its wired interface (60,340 packets, no wrong sample, turned down by 18.8 dB for a peak).
+Nothing has played through a DAC there.
 
 A renderer that works from the objects of an Atmos mix is the better source where there is one, since the sender only ever gets the channels that a decoder has made.
 Set that renderer to two channels and play to a stereo room with no `binaural` line; the streams carry it bit for bit.
@@ -61,6 +62,11 @@ sender/build/ravenna-tx --iface eth0 --room sender/rooms/headphones.conf "/path/
   | `reverberant` | 8192 samples, 171 ms | with more of the room, for more sense of space |
 
 - `binaural` and `correction` in one room file are refused: headphones have no room to correct.
+- A `ravenna-tx` that was built without the renderer refuses such a room file when it starts.
+  The last line of `ravenna-tx --help` says whether it has it.
+
+On a Mac the page writes that room file for a stereo room, at a choice under the room's name; see "Headphones" in [`mac-sender.md`](mac-sender.md).
+On Linux it is named to the room's sender by hand: `--room FILE` in `TX_OPTIONS` of the card's settings file, as in [`linux-sender.md`](linux-sender.md).
 
 ### Which albums are rendered
 
@@ -85,10 +91,15 @@ A file that does not name its speakers is taken as the layout with as many chann
 That is how 7.1.6 and 9.1.6 files are read, since a WAV file has no names for the middle heights.
 `ravenna-tx` prints the speakers it takes the channels for.
 
+Handed over at the play socket, as the Mac's page hands its files over, a file of 4, 6, 8 or 12 channels that names no speakers is taken in the order of a WAV file instead, the rears before the sides, as the sound of a program is.
+That is the sender's rule for all that comes in at its input, for speakers as for headphones; a file that names its speakers is read the same either way.
+
 ### Live sound
 
 What a program plays into the sender's input (`--input`) is rendered as files are, so the input has to have more channels than two.
-**This has not been tried yet**, on either system: the checks below play files.
+**A program's sound has not been tried yet**, on either system.
+Files that are handed over at the play socket (`--play-socket`), as the Mac's page hands over the library's, come in the same way and are rendered; that is checked, see "Measured".
+The Linux player plays its files into the room's sound card instead, so there they are a program's sound.
 
 - **Linux:** a sound card of `install-tx.sh` with a room file for headphones, and a program that plays 7.1.4 into it.
 - **Mac:** a loopback device with more channels, such as BlackHole 16ch set to 7.1.4 in Audio MIDI Setup, as `--input`.
@@ -149,6 +160,7 @@ Processor time, of one core:
 | 9.1.6, `ambient`, 192 kHz | 7.5 % | 42.7 % |
 
 The container's processors are slower at this than the Mac's own: a program that only calls the renderer took three to six times as long there.
+On that Linux machine, a PC of 16 cores, `binaural-test` gave 1.7 % of one core for 7.1.4 direct at 48 kHz, 2.6 % for 9.1.6 ambient, and 12.9 % at 192 kHz.
 A small Linux board has not been measured; `make -C sender check` prints these figures for the machine it runs on.
 
 The streams themselves, in the container, with a pretend PTP clock (`HEADPHONES=ambient sender/test/linux_stream_test.sh`, part of `make -C sender check-stream`):
@@ -159,11 +171,26 @@ The streams themselves, in the container, with a pretend PTP clock (`HEADPHONES=
 | the same | `ambient` | 1,456,320 samples, none wrong or missing |
 | 12 channels at 96 kHz, 10 s | `ambient` | 1,952,640 samples, none wrong or missing |
 
-The same test on the Mac (`HEADPHONES=ambient mac/test/loopback_test.sh`) has not been run: on the day the Mac's stream test did not get past waiting for PTP, without headphones either.
+The same test on the Mac, with a test grandmaster (`HEADPHONES=ambient mac/test/loopback_test.sh`, and `DOMAIN=114` beside the grandmaster of the Mac's own rooms), the same day.
+
+| How the file came | Result |
+|---|---|
+| named to `ravenna-tx`, 16 channels, 30 s, `ambient` | 2,896,320 samples compared with what the renderer gives off line, none wrong or missing, no packet late, no restart; turned down by 18.8 dB for a peak |
+| handed over at the play socket by `ravenna-play`, as the page does it (`PLAYED=1`), 16 channels, 20 s, `ambient` | 4,779,744 samples with the silence that follows, none wrong or missing, no restart |
+| without headphones, for comparison: 16 channels, 30 s | 23,040,000 samples, none wrong or missing, no packet late, no restart |
+
+Earlier that day the same runs had the samples right and the timing wrong: restarts, and senders that did not settle on PTP at all.
+That was the Mac and not the renderer: its own receiver was holding up every send of the machine for most of a second in every eleven, see [`receiver.md`](receiver.md), "A room by its name"; the runs above are from after that was put right.
+
+The page's choice (`mac/test/control_test.py`, with stand-ins for the sender and the devices): a stereo room that is set to headphones gets its sender started anew with a room file for those filters, which is kept; other rooms and other filters are refused; a sender without the renderer is offered none.
+The real page on that Mac offers the choice for its stereo rooms since it was started with this build.
+Not done: the choice made there and an album heard through it.
 
 ## Not built
 
-- **A room for headphones in the Mac's control page**, whose sound device has the speakers of a layout while the room sends two streams.
+- **A sound device with more channels than its room has streams**, on a Mac, so that a program's surround sound could be rendered there.
+  The page's choice for a stereo room renders the library's albums; a program's sound reaches such a room as stereo.
+- **The choice on the Linux player's page**; there the room file is given to the room's sender by hand.
 - **Filters of one's own**, such as a measured set of head-related impulse responses; the renderer's three sets are the choice.
 - **Head tracking**, which the renderer can do and the sender has nothing to feed.
 - **Atmos objects.**
