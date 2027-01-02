@@ -22,6 +22,8 @@ make -C sender CONVOLVER=             # without room correction
 ```
 
 Without it everything else works, and a room file that asks for a correction is refused.
+Convolver holds the rendering for headphones as well, so a build without it has neither; see [`headphones.md`](headphones.md).
+On the Mac it is `CONVOLVER= mac/build.sh`.
 
 ## Use
 

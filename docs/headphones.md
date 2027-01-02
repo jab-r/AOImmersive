@@ -7,10 +7,12 @@ GPLv3.0 License (https://www.gnu.org/licenses/gpl-3.0.html)
 `ravenna-tx` can render a surround or Atmos mix for headphones: each speaker of the album is heard from its direction, as if from the speakers of a room.
 It sends two streams, `L` and `R`, which any stereo receiver plays, so receivers do not change.
 
-The rendering is done by the [Open Audio Renderer](https://github.com/AOMediaCodec/oar) of the Alliance for Open Media, the reference renderer of IAMF, which is linked into `ravenna-tx`.
+The rendering is done by the [Open Audio Renderer](https://github.com/AOMediaCodec/oar) of the Alliance for Open Media, the reference renderer of IAMF.
 It turns the speakers into third-order Ambisonics and that into two ears, with filters of its own.
+It comes to `ravenna-tx` through the [Convolver](https://github.com/jab-r/Convolver) project, which holds the processing of the sound for this one: Convolver tells the renderer which speakers an album has, and `ravenna-tx` sets the level and sends the two ears.
 
-**Status: works on a Mac and on Linux, by the checks below. Nobody has judged the sound yet.**
+**Status: works on a Mac and on Linux, by the checks below, and has been heard on the Mac.**
+The rendering moved into Convolver after those checks, on 2027-01-01: since then it has been built and checked on the Mac only, where what is sent is byte for byte what it was before.
 Linux was checked in a container on a Mac and, on 2027-01-01, on a Linux machine of its own (x86-64, Ubuntu 24.04, GCC 13.3, kernel 6.8): `make -C sender check` with the optional parts and without them, and the stream test with `HEADPHONES=ambient` on its wired interface (60,340 packets, no wrong sample, turned down by 18.8 dB for a peak).
 Nothing has played through a DAC there.
 
@@ -19,21 +21,24 @@ Set that renderer to two channels and play to a stereo room with no `binaural` l
 
 ## Build
 
-Check out the renderer beside this project:
+Check out Convolver and the renderer beside this project:
 
 ```sh
+git clone https://github.com/jab-r/Convolver ../Convolver
 git clone https://github.com/AOMediaCodec/oar ../oar
-make -C sender                  # Linux: finds ../oar
-make -C sender OAR=/some/where  # or elsewhere
-make -C sender OAR=             # without it
-mac/build.sh                    # the Mac: finds ../oar, or where OAR says; OAR= builds without
+make -C sender                  # Linux: finds ../Convolver and ../oar
+make -C sender OAR=/some/where  # or elsewhere, and CONVOLVER=/some/where likewise
+make -C sender OAR=             # without the renderer
+mac/build.sh                    # the Mac: finds them, or where CONVOLVER and OAR say; OAR= builds without
 ```
 
-The renderer is built by its own build into `sender/build/oar` or `mac/build/oar`.
+Convolver's Makefile has the renderer built, by the renderer's own build, into `sender/build/oar` or `mac/build/oar`.
 That needs cmake 3.28 or later, a compiler for C++20 and, the first time, the network: it fetches Abseil, Eigen, PFFFT and GoogleTest.
 `ravenna-tx` itself is still built as C++17, and the renderer's libraries are linked into it, so nothing else has to be installed where it runs.
 
 Without the renderer everything else works, and a room file that asks for it is refused.
+Without Convolver (`CONVOLVER=`) there is no rendering for headphones either, whether the renderer is there or not.
+A Convolver from before it had the rendering (no `src/headphones.hpp`) is refused by the build, which says so.
 
 The renderer has its own licence, the BSD 3-Clause Clear License, and a patent licence beside it (`LICENSE` and `PATENTS` in its folder).
 Read both before giving a `ravenna-tx` that contains it to anyone else.
@@ -184,7 +189,8 @@ That was the Mac and not the renderer: its own receiver was holding up every sen
 
 The page's choice (`mac/test/control_test.py`, with stand-ins for the sender and the devices): a stereo room that is set to headphones gets its sender started anew with a room file for those filters, which is kept; other rooms and other filters are refused; a sender without the renderer is offered none.
 The real page on that Mac offers the choice for its stereo rooms since it was started with this build.
-Not done: the choice made there and an album heard through it.
+The choice was made there and an album heard through it: a 12-channel album to a stereo room set to `ambient`, played by that Mac's own receiver, with no restart of the sender (2027-01-01).
+The page does not say that an album is being rendered: the sender says which filters it has only when it starts, and the page keeps its last lines.
 
 ## Not built
 

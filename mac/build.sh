@@ -49,16 +49,24 @@ done
 VCPKG_DISABLE_METRICS=1
 export VCPKG_DISABLE_METRICS
 
-# Headphones are rendered by the Open Audio Renderer, if it is checked out
-# beside this project, or where OAR says; OAR= builds without. It has its own
-# build, which needs cmake 3.28 and, the first time, the network for what it
-# depends on. Built without its lines of what it does, which it would write to
-# stderr.
+# The processing of the sound, room correction and the rendering for
+# headphones, comes from the Convolver project, if it is checked out beside
+# this one, or where CONVOLVER says; CONVOLVER= builds without.
+convolver=${CONVOLVER-$root/../Convolver}
+if [ -n "$convolver" ] && [ -f "$convolver/src/convolver.cpp" ]; then
+    convolver=$(cd "$convolver" && pwd)
+else
+    convolver=
+fi
+
+# Convolver renders for headphones with the Open Audio Renderer, if that is
+# checked out beside this project as well, or where OAR says; OAR= builds
+# without. The renderer has its own build, which Convolver's Makefile runs: it
+# needs cmake 3.28 and, the first time, the network for what it depends on.
 oar=${OAR-$root/../oar}
-if [ -n "$oar" ] && [ -f "$oar/include/oar.h" ]; then
-    cmake -S "$oar" -B "$here/build/oar" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DOAR_BUILD_SHARED_LIBRARY=OFF -DCMAKE_CXX_FLAGS=-DABSL_MIN_LOG_LEVEL=2
-    cmake --build "$here/build/oar" --target oar
+if [ -n "$convolver" ] && [ -n "$oar" ] && [ -f "$oar/include/oar.h" ]; then
+    oar=$(cd "$oar" && pwd)
+    CMAKE_GENERATOR=Ninja make -C "$convolver" OAR="$oar" OAR_DIR="$here/build/oar" renderer
 else
     oar=
 fi
@@ -70,5 +78,6 @@ cmake -S "$here" -B "$here/build" -G Ninja \
     -DVCPKG_INSTALLED_DIR="$here/build/vcpkg_installed" \
     -DVCPKG_OVERLAY_TRIPLETS="$rk/triplets" \
     -DVCPKG_TARGET_TRIPLET="$triplet" \
+    -DCONVOLVER="$convolver" \
     -DOAR="$oar"
 cmake --build "$here/build"
